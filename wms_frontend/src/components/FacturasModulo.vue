@@ -14,7 +14,7 @@
         
         <div style="flex: 1; min-width: 200px;">
           <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Búsqueda Global:</label>
-          <input type="text" v-model="filtroBusqueda" placeholder="🔍 N° Factura, Cliente, Código..." class="text-input" />
+          <input type="text" v-model="filtroBusqueda" placeholder="🔍 N° Factura, Cliente, Código, Descripción..." class="text-input" />
         </div>
         
         <div style="width: 200px;">

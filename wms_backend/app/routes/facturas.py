@@ -90,7 +90,12 @@ def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
             )),
             FacturaInventario.contenedor.has(
                 Contenedor.numero_interno.ilike(patron, escape="\\")
-            ),
+            ), 
+            # NUEVA CONDICIÓN: Buscar dentro de la lista de ítems de la factura
+            FacturaInventario.items.any(or_(
+                ItemFactura.descripcion_traducida.ilike(patron, escape="\\"),
+                ItemFactura.descripcion_original.ilike(patron, escape="\\")
+            ))
         ))
     if estado and estado.strip():
         query = query.filter(FacturaInventario.estado_llegada == estado.strip())
