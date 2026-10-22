@@ -1,0 +1,24 @@
+# Framework Web y Servidor
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+pydantic>=2.6.0
+
+# Base de Datos (PostgreSQL / Neon)
+sqlalchemy>=2.0.28
+psycopg2-binary>=2.9.9
+
+# Migraciones
+alembic>=1.13
+
+# Seguridad, Autenticación y Variables de Entorno
+bcrypt>=4.1.2
+PyJWT>=2.8.0
+python-dotenv>=1.0.1
+slowapi>=0.1.9
+
+# Generación y Procesamiento de Excel y PDF
+pandas>=2.2.1
+openpyxl>=3.1.2
+PyMuPDF>=1.24.1
+fpdf2>=2.7.8

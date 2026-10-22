@@ -1,0 +1,203 @@
+import unittest
+from datetime import datetime
+
+from fastapi import HTTPException
+
+from app.models import DetalleDespacho, Usuario
+from app.routes.clientes import obtener_todos_los_clientes
+from app.routes.contenedores import (
+    obtener_contenedores,
+    obtener_detalle_contenedor,
+    opciones_contenedores,
+)
+from app.routes.despachos import historial_despachos
+from app.routes.facturas import (
+    obtener_factura_por_id,
+    obtener_todas_las_facturas,
+    opciones_facturas,
+)
+from tests.helpers import cerrar_sesion, crear_despacho, crear_factura, nueva_sesion
+
+
+class TestPaginacionBusqueda(unittest.TestCase):
+    """PERF-01: filtros y paginación en SQL, sin romper tenant ni detalles."""
+
+    def setUp(self):
+        self.db = nueva_sesion()
+        self.admin = Usuario(username="admin", password_hash="x", rol="admin", activo=True, permisos="{}")
+        self.tenant_a = Usuario(
+            username="tenant",
+            password_hash="x",
+            rol="cliente",
+            codigo_cliente_asignado="CLI-A1",
+            activo=True,
+            permisos="{}",
+        )
+
+        self.f_a1, self.c_a1, self.cli_a1 = crear_factura(self.db, "A1", esperada=10, recibida=5)
+        self.f_b1, self.c_b1, self.cli_b1 = crear_factura(self.db, "B1", esperada=8, recibida=0)
+        self.f_a2, self.c_a2, self.cli_a2 = crear_factura(self.db, "A2", esperada=6, recibida=4)
+        self.c_a1.serial = "MSKU1111111"
+        self.c_b1.serial = "MSKU2222222"
+        self.c_a2.serial = "TGHU3333333"
+
+        self.f_a1.estado_llegada = "Recibida"
+        self.f_a1.cantidad_despachada = 2
+        self.f_a1.monto_mercancia = 100.0
+        self.f_b1.estado_llegada = "En Tránsito"
+        self.f_a2.estado_llegada = "En Carga"
+        self.f_a2.cantidad_despachada = 4
+
+        self.d_a1 = crear_despacho(self.db, self.f_a1, cajas=2, estado="En Carga")
+        self.d_a1.codigo_despacho = "D-A1"
+        self.d_a1.fecha = datetime(2026, 1, 15, 10, 30)
+        self.d_a1.ruta = "Ruta Norte"
+
+        self.d_b1 = crear_despacho(self.db, self.f_b1, cajas=1, estado="En Carga")
+        self.d_b1.codigo_despacho = "D-B1"
+        self.d_b1.fecha = datetime(2026, 2, 20, 9, 0)
+        self.d_b1.ruta = "Ruta Sur"
+
+        self.d_shared = crear_despacho(self.db, self.f_a1, cajas=1, estado="En Carga")
+        self.d_shared.codigo_despacho = "D-SHAR"
+        self.d_shared.fecha = datetime(2026, 3, 10, 8, 0)
+        self.d_shared.ruta = "Ruta Compartida"
+        self.db.add(DetalleDespacho(
+            despacho_id=self.d_shared.id,
+            factura_id=self.f_b1.id,
+            cajas_enviadas=1,
+        ))
+        self.db.commit()
+
+    def tearDown(self):
+        cerrar_sesion(self.db)
+
+    def _facturas(self, **kwargs):
+        kwargs.setdefault("db", self.db)
+        kwargs.setdefault("current_user", self.admin)
+        return obtener_todas_las_facturas(**kwargs)
+
+    def test_facturas_pagina_y_orden(self):
+        resultado = self._facturas(limit=2)
+        self.assertEqual(resultado["total"], 3)
+        self.assertEqual(resultado["skip"], 0)
+        self.assertEqual(resultado["limit"], 2)
+        self.assertEqual([f["numero_factura"] for f in resultado["items"]], ["A2", "B1"])
+
+    def test_facturas_busqueda_por_campos(self):
+        self.assertEqual(self._facturas(limit=20, q="A1")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, q="Cliente A2")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, q="CLI-B1")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, q="C-")["total"], 3)
+
+    def test_facturas_filtros_estado_y_contenedor(self):
+        self.assertEqual(self._facturas(limit=20, estado="Recibida")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, contenedor="C-A2")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, q="A", estado="Recibida")["total"], 1)
+        self.assertEqual(self._facturas(limit=20, q="NO-EXISTE")["total"], 0)
+
+    def test_facturas_solo_disponibles(self):
+        resultado = self._facturas(limit=20, solo_disponibles=True)
+        self.assertEqual(resultado["total"], 1)
+        self.assertEqual(resultado["items"][0]["numero_factura"], "A1")
+
+    def test_facturas_limite_se_acota(self):
+        resultado = self._facturas(limit=1000)
+        self.assertEqual(resultado["limit"], 100)
+        self.assertEqual(resultado["total"], 3)
+
+    def test_facturas_tenant_no_ve_ajenas(self):
+        resultado = self._facturas(limit=20, current_user=self.tenant_a)
+        self.assertEqual(resultado["total"], 1)
+        self.assertEqual(resultado["items"][0]["numero_factura"], "A1")
+        self.assertEqual(self._facturas(limit=20, current_user=self.tenant_a, q="B1")["total"], 0)
+
+    def test_facturas_opciones_respetan_tenant(self):
+        self.assertEqual(
+            opciones_facturas(db=self.db, current_user=self.admin)["contenedores"],
+            ["C-A1", "C-A2", "C-B1"],
+        )
+        self.assertEqual(
+            opciones_facturas(db=self.db, current_user=self.tenant_a)["contenedores"],
+            ["C-A1"],
+        )
+
+    def test_factura_unica_respeta_tenant(self):
+        propia = obtener_factura_por_id(self.f_a1.id, db=self.db, current_user=self.tenant_a)
+        self.assertEqual(propia["numero_factura"], "A1")
+        with self.assertRaises(HTTPException) as ctx:
+            obtener_factura_por_id(self.f_b1.id, db=self.db, current_user=self.tenant_a)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    def test_clientes_busqueda_y_paginacion(self):
+        resultado = obtener_todos_los_clientes(db=self.db, current_user=self.admin, limit=2)
+        self.assertEqual(resultado["total"], 3)
+        self.assertEqual([c["codigo"] for c in resultado["items"]], ["CLI-A1", "CLI-A2"])
+        self.assertEqual(
+            obtener_todos_los_clientes(db=self.db, current_user=self.admin, limit=20, q="B1")["total"],
+            1,
+        )
+        self.assertEqual(
+            obtener_todos_los_clientes(db=self.db, current_user=self.tenant_a, limit=20)["total"],
+            1,
+        )
+
+    def test_contenedores_busqueda_y_opciones(self):
+        resultado = obtener_contenedores(db=self.db, current_user=self.admin, limit=2)
+        self.assertEqual(resultado["total"], 3)
+        self.assertEqual([c["numero_interno"] for c in resultado["items"]], ["C-A2", "C-B1"])
+        self.assertEqual(
+            obtener_contenedores(db=self.db, current_user=self.admin, limit=20, q="MSKU")["total"],
+            2,
+        )
+        self.assertEqual(
+            obtener_contenedores(db=self.db, current_user=self.tenant_a, limit=20)["total"],
+            1,
+        )
+        self.assertEqual(len(opciones_contenedores(db=self.db, current_user=self.admin)), 3)
+        self.assertEqual(
+            [c["numero_interno"] for c in opciones_contenedores(db=self.db, current_user=self.tenant_a)],
+            ["C-A1"],
+        )
+
+    def test_contenedor_detalle_respeta_tenant(self):
+        admin = obtener_detalle_contenedor("C-A1", db=self.db, current_user=self.admin)
+        self.assertEqual(len(admin["facturas"]), 1)
+
+        tenant = obtener_detalle_contenedor("C-A1", db=self.db, current_user=self.tenant_a)
+        self.assertEqual(len(tenant["facturas"]), 1)
+
+        with self.assertRaises(HTTPException) as ctx:
+            obtener_detalle_contenedor("C-B1", db=self.db, current_user=self.tenant_a)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    def test_despachos_busqueda_y_paginacion(self):
+        resultado = historial_despachos(db=self.db, current_user=self.admin, limit=2)
+        self.assertEqual(resultado["total"], 3)
+        self.assertEqual([d["codigo_despacho"] for d in resultado["items"]], ["D-SHAR", "D-B1"])
+
+        self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="D-A1")["total"], 1)
+        self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="Ruta Norte")["total"], 1)
+        self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="2026-01")["total"], 1)
+        self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="B1")["total"], 2)
+
+    def test_despachos_busqueda_no_filtra_facturas_ajenas_al_tenant(self):
+        resultado = historial_despachos(db=self.db, current_user=self.tenant_a, limit=20)
+        self.assertEqual(resultado["total"], 2)
+        self.assertEqual(
+            {d["codigo_despacho"] for d in resultado["items"]},
+            {"D-A1", "D-SHAR"},
+        )
+        # D-SHAR contiene una factura de B1, pero el tenant no puede encontrarla por ella.
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.tenant_a, limit=20, q="B1")["total"],
+            0,
+        )
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.tenant_a, limit=20, q="D-B1")["total"],
+            0,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

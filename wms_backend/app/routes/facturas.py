@@ -1,0 +1,674 @@
+import os
+import shutil
+from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
+from app.models import Usuario
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
+from pydantic import BaseModel
+from typing import Optional, List
+from app.pagination import normalizar_limit, patron_like
+from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
+from app.services.recalcular import recalcular_estado_factura, recalcular_estado_factura_por_items
+from app.database import get_db
+from app.models import FacturaInventario, Contenedor, ItemFactura, Cliente
+try:
+    from app.models import FotoComprobanteHuerfana
+except ImportError:
+    FotoComprobanteHuerfana = None
+from app.utils import guardar_uploadfile
+
+router = APIRouter(prefix="/api/inventario", tags=["Facturas e Ítems"])
+
+class NotaRequest(BaseModel):
+    nota: Optional[str] = None
+
+class ItemRecepcionRequest(BaseModel):
+    cantidad_recibida: int
+
+class RecepcionMasivaRequest(BaseModel):
+    factura_ids: List[int]
+
+ESTADOS_DISPONIBLES_DESPACHO = ("Recibida", "Despacho Parcial", "Llegada Parcial", "En Carga")
+
+
+def _carga_factura_completa():
+    """Evita el N+1 al serializar listados y facturas individuales."""
+    return (
+        joinedload(FacturaInventario.cliente),
+        joinedload(FacturaInventario.contenedor),
+        selectinload(FacturaInventario.items),
+        selectinload(FacturaInventario.detalles_despacho),
+    )
+
+
+def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
+    ver_foto_fac = permisos.get("ver_foto_factura", False)
+    ver_foto_it = permisos.get("ver_foto_item", False)
+    ver_firmas = permisos.get("ver_firmas", False)
+    return {
+        "id": fac.id,
+        "numero_factura": fac.numero_factura,
+        "estado_llegada": fac.estado_llegada,
+        "estado_pago": fac.estado_pago or "Pendiente",
+        "codigo_cliente": fac.cliente.codigo_cliente if fac.cliente else "N/A",
+        "cliente": fac.cliente.nombre if fac.cliente else "Desconocido",
+        "contenedor": fac.contenedor.numero_interno if fac.contenedor else "S/N",
+        "cantidad_esperada": fac.cantidad_esperada,
+        "cantidad_recibida": fac.cantidad_recibida,
+        "cantidad_despachada": fac.cantidad_despachada,
+        "monto_mercancia": fac.monto_mercancia or 0.0,
+        "cbm_total": fac.cbm_total or 0.0,
+        "foto_factura_url": fac.foto_factura_url if ver_foto_fac else None,
+        "foto_guia_firmada_url": getattr(fac, "foto_guia_firmada_url", None) if ver_firmas else None,
+        "firmas": [det.foto_firma_url for det in fac.detalles_despacho if det.foto_firma_url] if ver_firmas else [],
+        "notas_faltante": getattr(fac, "notas_faltante", None),
+        "items": [{
+            "id": item.id,
+            "cantidad": item.cantidad,
+            "cantidad_recibida": getattr(item, "cantidad_recibida", 0) or 0,
+            "descripcion_traducida": item.descripcion_traducida,
+            "descripcion_original": item.descripcion_original,
+            "medidas_caja": item.medidas_caja,
+            "cbm_caja": item.cbm_caja,
+            "peso_unitario": getattr(item, "peso_unitario", 0.0) or 0.0,
+            "peso_total": getattr(item, "peso_total", 0.0) or 0.0,
+            "foto_articulo_url": item.foto_articulo_url if ver_foto_it else None
+        } for item in fac.items]
+    }
+
+
+def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
+    patron = patron_like(q)
+    if patron:
+        query = query.filter(or_(
+            FacturaInventario.numero_factura.ilike(patron, escape="\\"),
+            FacturaInventario.cliente.has(or_(
+                Cliente.nombre.ilike(patron, escape="\\"),
+                Cliente.codigo_cliente.ilike(patron, escape="\\"),
+            )),
+            FacturaInventario.contenedor.has(
+                Contenedor.numero_interno.ilike(patron, escape="\\")
+            ),
+        ))
+    if estado and estado.strip():
+        query = query.filter(FacturaInventario.estado_llegada == estado.strip())
+    if contenedor and contenedor.strip():
+        query = query.filter(FacturaInventario.contenedor.has(
+            Contenedor.numero_interno == contenedor.strip()
+        ))
+    if solo_disponibles:
+        query = query.filter(
+            FacturaInventario.estado_llegada.in_(ESTADOS_DISPONIBLES_DESPACHO),
+            (FacturaInventario.cantidad_recibida - func.coalesce(FacturaInventario.cantidad_despachada, 0)) > 0,
+        )
+    return query
+
+
+@router.get("/facturas")
+def obtener_todas_las_facturas(
+    skip: int = 0,
+    limit: int = 0,
+    q: Optional[str] = None,
+    estado: Optional[str] = None,
+    contenedor: Optional[str] = None,
+    solo_disponibles: bool = False,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(
+        db.query(FacturaInventario),
+        current_user,
+        join_model=FacturaInventario
+    )
+    query = _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles)
+
+    total = query.count() if limit > 0 else 0
+    limite = normalizar_limit(limit)
+    skip = max(skip, 0)
+    query = query.order_by(FacturaInventario.id.desc()).options(*_carga_factura_completa())
+    if limite > 0:
+        facturas = query.offset(skip).limit(limite).all()
+    else:
+        facturas = query.all()
+
+    permisos = obtener_permisos_usuario(current_user)
+    data = [_serializar_factura(fac, permisos) for fac in facturas]
+
+    if limite > 0:
+        return {"items": data, "total": total, "skip": skip, "limit": limite}
+    return data
+
+
+@router.get("/facturas/opciones")
+def opciones_facturas(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    """Contenedores distintos con facturas visibles, para el filtro del listado."""
+    query = (
+        db.query(Contenedor.numero_interno)
+        .join(FacturaInventario, FacturaInventario.contenedor_id == Contenedor.id)
+    )
+    query = aplicar_filtro_tenant(query, current_user, join_model=FacturaInventario)
+    valores = (
+        query.filter(Contenedor.numero_interno.isnot(None))
+        .distinct()
+        .order_by(Contenedor.numero_interno)
+        .all()
+    )
+    return {"contenedores": [v[0] for v in valores if v[0] and v[0] != "S/N"]}
+
+
+@router.get("/factura/{factura_id}")
+def obtener_factura_por_id(
+    factura_id: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(
+        db.query(FacturaInventario),
+        current_user,
+        join_model=FacturaInventario
+    )
+    fac = query.options(*_carga_factura_completa()).filter(FacturaInventario.id == factura_id).first()
+    if not fac:
+        if es_usuario_tenant(current_user):
+            raise HTTPException(status_code=403, detail="No tienes permiso para consultar esta factura.")
+        raise HTTPException(status_code=404, detail="Factura no encontrada.")
+    return _serializar_factura(fac, obtener_permisos_usuario(current_user))
+
+@router.put("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("editar"))])
+async def actualizar_factura(
+    factura_id: int,
+    numero_factura: str = Form(None),
+    contenedor_numero: str = Form(None),
+    codigo_cliente: str = Form(None),
+    monto_mercancia: float = Form(None),
+    cbm_total: float = Form(None),
+    cantidad_esperada: int = Form(None),
+    cantidad_recibida: int = Form(None),
+    estado_llegada: str = Form(None),
+    notas_faltante: str = Form(None),
+    foto: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db)
+):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(404, "Factura no encontrada")
+    
+    if numero_factura is not None:
+        factura.numero_factura = numero_factura.strip()
+    if monto_mercancia is not None:
+        factura.monto_mercancia = monto_mercancia
+    if cbm_total is not None:
+        factura.cbm_total = cbm_total
+    if cantidad_esperada is not None:
+        factura.cantidad_esperada = cantidad_esperada
+    if cantidad_recibida is not None:
+        factura.cantidad_recibida = cantidad_recibida
+    if estado_llegada is not None:
+        factura.estado_llegada = estado_llegada
+    if notas_faltante is not None:
+        factura.notas_faltante = notas_faltante 
+    
+    if contenedor_numero and contenedor_numero.strip():
+        num_cont = contenedor_numero.strip().upper()
+        cont_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_cont).first()
+        if not cont_db:
+            cont_db = Contenedor(numero_interno=num_cont)
+            db.add(cont_db)
+            db.flush()
+        factura.contenedor_id = cont_db.id
+        
+    if codigo_cliente and codigo_cliente.strip():
+        cod_cli = codigo_cliente.strip()
+        cli_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
+        if not cli_db:
+            cli_db = Cliente(codigo_cliente=cod_cli, nombre=f"Cliente {cod_cli}")
+            db.add(cli_db)
+            db.flush()
+        factura.cliente_id = cli_db.id
+
+    if foto and getattr(foto, "filename", None):
+        cod_cli_factura = factura.cliente.codigo_cliente if factura.cliente else "N_A"
+        ruta_foto = await guardar_uploadfile(foto, f"INV_UPD_{factura.numero_factura}", cod_cli_factura, factura.numero_factura)
+        if ruta_foto:
+            factura.foto_factura_url = ruta_foto
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Ya existe otra factura con ese número en el contenedor seleccionado.")
+
+    return {"mensaje": "Factura actualizada con éxito"}
+
+@router.delete("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(404, "Factura no encontrada")
+    
+    if factura.foto_factura_url:
+        ruta_fisica = factura.foto_factura_url.replace("/", os.sep)
+        if os.path.exists(ruta_fisica):
+            try:
+                os.remove(ruta_fisica)
+            except OSError:
+                pass
+
+    if getattr(factura, "foto_guia_firmada_url", None):
+        ruta_guia = factura.foto_guia_firmada_url.replace("/", os.sep)
+        if os.path.exists(ruta_guia):
+            try:
+                os.remove(ruta_guia)
+            except OSError:
+                pass
+        
+    for item in factura.items:
+        if item.foto_articulo_url:
+            ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
+            if os.path.exists(ruta_fisica):
+                try:
+                    os.remove(ruta_fisica)
+                except OSError:
+                    pass
+            
+    db.delete(factura)
+    db.commit()
+    return {"mensaje": "Factura eliminada de forma permanente"}
+
+@router.put("/item/{item_id}", dependencies=[Depends(requerir_permiso("editar"))])
+async def actualizar_item(
+    item_id: int,
+    descripcion: str = Form(...),
+    cantidad: int = Form(...),
+    medidas: str = Form(""),
+    cbm: float = Form(0.0),
+    peso_unitario: float = Form(0.0),
+    peso_total: float = Form(0.0),
+    foto: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db)
+):
+    item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Artículo no encontrado")
+
+    diferencia_cajas = cantidad - (item.cantidad or 0)
+    item.descripcion_traducida = descripcion
+    item.cantidad = cantidad
+    item.medidas_caja = medidas
+    item.cbm_caja = cbm
+
+    if peso_unitario > 0 and peso_total == 0:
+        peso_total = round(peso_unitario * max(1, cantidad), 2)
+    elif peso_total > 0 and peso_unitario == 0:
+        peso_unitario = round(peso_total / max(1, cantidad), 2)
+
+    item.peso_unitario = round(peso_unitario, 2)
+    item.peso_total = round(peso_total, 2)
+
+    if item.factura:
+        item.factura.cantidad_esperada = max(0, (item.factura.cantidad_esperada or 0) + diferencia_cajas)
+
+    if foto and getattr(foto, "filename", None):
+        cod_cli = item.factura.cliente.codigo_cliente if (item.factura and item.factura.cliente) else "cliente"
+        num_fac = item.factura.numero_factura if item.factura else "factura"
+        nueva_ruta = await guardar_uploadfile(foto, f"ITEM_{num_fac}", cod_cli, num_fac)
+        item.foto_articulo_url = nueva_ruta
+
+    db.commit()
+    return {"mensaje": "Artículo actualizado correctamente"}
+
+@router.delete("/item/{item_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
+    if not item:
+        raise HTTPException(404, "Artículo no encontrado")
+
+    if item.foto_articulo_url:
+        ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
+        if os.path.exists(ruta_fisica):
+            try:
+                os.remove(ruta_fisica)
+            except OSError:
+                pass
+
+    db.delete(item)
+    db.commit()
+    return {"mensaje": "Artículo eliminado"}
+
+@router.delete("/factura/{factura_id}/foto", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_foto_factura(factura_id: int, db: Session = Depends(get_db)):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura: raise HTTPException(404, "Factura no encontrada")
+    if factura.foto_factura_url:
+        ruta_fisica = factura.foto_factura_url.replace("/", os.sep)
+        if os.path.exists(ruta_fisica): os.remove(ruta_fisica) 
+        factura.foto_factura_url = None; db.commit()
+        return {"mensaje": "Foto eliminada permanentemente"}
+    return {"mensaje": "No hay foto"}
+
+@router.delete("/item/{item_id}/foto", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_foto_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
+    if not item: raise HTTPException(404, "Item no encontrado")
+    if item.foto_articulo_url:
+        ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
+        if os.path.exists(ruta_fisica): os.remove(ruta_fisica) 
+        item.foto_articulo_url = None; db.commit()
+        return {"mensaje": "Foto eliminada permanentemente"}
+    return {"mensaje": "No hay foto"}
+
+@router.put("/item/{item_id}/recibir", dependencies=[Depends(requerir_permiso("editar"))])
+def recibir_item(item_id: int, datos: ItemRecepcionRequest, db: Session = Depends(get_db)):
+    item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
+    if not item: 
+        raise HTTPException(404, "Artículo no encontrado")
+    
+    factura = item.factura
+    if factura and factura.contenedor and factura.contenedor.estado == "En Tránsito":
+        raise HTTPException(400, "No se puede hacer inventario de mercancía En Tránsito. Marca el contenedor como Recibido primero.")
+
+    # 1. Actualizar las unidades recibidas del ítem específico
+    item.cantidad_recibida = datos.cantidad_recibida
+
+    # 2. Sincronizar el total y el estado con los ítems y los despachos activos
+    recalcular_estado_factura_por_items(factura, db)
+
+    db.commit()
+    return {"mensaje": "Recepción del ítem actualizada correctamente"}
+
+@router.put("/factura/{factura_id}/nota", dependencies=[Depends(requerir_permiso("editar"))])
+def actualizar_nota_factura(factura_id: int, datos: NotaRequest, db: Session = Depends(get_db)):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura: raise HTTPException(404, "Factura no encontrada")
+    factura.notas_faltante = datos.nota
+    db.commit()
+    return {"mensaje": "Nota actualizada correctamente"}
+
+# ==========================================
+# NUEVO: MARCAR FACTURA COMO "NO RECIBIDO"
+# ==========================================
+@router.put("/factura/{factura_id}/no-recibido", dependencies=[Depends(requerir_permiso("editar"))])
+def marcar_factura_no_recibido(factura_id: int, db: Session = Depends(get_db)):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(404, "Factura no encontrada")
+    
+    if factura.contenedor and factura.contenedor.estado == "En Tránsito":
+        raise HTTPException(400, "El contenedor aún está En Tránsito. Márcalo como Recibido primero.")
+
+    if (factura.cantidad_despachada or 0) > 0:
+        raise HTTPException(400, f"La factura {factura.numero_factura} ya tiene cajas despachadas. Elimina el camión de salida primero.")
+
+    factura.cantidad_recibida = 0
+    factura.estado_llegada = "No Recibido"
+    
+    for item in factura.items:
+        item.cantidad_recibida = 0
+
+    db.commit()
+    return {"mensaje": f"Factura {factura.numero_factura} marcada como No Recibido."}
+
+# ==========================================
+# NUEVO: FOTOS-COMPROBANTE HUÉRFANAS
+# ==========================================
+def _huerfanas_disponibles(db: Session, contenedor_id: int):
+    """Helper: fotos huérfanas de un contenedor que NO están asignadas."""
+    q = db.query(FotoComprobanteHuerfana).filter(
+        FotoComprobanteHuerfana.contenedor_id == contenedor_id,
+        FotoComprobanteHuerfana.factura_asignada_id.is_(None),
+    )
+    # Ordenar por fila_excel, con NULLs al final
+    huerfanas = q.all()
+    huerfanas.sort(key=lambda h: (h.fila_excel is None, h.fila_excel or 0, h.id))
+    return [{
+        "id": h.id,
+        "ruta_foto": h.ruta_foto,
+        "numero_ocr": h.numero_ocr,
+        "fila_excel": h.fila_excel,
+    } for h in huerfanas]
+
+
+@router.get("/contenedor/{numero_interno}/fotos-huerfanas")
+def listar_huerfanas_por_contenedor(numero_interno: str, db: Session = Depends(get_db)):
+    """
+    Lista todas las fotos-comprobante huérfanas del contenedor identificado por
+    su `numero_interno` (p.ej. '248'). Para vistas de contenedor donde se
+    revisan todas las fotos sin asignar de una vez.
+    """
+    if FotoComprobanteHuerfana is None:
+        return []
+    cont = db.query(Contenedor).filter(Contenedor.numero_interno == str(numero_interno)).first()
+    if not cont:
+        raise HTTPException(404, f"Contenedor {numero_interno} no encontrado")
+    return _huerfanas_disponibles(db, cont.id)
+
+
+@router.get("/contenedor-id/{contenedor_id}/fotos-huerfanas")
+def listar_huerfanas_por_contenedor_id(contenedor_id: int, db: Session = Depends(get_db)):
+    """Variante por id (por si el frontend tiene el id numérico)."""
+    if FotoComprobanteHuerfana is None:
+        return []
+    return _huerfanas_disponibles(db, contenedor_id)
+
+
+@router.get("/factura/{factura_id}/fotos-huerfanas")
+def listar_fotos_huerfanas_del_contenedor(factura_id: int, db: Session = Depends(get_db)):
+    """
+    Lista las fotos-comprobante huérfanas del contenedor al que pertenece esta
+    factura, para que el usuario elija cuál asignar.
+    """
+    if FotoComprobanteHuerfana is None:
+        return []
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(404, "Factura no encontrada")
+    return _huerfanas_disponibles(db, factura.contenedor_id)
+
+
+def _slug(raw, fallback="sin_nombre"):
+    """Sanitiza un fragmento de ruta (igual criterio que excel_processor)."""
+    import re
+    s = str(raw or "").strip()
+    s = re.sub(r"[^\w\-\.]+", "_", s, flags=re.UNICODE)
+    s = s.strip("._-") or fallback
+    return s[:80]
+
+
+def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factura: str) -> str:
+    """
+    Mueve un archivo de `static/images/_huerfanas/<contenedor>/...`
+    a `static/images/<cliente>/<factura>/<mismo_nombre>`.
+    Devuelve la nueva ruta relativa (con `/`). Si el archivo origen no existe,
+    devuelve la ruta original sin tocar nada.
+    """
+    if not ruta_origen or not os.path.exists(ruta_origen):
+        return ruta_origen  # nada que mover
+
+    base_dst = os.path.join(
+        "static", "images",
+        _slug(codigo_cliente, "cliente"),
+        _slug(numero_factura, "factura"),
+    )
+    os.makedirs(base_dst, exist_ok=True)
+
+    nombre = os.path.basename(ruta_origen)
+    ruta_dst = os.path.join(base_dst, nombre)
+
+    # Evita colisión si por casualidad ya existe un archivo con ese nombre
+    if os.path.exists(ruta_dst) and os.path.abspath(ruta_dst) != os.path.abspath(ruta_origen):
+        raiz, ext = os.path.splitext(nombre)
+        i = 1
+        while os.path.exists(ruta_dst):
+            ruta_dst = os.path.join(base_dst, f"{raiz}_{i}{ext}")
+            i += 1
+
+    try:
+        shutil.move(ruta_origen, ruta_dst)
+    except OSError:
+        # Si el mover falla (permisos, mismo inode), intenta copiar+borrar
+        try:
+            shutil.copy2(ruta_origen, ruta_dst)
+            os.remove(ruta_origen)
+        except OSError:
+            return ruta_origen  # no se pudo mover, devuelve la original
+
+    return ruta_dst.replace("\\", "/")
+
+
+@router.put("/factura/{factura_id}/asignar-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("editar"))])
+def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depends(get_db)):
+    """
+    Vincula una foto huérfana a una factura como su foto de comprobante:
+      1. MUEVE el archivo físico de `_huerfanas/<contenedor>/` a la carpeta
+         propia del cliente/factura: `static/images/<cliente>/<factura>/`.
+      2. Guarda esa nueva ruta en `factura.foto_factura_url`.
+      3. ELIMINA el registro de la tabla de huérfanas.
+
+    SWAP: si la factura ya tenía una foto asignada (típicamente puesta por el
+    OCR mal) — esa foto anterior se MUEVE DE VUELTA a `_huerfanas/<contenedor>/`
+    y se inserta como huérfana disponible para reasignarla a la factura correcta.
+    """
+    if FotoComprobanteHuerfana is None:
+        raise HTTPException(501, "Modelo de huérfanas no disponible")
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(404, "Factura no encontrada")
+
+    huerfana_nueva = db.query(FotoComprobanteHuerfana).filter(
+        FotoComprobanteHuerfana.id == huerfana_id,
+        FotoComprobanteHuerfana.contenedor_id == factura.contenedor_id,
+    ).first()
+    if not huerfana_nueva:
+        raise HTTPException(404, "Foto huérfana no encontrada en este contenedor")
+
+    ruta_origen_huerfana = huerfana_nueva.ruta_foto
+
+    # Datos para la carpeta destino
+    codigo_cliente = factura.cliente.codigo_cliente if factura.cliente else "sin_cliente"
+    numero_factura = factura.numero_factura or f"factura_{factura.id}"
+    contenedor = factura.contenedor
+    numero_interno_cont = contenedor.numero_interno if contenedor else str(factura.contenedor_id)
+
+    # ── SWAP: si la factura ya tenía otra foto, moverla de vuelta a _huerfanas ──
+    foto_previa = factura.foto_factura_url
+    swap_realizado = bool(foto_previa and foto_previa != ruta_origen_huerfana)
+    nueva_ruta_previa = None
+    if swap_realizado:
+        base_huerf = os.path.join("static", "images", "_huerfanas", _slug(numero_interno_cont, "cont"))
+        os.makedirs(base_huerf, exist_ok=True)
+
+        if foto_previa and os.path.exists(foto_previa):
+            nombre = os.path.basename(foto_previa)
+            dst = os.path.join(base_huerf, nombre)
+            if os.path.exists(dst) and os.path.abspath(dst) != os.path.abspath(foto_previa):
+                raiz, ext = os.path.splitext(nombre)
+                i = 1
+                while os.path.exists(dst):
+                    dst = os.path.join(base_huerf, f"{raiz}_{i}{ext}")
+                    i += 1
+            try:
+                shutil.move(foto_previa, dst)
+                nueva_ruta_previa = dst.replace("\\", "/")
+            except OSError:
+                nueva_ruta_previa = foto_previa  # no se pudo mover
+        else:
+            # El archivo físico ya no existe (borrado antes) — igual guardamos la
+            # referencia por si el frontend la muestra desde caché.
+            nueva_ruta_previa = foto_previa
+
+        # Limpia por si ya existía un registro huérfano con esa ruta (evitar duplicado)
+        db.query(FotoComprobanteHuerfana).filter(
+            FotoComprobanteHuerfana.contenedor_id == factura.contenedor_id,
+            FotoComprobanteHuerfana.ruta_foto == nueva_ruta_previa,
+        ).delete(synchronize_session=False)
+
+        db.add(FotoComprobanteHuerfana(
+            contenedor_id=factura.contenedor_id,
+            ruta_foto=nueva_ruta_previa,
+            numero_ocr=None,
+            fila_excel=None,
+            factura_asignada_id=None,
+        ))
+
+    # ── MOVER el archivo huérfano a la carpeta del cliente/factura ──
+    ruta_final = _mover_a_carpeta_cliente(ruta_origen_huerfana, codigo_cliente, numero_factura)
+
+    # ── Asignar a la factura y eliminar registro de huérfana ──
+    factura.foto_factura_url = ruta_final
+    db.delete(huerfana_nueva)
+
+    db.commit()
+    return {
+        "mensaje": "Foto asignada correctamente",
+        "url": ruta_final,
+        "ruta_original": ruta_origen_huerfana,
+        "archivo_movido": ruta_final != ruta_origen_huerfana,
+        "huerfana_eliminada": True,
+        "foto_anterior_devuelta_a_huerfanas": swap_realizado,
+        "ruta_foto_anterior": nueva_ruta_previa,
+    }
+
+
+@router.delete("/factura-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
+    """Descarta una foto huérfana: borra el registro y el archivo del disco."""
+    if FotoComprobanteHuerfana is None:
+        raise HTTPException(501, "Modelo de huérfanas no disponible")
+    h = db.query(FotoComprobanteHuerfana).filter(FotoComprobanteHuerfana.id == huerfana_id).first()
+    if not h:
+        raise HTTPException(404, "Huérfana no encontrada")
+    if h.ruta_foto and os.path.exists(h.ruta_foto):
+        try: os.remove(h.ruta_foto)
+        except: pass
+    db.delete(h)
+    db.commit()
+    return {"mensaje": "Foto huérfana eliminada"}
+
+
+# ==========================================
+# RECEPCIÓN MASIVA DE FACTURAS
+# ==========================================
+@router.put("/facturas/recepcion-masiva", dependencies=[Depends(requerir_permiso("editar"))])
+def recepcion_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depends(get_db)):
+    facturas = db.query(FacturaInventario).filter(FacturaInventario.id.in_(datos.factura_ids)).all()
+    
+    for f in facturas:
+        if f.contenedor and f.contenedor.estado == "En Tránsito":
+            raise HTTPException(400, f"El contenedor {f.contenedor.numero_interno} está En Tránsito. Márcalo como Recibido en Contenedores antes de hacer inventario.")
+
+        # 1. Marcar todas las cajas como recibidas
+        f.cantidad_recibida = f.cantidad_esperada
+        for item in f.items:
+            item.cantidad_recibida = item.cantidad
+
+        # 2. Estado según la recepción y los despachos activos
+        recalcular_estado_factura(f, db)
+
+    db.commit()
+    return {"mensaje": f"{len(facturas)} facturas y sus cajas marcadas como recibidas exitosamente."}
+
+# ==========================================
+# REVERTIR RECEPCIÓN A CERO
+# ==========================================
+@router.put("/facturas/revertir-masiva", dependencies=[Depends(requerir_permiso("editar"))])
+def revertir_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depends(get_db)):
+    facturas = db.query(FacturaInventario).filter(FacturaInventario.id.in_(datos.factura_ids)).all()
+    
+    for f in facturas:
+        # Bloqueo de seguridad: No permitir revertir si la mercancía ya está en un camión de salida
+        if (f.cantidad_despachada or 0) > 0:
+            raise HTTPException(400, f"La factura {f.numero_factura} ya tiene cajas despachadas. Elimina el camión de salida primero.")
+            
+        f.cantidad_recibida = 0
+        for item in f.items:
+            item.cantidad_recibida = 0
+
+        recalcular_estado_factura(f, db)
+
+    db.commit()
+    return {"mensaje": f"{len(facturas)} facturas revertidas a 0 exitosamente."}

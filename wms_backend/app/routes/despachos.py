@@ -1,0 +1,1031 @@
+import os
+import shutil
+import io
+from urllib.parse import quote
+from uuid import uuid4
+from datetime import datetime
+from typing import List, Optional
+import pandas as pd
+import openpyxl
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.utils import get_column_letter
+from fpdf import FPDF
+from fpdf.enums import XPos, YPos
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import cast, Date, String, or_
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
+from app.database import get_db
+from app.models import DespachoCamion, DetalleDespacho, FacturaInventario, Chofer, Contenedor, Cliente, Usuario
+from app.pagination import normalizar_limit, patron_like
+from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
+from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
+from app.services.recalcular import recalcular_estado_factura
+
+router = APIRouter(
+    prefix="/api/despachos",
+    tags=["Despachos y Salidas"]
+)
+
+
+class ChoferBase(BaseModel):
+    nombre: str
+    cedula_placa: Optional[str] = None
+
+
+class DespachoCreate(BaseModel):
+    ruta: Optional[str] = None
+    retiro_cliente: bool = False
+    chofer_id: Optional[int] = None
+    fecha: Optional[str] = None  # Formato YYYY-MM-DD
+
+
+class DespachoUpdate(BaseModel):
+    fecha: Optional[str] = None  # Formato YYYY-MM-DD
+    ruta: Optional[str] = None
+    retiro_cliente: Optional[bool] = None
+    chofer_id: Optional[int] = None
+
+
+class CambiarEstadoRequest(BaseModel):
+    estado: str
+
+
+class DetalleCarga(BaseModel):
+    numero_factura: str
+    contenedor_interno: str
+    cajas_a_enviar: int
+
+
+class DespachoCargaRequest(BaseModel):
+    detalles: List[DetalleCarga]
+
+
+class ActualizarCantidadRequest(BaseModel):
+    nueva_cantidad: int
+
+
+def _datos_chofer(despacho: DespachoCamion):
+    """
+    Devuelve siempre una tupla segura (nombre, placa) aun cuando despacho.chofer
+    o sus atributos sean None.
+    """
+    default_nombre = "__________"
+    default_placa = "___________"
+
+    if getattr(despacho, "retiro_cliente", False):
+        return ("Retiro Personal (Cliente)", default_placa)
+
+    chofer = getattr(despacho, "chofer", None)
+    if not chofer:
+        return (default_nombre, default_placa)
+
+    nombre_raw = getattr(chofer, "nombre", None) or ""
+    nombre_limpio = nombre_raw.replace("👤", "").strip() or default_nombre
+    placa_limpia = (getattr(chofer, "cedula_placa", None) or "").strip() or default_placa
+    return (nombre_limpio, placa_limpia)
+
+
+def _sanear_huerfanos_despacho(db: Session):
+    """
+    Limpia cualquier DetalleDespacho huérfano (despacho_id IS NULL) que haya quedado
+    de eliminaciones previas y restaura el estatus de las facturas afectadas.
+    """
+    huerfanos = db.query(DetalleDespacho).filter(DetalleDespacho.despacho_id.is_(None)).all()
+    if not huerfanos:
+        return
+
+    facturas_a_reparar = [h.factura for h in huerfanos if h.factura]
+    db.query(DetalleDespacho).filter(DetalleDespacho.despacho_id.is_(None)).delete(synchronize_session=False)
+    db.flush()
+
+    for fac in set(facturas_a_reparar):
+        recalcular_estado_factura(fac, db)
+
+    db.commit()
+
+
+# ==========================================
+# 1. GESTIÓN DE CHOFERES (CREAR, LISTAR, EDITAR, ELIMINAR)
+# ==========================================
+@router.post("/choferes", dependencies=[Depends(requerir_permiso("crear", "editar"))])
+def crear_chofer(chofer: ChoferBase, db: Session = Depends(get_db)):
+    nombre_limpio = chofer.nombre.strip()
+    if not nombre_limpio:
+        raise HTTPException(400, "El nombre del chofer no puede estar vacío.")
+    nuevo_chofer = Chofer(nombre=nombre_limpio, cedula_placa=(chofer.cedula_placa or "").strip() or None)
+    db.add(nuevo_chofer)
+    db.commit()
+    db.refresh(nuevo_chofer)
+    return {"id": nuevo_chofer.id, "nombre": nuevo_chofer.nombre, "cedula_placa": nuevo_chofer.cedula_placa}
+
+
+@router.get("/choferes")
+def listar_choferes(db: Session = Depends(get_db)):
+    choferes = db.query(Chofer).order_by(Chofer.id.asc()).all()
+    resultados = [{"id": c.id, "nombre": c.nombre, "cedula_placa": c.cedula_placa} for c in choferes]
+    if not any(c["nombre"] == "👤 Retiro Personal (Cliente)" for c in resultados):
+        resultados.insert(0, {"id": 0, "nombre": "👤 Retiro Personal (Cliente)", "cedula_placa": "Vehículo Propio"})
+    return resultados
+
+
+@router.put("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("editar"))])
+def actualizar_chofer(chofer_id: int, datos: ChoferBase, db: Session = Depends(get_db)):
+    if chofer_id == 0:
+        raise HTTPException(400, "No se puede editar la opción de Retiro Personal.")
+    chofer = db.query(Chofer).filter(Chofer.id == chofer_id).first()
+    if not chofer:
+        raise HTTPException(404, "Chofer no encontrado.")
+
+    nombre_limpio = datos.nombre.strip()
+    if not nombre_limpio:
+        raise HTTPException(400, "El nombre del chofer es obligatorio.")
+
+    chofer.nombre = nombre_limpio
+    chofer.cedula_placa = (datos.cedula_placa or "").strip() or None
+    db.commit()
+    db.refresh(chofer)
+    return {"mensaje": "Chofer actualizado correctamente.", "id": chofer.id, "nombre": chofer.nombre, "cedula_placa": chofer.cedula_placa}
+
+
+@router.delete("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_chofer(chofer_id: int, db: Session = Depends(get_db)):
+    if chofer_id == 0:
+        raise HTTPException(400, "No se puede eliminar la opción de Retiro Personal.")
+    chofer = db.query(Chofer).filter(Chofer.id == chofer_id).first()
+    if not chofer:
+        raise HTTPException(404, "Chofer no encontrado")
+    try:
+        db.delete(chofer)
+        db.commit()
+        return {"mensaje": "Chofer eliminado correctamente."}
+    except Exception:
+        db.rollback()
+        raise HTTPException(400, "No se puede eliminar este chofer porque tiene camiones en el historial.")
+
+
+# ==========================================
+# 2. HISTORIAL, DETALLE, ESTADO, EDICIÓN Y ELIMINACIÓN DE DESPACHOS
+# ==========================================
+@router.get("/historial")
+def historial_despachos(
+    skip: int = 0,
+    limit: int = 0,
+    q: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    _sanear_huerfanos_despacho(db)
+
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    patron = patron_like(q)
+    if patron:
+        DetalleBusqueda = aliased(DetalleDespacho)
+        FacturaBusqueda = aliased(FacturaInventario)
+        ClienteBusqueda = aliased(Cliente)
+        sub_facturas = (
+            db.query(DetalleBusqueda.id)
+            .join(FacturaBusqueda, DetalleBusqueda.factura_id == FacturaBusqueda.id)
+            .join(ClienteBusqueda, FacturaBusqueda.cliente_id == ClienteBusqueda.id)
+            .filter(
+                DetalleBusqueda.despacho_id == DespachoCamion.id,
+                or_(
+                    FacturaBusqueda.numero_factura.ilike(patron, escape="\\"),
+                    ClienteBusqueda.codigo_cliente.ilike(patron, escape="\\"),
+                    ClienteBusqueda.nombre.ilike(patron, escape="\\"),
+                )
+            )
+        )
+        if es_usuario_tenant(current_user):
+            sub_facturas = sub_facturas.filter(
+                ClienteBusqueda.codigo_cliente.in_(obtener_codigos_tenant(current_user))
+            )
+        query = query.filter(or_(
+            DespachoCamion.codigo_despacho.ilike(patron, escape="\\"),
+            DespachoCamion.ruta.ilike(patron, escape="\\"),
+            cast(DespachoCamion.fecha, String).ilike(patron, escape="\\"),
+            DespachoCamion.chofer.has(Chofer.nombre.ilike(patron, escape="\\")),
+            sub_facturas.exists(),
+        ))
+
+    total = query.count() if limit > 0 else 0
+    limite = normalizar_limit(limit)
+    skip = max(skip, 0)
+    query = query.options(
+        joinedload(DespachoCamion.chofer),
+        selectinload(DespachoCamion.detalles)
+        .joinedload(DetalleDespacho.factura)
+        .joinedload(FacturaInventario.cliente),
+    ).order_by(DespachoCamion.fecha.desc(), DespachoCamion.id.desc())
+    if limite > 0:
+        despachos = query.offset(skip).limit(limite).all()
+    else:
+        despachos = query.all()
+    resultado = []
+    for d in despachos:
+        detalles_visibles = [
+            det for det in (d.detalles or [])
+            if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+        ]
+        total_cajas = sum(det.cajas_enviadas for det in detalles_visibles)
+
+        facturas_list = []
+        clientes_list = []
+
+        for det in detalles_visibles:
+            facturas_list.append(str(det.factura.numero_factura))
+            if det.factura.cliente:
+                clientes_list.append(str(det.factura.cliente.codigo_cliente or ""))
+                clientes_list.append(str(det.factura.cliente.nombre or ""))
+
+        facturas_unicas = list(set(facturas_list))
+        clientes_unicos = list(set(filter(None, clientes_list)))
+
+        resultado.append({
+            "id": d.id,
+            "codigo_despacho": d.codigo_despacho,
+            "estado": getattr(d, 'estado', 'En Carga') or 'En Carga',
+            "fecha": d.fecha.strftime('%Y-%m-%d') if d.fecha else "N/A",
+            "hora": d.hora,
+            "ruta": d.ruta,
+            "retiro_cliente": bool(d.retiro_cliente),
+            "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
+            "responsable": "👤 Retiro Personal" if d.retiro_cliente else (d.chofer.nombre if d.chofer else "N/A"),
+            "total_cajas": total_cajas,
+            "facturas": facturas_unicas,
+            "clientes": clientes_unicos
+        })
+    if limite > 0:
+        return {"items": resultado, "total": total, "skip": skip, "limit": limite}
+    return resultado
+
+
+@router.get("/detalle/{codigo_despacho}")
+def obtener_detalle_despacho(
+    codigo_despacho: str,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    query = query.options(
+        joinedload(DespachoCamion.chofer),
+        selectinload(DespachoCamion.detalles)
+        .joinedload(DetalleDespacho.factura)
+        .joinedload(FacturaInventario.cliente),
+        selectinload(DespachoCamion.detalles)
+        .joinedload(DetalleDespacho.factura)
+        .joinedload(FacturaInventario.contenedor),
+    )
+    d = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not d:
+        if es_usuario_tenant(current_user):
+            raise HTTPException(403, "No tienes permiso para consultar este despacho.")
+        raise HTTPException(404, "Despacho no encontrado")
+
+    ver_firmas = obtener_permisos_usuario(current_user).get("ver_firmas", False)
+    detalles_visibles = [
+        det for det in d.detalles
+        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+    ]
+
+    return {
+        "id": d.id,
+        "codigo_despacho": d.codigo_despacho,
+        "estado": getattr(d, 'estado', 'En Carga') or 'En Carga',
+        "fecha": d.fecha.strftime('%Y-%m-%d') if d.fecha else "N/A",
+        "hora": d.hora,
+        "ruta": d.ruta,
+        "retiro_cliente": bool(d.retiro_cliente),
+        "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
+        "responsable": "👤 Retiro Personal" if d.retiro_cliente else (d.chofer.nombre if d.chofer else "N/A"),
+        "detalles": [
+            {
+                "detalle_id": det.id,
+                "factura_id": det.factura.id,
+                "numero_factura": det.factura.numero_factura,
+                "codigo_cliente": det.factura.cliente.codigo_cliente if det.factura.cliente else "N/A",
+                "cliente": det.factura.cliente.nombre if det.factura.cliente else "N/A",
+                "contenedor": det.factura.contenedor.numero_interno if det.factura.contenedor else "S/N",
+                "cajas_enviadas": det.cajas_enviadas,
+                "max_disponible": det.factura.cantidad_recibida - (det.factura.cantidad_despachada or 0) + det.cajas_enviadas,
+                "estado_factura": det.factura.estado_llegada,
+                "foto_firma": getattr(det, 'foto_firma_url', None) if ver_firmas else None,
+                "notas_faltante": getattr(det.factura, 'notas_faltante', None)
+            } for det in detalles_visibles
+        ]
+    }
+
+
+@router.put("/{codigo_despacho}/estado", dependencies=[Depends(requerir_permiso("editar", "crear"))])
+def cambiar_estado_despacho(codigo_despacho: str, datos: CambiarEstadoRequest, db: Session = Depends(get_db)):
+    d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not d:
+        raise HTTPException(404, "Despacho no encontrado.")
+    
+    d.estado = datos.estado
+    db.flush()
+
+    for det in d.detalles:
+        if det.factura:
+            recalcular_estado_factura(det.factura, db)
+
+    db.commit()
+    return {"mensaje": f"Estado cambiado a {d.estado} y facturas actualizadas."}
+
+
+@router.put("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("editar"))])
+def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session = Depends(get_db)):
+    d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not d:
+        raise HTTPException(404, "Despacho no encontrado.")
+
+    if datos.fecha and datos.fecha.strip():
+        try:
+            nueva_fecha = datetime.strptime(datos.fecha.strip(), "%Y-%m-%d")
+            ahora = datetime.now()
+            d.fecha = nueva_fecha.replace(hour=ahora.hour, minute=ahora.minute, second=ahora.second)
+        except ValueError:
+            raise HTTPException(400, "Formato de fecha inválido. Use YYYY-MM-DD.")
+
+    if datos.ruta is not None:
+        d.ruta = datos.ruta.strip() or None
+
+    if datos.retiro_cliente is not None:
+        if datos.retiro_cliente or datos.chofer_id == 0:
+            d.retiro_cliente = True
+            d.chofer_id = None
+        else:
+            if not datos.chofer_id:
+                raise HTTPException(400, "Debe seleccionar un chofer válido si no es retiro personal.")
+            chofer_db = db.query(Chofer).filter(Chofer.id == datos.chofer_id).first()
+            if not chofer_db:
+                raise HTTPException(404, "El chofer seleccionado no existe.")
+            d.retiro_cliente = False
+            d.chofer_id = chofer_db.id
+
+    db.commit()
+    return {"mensaje": "Datos del despacho actualizados correctamente."}
+
+
+@router.delete("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("eliminar"))])
+def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_db)):
+    d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not d:
+        raise HTTPException(404, "Despacho no encontrado")
+
+    facturas_afectadas = []
+    detalles_a_borrar = list(d.detalles)  # copia explícita
+
+    for det in detalles_a_borrar:
+        fac = det.factura
+        if fac:
+            facturas_afectadas.append(fac)
+            if fac.foto_guia_firmada_url and fac.foto_guia_firmada_url == getattr(det, 'foto_firma_url', None):
+                fac.foto_guia_firmada_url = None
+
+        if getattr(det, 'foto_firma_url', None):
+            ruta_firma = det.foto_firma_url.replace("/", os.sep)
+            if os.path.exists(ruta_firma):
+                try:
+                    os.remove(ruta_firma)
+                except OSError:
+                    pass
+
+    # 1. Borrar detalles vía ORM (mantiene Session en sync)
+    for det in detalles_a_borrar:
+        db.delete(det)
+    db.flush()
+
+    # 2. Ahora sí borrar el despacho (la cascada ya no encontrará hijos vivos)
+    db.delete(d)
+    db.flush()
+
+    # 3. Limpiar huérfanos preexistentes (bulk delete es seguro aquí:
+    #    esos objetos no fueron cargados en el Session)
+    db.query(DetalleDespacho).filter(DetalleDespacho.despacho_id.is_(None))\
+        .delete(synchronize_session=False)
+    db.flush()
+
+    # 4. Recalcular facturas afectadas y limpiar foto_guia_firmada_url si el archivo ya no existe
+    for fac in {id(f): f for f in facturas_afectadas}.values():
+        if getattr(fac, "foto_guia_firmada_url", None):
+            ruta_guia = fac.foto_guia_firmada_url.replace("/", os.sep)
+            if not os.path.exists(ruta_guia):
+                fac.foto_guia_firmada_url = None
+        recalcular_estado_factura(fac, db)
+
+    db.commit()
+    return {"mensaje": "Despacho eliminado, stock devuelto al almacén y estatus de facturas actualizado."}
+# ==========================================
+# 3. CREAR Y ACTUALIZAR CARGAS DE FACTURAS EN EL CAMIÓN
+# ==========================================
+@router.post("/crear", dependencies=[Depends(requerir_permiso("crear"))])
+def crear_camion(datos: DespachoCreate, db: Session = Depends(get_db)):
+    if not datos.retiro_cliente and (not datos.chofer_id or datos.chofer_id == 0):
+        raise HTTPException(status_code=400, detail="Debe asignar un chofer si no es retiro personal.")
+
+    ahora = datetime.now()
+    if datos.fecha and datos.fecha.strip():
+        try:
+            fecha_base = datetime.strptime(datos.fecha.strip(), "%Y-%m-%d")
+            fecha_final = fecha_base.replace(hour=ahora.hour, minute=ahora.minute, second=ahora.second)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Formato de fecha inválido. Use YYYY-MM-DD.")
+    else:
+        fecha_final = ahora
+
+    codigo = f"DESP-{fecha_final.strftime('%Y%m%d')}-{ahora.strftime('%H%M%S')}"
+
+    nuevo_despacho = DespachoCamion(
+        codigo_despacho=codigo,
+        estado="En Carga",
+        ruta=datos.ruta,
+        retiro_cliente=datos.retiro_cliente,
+        chofer_id=datos.chofer_id if not datos.retiro_cliente else None,
+        hora=ahora.strftime("%I:%M %p"),
+        fecha=fecha_final
+    )
+    db.add(nuevo_despacho)
+    db.commit()
+    db.refresh(nuevo_despacho)
+    return {"id": nuevo_despacho.id, "codigo_despacho": codigo}
+
+
+@router.post("/{codigo_despacho}/cargar", dependencies=[Depends(requerir_permiso("crear", "editar"))])
+def cargar_mercancia(codigo_despacho: str, carga: DespachoCargaRequest, db: Session = Depends(get_db)):
+    despacho = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not despacho:
+        raise HTTPException(status_code=404, detail="El código de despacho no existe.")
+
+    if getattr(despacho, 'estado', 'En Carga') == 'Confirmado':
+        raise HTTPException(status_code=400, detail="No puedes agregar facturas a un camión que ya está Confirmado. Reábrelo primero.")
+
+    for item in carga.detalles:
+        if item.cajas_a_enviar <= 0:
+            raise HTTPException(400, detail=f"La cantidad de cajas a enviar para la factura {item.numero_factura} debe ser mayor a 0.")
+
+        factura_fisica = db.query(FacturaInventario).join(Contenedor).filter(
+            FacturaInventario.numero_factura == item.numero_factura,
+            Contenedor.numero_interno == item.contenedor_interno
+        ).first()
+
+        if not factura_fisica:
+            raise HTTPException(404, detail=f"Factura {item.numero_factura} no encontrada.")
+
+        recalcular_estado_factura(factura_fisica, db)
+        stock_disponible = factura_fisica.cantidad_recibida - (factura_fisica.cantidad_despachada or 0)
+        if item.cajas_a_enviar > stock_disponible:
+            raise HTTPException(400, detail=f"Factura {item.numero_factura}: Solo hay {stock_disponible} físicas disponibles.")
+
+        detalle_existente = db.query(DetalleDespacho).filter(
+            DetalleDespacho.despacho_id == despacho.id,
+            DetalleDespacho.factura_id == factura_fisica.id
+        ).first()
+
+        if detalle_existente:
+            detalle_existente.cajas_enviadas += item.cajas_a_enviar
+        else:
+            detalle = DetalleDespacho(
+                despacho_id=despacho.id,
+                factura_id=factura_fisica.id,
+                cajas_enviadas=item.cajas_a_enviar
+            )
+            db.add(detalle)
+
+        db.flush()
+        recalcular_estado_factura(factura_fisica, db)
+
+    db.commit()
+    return {"mensaje": "Mercancía cargada con éxito"}
+
+
+@router.put("/detalle/{detalle_id}/cantidad", dependencies=[Depends(requerir_permiso("editar"))])
+def actualizar_cantidad_detalle(detalle_id: int, datos: ActualizarCantidadRequest, db: Session = Depends(get_db)):
+    if datos.nueva_cantidad <= 0:
+        raise HTTPException(400, detail="La cantidad debe ser al menos 1 caja (o usa el botón Quitar).")
+
+    detalle = db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).first()
+    if not detalle:
+        raise HTTPException(404, "Detalle no encontrado")
+
+    fac = detalle.factura
+    cajas_actuales_en_viaje = detalle.cajas_enviadas
+    stock_disponible_global = fac.cantidad_recibida - (fac.cantidad_despachada or 0) + cajas_actuales_en_viaje
+
+    if datos.nueva_cantidad > stock_disponible_global:
+        raise HTTPException(400, detail=f"No puedes enviar {datos.nueva_cantidad}. Máximo físico: {stock_disponible_global}")
+
+    detalle.cajas_enviadas = datos.nueva_cantidad
+    db.flush()
+    recalcular_estado_factura(fac, db)
+
+    db.commit()
+    return {"mensaje": "Cantidad actualizada correctamente."}
+
+
+@router.delete("/detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("eliminar", "editar"))])
+def eliminar_detalle_despacho(detalle_id: int, db: Session = Depends(get_db)):
+    detalle = db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).first()
+    if not detalle:
+        raise HTTPException(404, "Detalle no encontrado")
+
+    factura = detalle.factura
+    if factura:
+        if factura.foto_guia_firmada_url and factura.foto_guia_firmada_url == getattr(detalle, 'foto_firma_url', None):
+            factura.foto_guia_firmada_url = None
+
+    if getattr(detalle, 'foto_firma_url', None):
+        ruta_fisica = detalle.foto_firma_url.replace("/", os.sep)
+        if os.path.exists(ruta_fisica):
+            try:
+                os.remove(ruta_fisica)
+            except OSError:
+                pass
+
+    db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).delete(synchronize_session=False)
+    db.flush()
+
+    if factura:
+        recalcular_estado_factura(factura, db)
+
+    db.commit()
+    return {"mensaje": "Factura removida del camión y firma limpiada en la base de datos."}
+
+
+# ==========================================
+# 4. SUBIR FIRMA
+# ==========================================
+@router.post("/subir-firma-detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("editar"))])
+async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    detalle = db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).first()
+    if not detalle:
+        raise HTTPException(status_code=404, detail="El registro del camión no existe.")
+
+    factura = detalle.factura
+    if not factura:
+        raise HTTPException(status_code=404, detail="La factura asociada no existe.")
+
+    cod_cli = factura.cliente.codigo_cliente if (factura.cliente and factura.cliente.codigo_cliente) else "SIN_CLIENTE"
+    cliente_limpio = "".join(c for c in str(cod_cli) if c.isalnum() or c in " -_").strip() or "cliente"
+    factura_limpia = "".join(c for c in str(factura.numero_factura) if c.isalnum() or c in " -_").strip() or "factura"
+
+    base_path = os.path.join("static", "images", cliente_limpio, factura_limpia, "firmas")
+    os.makedirs(base_path, exist_ok=True)
+
+    if getattr(detalle, "foto_firma_url", None):
+        ruta_previa = detalle.foto_firma_url.replace("/", os.sep)
+        if os.path.exists(ruta_previa):
+            try:
+                os.remove(ruta_previa)
+            except OSError:
+                pass
+
+    ext = file.filename.split(".")[-1].lower() if (file.filename and "." in file.filename) else "jpg"
+    nombre_archivo = f"FIRMA_CAMION_{detalle_id}_{uuid4().hex[:8]}.{ext}"
+    ruta_fisica = os.path.join(base_path, nombre_archivo)
+
+    with open(ruta_fisica, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    ruta_web = ruta_fisica.replace("\\", "/")
+    detalle.foto_firma_url = ruta_web
+    factura.foto_guia_firmada_url = ruta_web
+    db.commit()
+    return {"mensaje": "Firma guardada con éxito", "ruta_foto": ruta_web}
+
+
+@router.post("/subir-firma/{numero_factura}")
+async def subir_firma_guia_legacy(numero_factura: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    coincidencias = db.query(FacturaInventario).filter(FacturaInventario.numero_factura == numero_factura).all()
+    if not coincidencias:
+        raise HTTPException(status_code=404, detail="La factura no existe.")
+    if len(coincidencias) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"La factura {numero_factura} existe en {len(coincidencias)} contenedores. "
+                "Usa el endpoint /subir-firma-detalle/{detalle_id} para especificar cuál."
+            ),
+        )
+    detalle = db.query(DetalleDespacho).filter(DetalleDespacho.factura_id == coincidencias[0].id).order_by(DetalleDespacho.id.desc()).first()
+    if not detalle:
+        raise HTTPException(status_code=404, detail="Esta factura aún no tiene un despacho registrado.")
+    return await subir_firma_guia(detalle.id, file, db)
+
+
+# ==========================================
+# 5. EXPORTACIÓN: EXCEL FIRMAS GLOBAL, PDF DE GUÍA, EXCEL DE GUÍA Y BALANCE DIARIO
+# ==========================================
+@router.get("/excel-firmas-global/todos", dependencies=[Depends(requerir_permiso("ver_firmas"))])
+def exportar_firmas_jefe_global(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    despachos = query.order_by(DespachoCamion.fecha.asc()).all()
+    if not despachos:
+        raise HTTPException(status_code=404, detail="No hay despachos registrados.")
+
+    base_url = str(request.base_url).rstrip("/")
+    datos_por_cliente = {}
+
+    for despacho in despachos:
+        fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+
+        for detalle in despacho.detalles:
+            if not detalle.factura:
+                continue
+            if not factura_pertenece_a_tenant(detalle.factura, current_user):
+                continue
+            fac = detalle.factura
+            cliente_codigo = fac.cliente.codigo_cliente if fac.cliente else "S/N"
+            num_fac = str(fac.numero_factura)
+            monto = fac.monto_mercancia or 0.0
+            container = fac.contenedor.numero_interno if fac.contenedor else "S/N"
+            firma_url = getattr(detalle, 'foto_firma_url', None) or getattr(fac, 'foto_guia_firmada_url', None)
+
+            if cliente_codigo not in datos_por_cliente:
+                datos_por_cliente[cliente_codigo] = {}
+
+            if num_fac not in datos_por_cliente[cliente_codigo]:
+                datos_por_cliente[cliente_codigo][num_fac] = {
+                    'Monto Total': 0.0,
+                    'contenedores': [],
+                    'facturas_ids': set(),
+                    'firmas_urls': set(),
+                    'envios': []
+                }
+
+            info_fac = datos_por_cliente[cliente_codigo][num_fac]
+
+            if fac.id not in info_fac['facturas_ids']:
+                info_fac['facturas_ids'].add(fac.id)
+                info_fac['Monto Total'] = round(info_fac['Monto Total'] + monto, 2)
+                if container not in info_fac['contenedores']:
+                    info_fac['contenedores'].append(container)
+
+            if firma_url:
+                info_fac['firmas_urls'].add(firma_url)
+
+            info_fac['envios'].append({
+                'fecha': fecha_str,
+                'cantidad': detalle.cajas_enviadas
+            })
+
+    output = io.BytesIO()
+
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        for cliente, facturas in datos_por_cliente.items():
+            filas = []
+            metadatos_links = []
+            max_envios = max((len(info['envios']) for info in facturas.values()), default=0)
+
+            for num_fac, info in facturas.items():
+                cant_firmas = len(info['firmas_urls'])
+                texto_link = (
+                    f"📷 Ver Firmas ({cant_firmas})"
+                    if cant_firmas > 1
+                    else ("📷 Ver Firma" if cant_firmas == 1 else "⏳ Sin Firma")
+                )
+                url_visor = f"{base_url}/api/auth/visor-firmas?cliente={quote(str(cliente))}&factura={quote(str(num_fac))}"
+                metadatos_links.append((texto_link, url_visor, cant_firmas > 0))
+
+                fila = {
+                    'Enlace Firma': texto_link,
+                    'Nº Factura': num_fac,
+                    'Monto Total': info['Monto Total'],
+                    'Container': " / ".join(info['contenedores'])
+                }
+
+                for i in range(max_envios):
+                    col_fecha = "Fecha de Despacho" if i == 0 else f"Fecha Despacho {i+1}"
+                    col_cant = "Cantidad" if i == 0 else f"Cantidad {i+1}"
+
+                    if i < len(info['envios']):
+                        fila[col_fecha] = info['envios'][i]['fecha']
+                        fila[col_cant] = info['envios'][i]['cantidad']
+                    else:
+                        fila[col_fecha] = ""
+                        fila[col_cant] = ""
+
+                filas.append(fila)
+
+            df = pd.DataFrame(filas)
+            nombre_hoja = str(cliente)[:31].replace("/", "").replace("\\", "").replace("?", "").replace("*", "").replace("[", "").replace("]", "")
+            df.to_excel(writer, sheet_name=nombre_hoja, index=False)
+
+            worksheet = writer.sheets[nombre_hoja]
+
+            worksheet.column_dimensions['A'].width = 20
+            worksheet.column_dimensions['B'].width = 15
+            worksheet.column_dimensions['C'].width = 15
+            worksheet.column_dimensions['D'].width = 18
+
+            col_idx = 5
+            for i in range(max_envios):
+                worksheet.column_dimensions[get_column_letter(col_idx)].width = 18
+                worksheet.column_dimensions[get_column_letter(col_idx+1)].width = 12
+                col_idx += 2
+
+            for idx_fila, (texto_link, url_visor, tiene_firma) in enumerate(metadatos_links, start=2):
+                celda_a = worksheet.cell(row=idx_fila, column=1)
+                celda_a.value = texto_link
+                celda_a.hyperlink = url_visor
+                celda_a.alignment = Alignment(horizontal='center', vertical='center')
+                if tiene_firma:
+                    celda_a.font = Font(color="0284C7", underline="single", bold=True)
+                else:
+                    celda_a.font = Font(color="64748B", underline="single")
+
+            fill_naranja = PatternFill(start_color="FF9900", end_color="FF9900", fill_type="solid")
+            for row in worksheet.iter_rows(min_row=1, max_row=worksheet.max_row, min_col=2, max_col=2):
+                for cell in row:
+                    cell.fill = fill_naranja
+
+    output.seek(0)
+    fecha_hoy = datetime.now().strftime("%Y%m%d")
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=Firmas_Cliente_Global_{fecha_hoy}.xlsx"}
+    )
+
+
+@router.get("/{codigo_despacho}/pdf")
+def exportar_pdf(
+    codigo_despacho: str,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not despacho:
+        if es_usuario_tenant(current_user):
+            raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")
+        raise HTTPException(status_code=404, detail="Despacho no encontrado.")
+
+    if getattr(despacho, 'estado', 'En Carga') == 'En Carga':
+        raise HTTPException(status_code=400, detail="Debes CONFIRMAR Y CERRAR el camión antes de imprimir la guía.")
+
+    NL = {"new_x": XPos.LMARGIN, "new_y": YPos.NEXT}
+    SAME = {"new_x": XPos.RIGHT, "new_y": YPos.TOP}
+
+    pdf = FPDF()
+    pdf.add_page()
+
+    pdf.set_font("helvetica", 'B', 16)
+    pdf.cell(0, 10, "CONTROL DE SALIDA DE MERCANCÍA", align='C', **NL)
+    pdf.ln(5)
+
+    pdf.set_font("helvetica", 'B', 11)
+    fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+    pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}", **NL)
+
+    texto_cond, texto_placa = _datos_chofer(despacho)
+    texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
+
+    pdf.cell(95, 8, f"Conductor/Cliente: {texto_cond}", **SAME)
+    pdf.cell(95, 8, f"Placa: {texto_placa}", **NL)
+    pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
+    pdf.ln(5)
+
+    pdf.set_fill_color(211, 211, 211)
+    pdf.cell(50, 10, "Cliente", border=1, align='C', fill=True, **SAME)
+    pdf.cell(50, 10, "Nº Factura", border=1, align='C', fill=True, **SAME)
+    pdf.cell(50, 10, "Container", border=1, align='C', fill=True, **SAME)
+    pdf.cell(40, 10, "Cantidad", border=1, align='C', fill=True, **NL)
+
+    pdf.set_font("helvetica", size=11)
+    total_cajas = 0
+    for detalle in despacho.detalles:
+        if not detalle.factura or not factura_pertenece_a_tenant(detalle.factura, current_user):
+            continue
+        cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
+        pdf.cell(50, 10, str(cliente_val), border=1, align='C', **SAME)
+        pdf.cell(50, 10, str(detalle.factura.numero_factura), border=1, align='C', **SAME)
+        pdf.cell(50, 10, str(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
+        pdf.cell(40, 10, str(detalle.cajas_enviadas), border=1, align='C', **NL)
+        total_cajas += detalle.cajas_enviadas
+
+    pdf.set_font("helvetica", 'B', 11)
+    pdf.cell(150, 10, "TOTAL CAJAS:", border=0, align='R', **SAME)
+    pdf.cell(40, 10, str(total_cajas), border=1, align='C', **NL)
+    pdf.ln(15)
+
+    pdf.cell(95, 8, "CONDUCTOR / CLIENTE", align='C', **SAME)
+    pdf.cell(95, 8, "EQUIPO DE CALETEROS", align='C', **NL)
+    pdf.ln(5)
+
+    start_y = pdf.get_y()
+
+    pdf.set_y(start_y + 15)
+    pdf.cell(95, 8, "________________________________", align='C', **NL)
+    pdf.cell(95, 8, "Firma", align='C', **NL)
+
+    for i in range(4):
+        pdf.set_xy(105, start_y + 5 + (i * 12))
+        pdf.cell(95, 8, "- ", align='L')
+
+    stream = io.BytesIO(bytes(pdf.output()))
+    return StreamingResponse(stream, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename=Despacho_{codigo_despacho}.pdf"})
+
+
+@router.get("/{codigo_despacho}/excel")
+def exportar_excel(
+    codigo_despacho: str,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not despacho:
+        if es_usuario_tenant(current_user):
+            raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")
+        raise HTTPException(status_code=404, detail="Despacho no encontrado.")
+
+    if getattr(despacho, 'estado', 'En Carga') == 'En Carga':
+        raise HTTPException(status_code=400, detail="Debes CONFIRMAR Y CERRAR el camión antes de generar el Excel.")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Hoja de Control"
+
+    ALINEACION_CENTRO = Alignment(horizontal='center', vertical='center')
+    BORDE_FINO = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
+
+    ws.merge_cells('A1:D1')
+    ws['A1'] = "CONTROL DE SALIDA DE MERCANCÍA"
+    ws['A1'].font = Font(size=16, bold=True)
+    ws['A1'].alignment = Alignment(horizontal='center')
+
+    fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+    ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}"
+    ws['A3'].font = Font(bold=True)
+
+    texto_cond, texto_placa = _datos_chofer(despacho)
+
+    ws['A5'] = f"Conductor/Cliente: {texto_cond}"
+    ws['A5'].font = Font(bold=True)
+
+    ws['C5'] = f"Placa: {texto_placa}"
+    ws['C5'].font = Font(bold=True)
+
+    texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
+    ws.merge_cells('A6:D6')
+    ws['A6'] = f"Ruta: {texto_ruta}"
+    ws['A6'].font = Font(bold=True)
+
+    headers = ["Cliente", "Nº Factura", "Container", "Cantidad"]
+    for col_num, header in enumerate(headers, 1):
+        celda = ws.cell(row=8, column=col_num, value=header)
+        celda.font = Font(bold=True)
+        celda.fill = PatternFill(start_color="D3D3D3", end_color="D3D3D3", fill_type="solid")
+        celda.alignment = ALINEACION_CENTRO
+        celda.border = BORDE_FINO
+
+    row_idx = 9
+    total_qty = 0
+    for detalle in despacho.detalles:
+        if not detalle.factura or not factura_pertenece_a_tenant(detalle.factura, current_user):
+            continue
+        cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
+
+        c_cliente = ws.cell(row=row_idx, column=1, value=str(cliente_val))
+        c_factura = ws.cell(row=row_idx, column=2, value=detalle.factura.numero_factura)
+        c_cont = ws.cell(row=row_idx, column=3, value=detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N")
+        c_cant = ws.cell(row=row_idx, column=4, value=detalle.cajas_enviadas)
+
+        for c in [c_cliente, c_factura, c_cont, c_cant]:
+            c.border = BORDE_FINO
+            c.alignment = ALINEACION_CENTRO
+
+        total_qty += detalle.cajas_enviadas
+        row_idx += 1
+
+    ws.cell(row=row_idx, column=3, value="TOTAL CAJAS:")
+    ws.cell(row=row_idx, column=3).font = Font(bold=True)
+    ws.cell(row=row_idx, column=3).alignment = Alignment(horizontal='right')
+
+    c_tot = ws.cell(row=row_idx, column=4, value=total_qty)
+    c_tot.font = Font(bold=True)
+    c_tot.border = BORDE_FINO
+    c_tot.alignment = ALINEACION_CENTRO
+
+    row_idx += 4
+
+    ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
+    ws.cell(row=row_idx, column=1, value="CONDUCTOR / CLIENTE").font = Font(bold=True)
+    ws.cell(row=row_idx, column=1).alignment = Alignment(horizontal='center')
+
+    ws.merge_cells(start_row=row_idx, start_column=3, end_row=row_idx, end_column=4)
+    ws.cell(row=row_idx, column=3, value="EQUIPO DE CALETEROS").font = Font(bold=True)
+    ws.cell(row=row_idx, column=3).alignment = Alignment(horizontal='center')
+
+    ws.merge_cells(start_row=row_idx + 3, start_column=1, end_row=row_idx + 3, end_column=2)
+    ws.cell(row=row_idx + 3, column=1, value="________________________________")
+    ws.cell(row=row_idx + 3, column=1).alignment = Alignment(horizontal='center')
+
+    ws.merge_cells(start_row=row_idx + 4, start_column=1, end_row=row_idx + 4, end_column=2)
+    ws.cell(row=row_idx + 4, column=1, value="Firma")
+    ws.cell(row=row_idx + 4, column=1).alignment = Alignment(horizontal='center')
+
+    for i in range(4):
+        f_actual = row_idx + 2 + (i * 3)
+        ws.merge_cells(start_row=f_actual, start_column=3, end_row=f_actual, end_column=4)
+        ws.cell(row=f_actual, column=3, value="• ")
+        ws.cell(row=f_actual, column=3).alignment = Alignment(horizontal='left')
+
+    ws.column_dimensions['A'].width = 18
+    ws.column_dimensions['B'].width = 20
+    ws.column_dimensions['C'].width = 18
+    ws.column_dimensions['D'].width = 15
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename=Despacho_{codigo_despacho}.xlsx"})
+
+
+@router.get("/balance/{fecha_str}/excel")
+def exportar_balance_diario(
+    fecha_str: str,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    try:
+        fecha_obj = datetime.strptime(fecha_str, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(400, "Formato de fecha inválido.")
+
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    despachos_del_dia = query.filter(cast(DespachoCamion.fecha, Date) == fecha_obj).all()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Balance Diario"
+    fuente_titulo = Font(name='Arial', size=14, bold=True)
+    fuente_negrita = Font(name='Arial', bold=True)
+    centrado = Alignment(horizontal="center", vertical="center")
+    fondo_gris = PatternFill(start_color="D3D3D3", end_color="D3D3D3", fill_type="solid")
+    borde_delgado = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
+
+    ws.merge_cells('A1:F1')
+    ws["A1"] = f"BALANCE GENERAL DE DESPACHOS - {fecha_obj.strftime('%d/%m/%Y')}"
+    ws["A1"].font = fuente_titulo
+    ws["A1"].alignment = centrado
+    ws.column_dimensions['A'].width = 25
+    ws.column_dimensions['B'].width = 20
+    ws.column_dimensions['C'].width = 20
+    ws.column_dimensions['D'].width = 15
+    ws.column_dimensions['E'].width = 30
+    ws.column_dimensions['F'].width = 15
+
+    cabeceras = ["CLIENTE", "Nº FACTURA", "CONTENEDOR", "CAJAS", "CHOFER / RETIRO", "HORA"]
+    for col_idx, texto in enumerate(cabeceras, start=1):
+        celda = ws.cell(row=3, column=col_idx, value=texto)
+        celda.font = fuente_negrita
+        celda.alignment = centrado
+        celda.fill = fondo_gris
+        celda.border = borde_delgado
+
+    fila_actual = 4
+    total_cajas_dia = 0
+    for despacho in despachos_del_dia:
+        nombre_chofer, _ = _datos_chofer(despacho)
+        responsable = "RETIRO PERSONAL" if despacho.retiro_cliente else (
+            "N/A" if nombre_chofer == "__________" else nombre_chofer
+        )
+        for detalle in despacho.detalles:
+            if not detalle.factura:
+                continue
+            if not factura_pertenece_a_tenant(detalle.factura, current_user):
+                continue
+            cliente_nombre = detalle.factura.cliente.nombre if (detalle.factura.cliente and hasattr(detalle.factura.cliente, 'nombre')) else "S/N"
+            datos = [
+                cliente_nombre,
+                detalle.factura.numero_factura,
+                detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N",
+                detalle.cajas_enviadas,
+                responsable,
+                despacho.hora
+            ]
+            for col_idx, valor in enumerate(datos, start=1):
+                celda = ws.cell(row=fila_actual, column=col_idx, value=valor)
+                celda.alignment = centrado
+                celda.border = borde_delgado
+            total_cajas_dia += detalle.cajas_enviadas
+            fila_actual += 1
+
+    ws.merge_cells(start_row=fila_actual, start_column=1, end_row=fila_actual, end_column=3)
+    ws.cell(row=fila_actual, column=1, value="TOTAL CAJAS MOVIDAS:").font = fuente_negrita
+    ws.cell(row=fila_actual, column=1).alignment = Alignment(horizontal="right", vertical="center")
+    ws.cell(row=fila_actual, column=4, value=total_cajas_dia).font = fuente_negrita
+    ws.cell(row=fila_actual, column=4).alignment = centrado
+    ws.cell(row=fila_actual, column=4).border = borde_delgado
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename=Balance_Despachos_{fecha_str}.xlsx"})

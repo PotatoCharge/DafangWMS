@@ -1,0 +1,460 @@
+import hmac
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional, Dict
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
+from fastapi.responses import HTMLResponse
+from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import Header
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+limiter = Limiter(key_func=get_remote_address)
+
+from app.database import get_db
+from app.models import Usuario, FacturaInventario, Cliente
+from app.auth_cookies import (
+    CSRF_COOKIE,
+    REFRESH_COOKIE,
+    clear_session_cookies,
+    nuevo_csrf_token,
+    set_access_cookie,
+    set_csrf_cookie,
+    set_session_cookies,
+)
+from app.security import (
+    SECRET_KEY,
+    ALGORITHM,
+    verify_password,
+    get_password_hash,
+    create_access_token,
+    create_refresh_token,
+    get_current_user,
+    requerir_admin,
+    obtener_permisos_usuario,
+)
+
+router = APIRouter(prefix="/api/auth", tags=["Autenticación y Usuarios"])
+
+VISOR_TIMEOUT_MINUTES = 5  # Debe coincidir con los textos del visor ("5 min")
+VISOR_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "visor_firmas.html"
+
+
+class UsuarioCreate(BaseModel):
+    username: str
+    password: str
+    rol: str = "visor"
+    codigo_cliente_asignado: Optional[str] = None
+    puede_ver_firmas: bool = False
+    permisos: Optional[Dict[str, bool]] = None
+    activo: bool = True
+
+
+class UsuarioUpdate(BaseModel):
+    username: str
+    password: Optional[str] = None
+    rol: str
+    codigo_cliente_asignado: Optional[str] = None
+    puede_ver_firmas: bool = False
+    permisos: Optional[Dict[str, bool]] = None
+    activo: bool = True
+
+def crear_token_temporal_visor(user: Usuario, minutos: int = VISOR_TIMEOUT_MINUTES) -> str:
+    """Genera un JWT temporal de 5 minutos exclusivo para mantener viva la sesión por actividad."""
+    permiso_firmas = obtener_permisos_usuario(user).get("ver_firmas", False)
+    payload = {
+        "sub": user.username,
+        "rol": user.rol,
+        "codigo_cliente": user.codigo_cliente_asignado,
+        "puede_ver_firmas": permiso_firmas,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=minutos),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+@router.post("/login")
+@limiter.limit("5/minute")
+def login(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    user = db.query(Usuario).filter(Usuario.username == form_data.username.strip()).first()
+
+    if not user or not verify_password(form_data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario o contraseña incorrectos",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.activo:
+        raise HTTPException(status_code=400, detail="Este usuario ha sido desactivado por el administrador.")
+
+    permisos_dict = obtener_permisos_usuario(user)
+    permiso_firmas = permisos_dict.get("ver_firmas", False)
+
+    access_token = create_access_token(data={
+        "sub": user.username,
+        "rol": user.rol,
+        "codigo_cliente": user.codigo_cliente_asignado,
+        "puede_ver_firmas": permiso_firmas,
+    })
+    refresh_token = create_refresh_token(data={"sub": user.username})
+    csrf_token = nuevo_csrf_token()
+
+    # El refresh token queda solo en cookie HttpOnly; no se devuelve en el body.
+    set_session_cookies(response, access_token, refresh_token, csrf_token)
+    response.headers["Cache-Control"] = "no-store"
+
+    return {
+        "access_token": access_token,
+        "visor_token": crear_token_temporal_visor(user, VISOR_TIMEOUT_MINUTES),
+        "csrf_token": csrf_token,
+        "token_type": "bearer",
+        "rol": user.rol,
+        "username": user.username,
+        "codigo_cliente_asignado": user.codigo_cliente_asignado,
+        "puede_ver_firmas": permiso_firmas,
+        "permisos": permisos_dict,
+    }
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
+
+@router.post("/refresh")
+def refrescar_access_token(
+    request: Request,
+    response: Response,
+    datos: Optional[RefreshTokenRequest] = None,
+    db: Session = Depends(get_db),
+):
+    token_refresh = request.cookies.get(REFRESH_COOKIE)
+    if not token_refresh and datos and datos.refresh_token:
+        token_refresh = datos.refresh_token.strip()
+    if not token_refresh:
+        raise HTTPException(status_code=401, detail="Token de refresco inválido.")
+
+    try:
+        payload = jwt.decode(token_refresh, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("type") != "refresh":
+            raise HTTPException(status_code=401, detail="Token de refresco inválido.")
+        username = payload.get("sub")
+        if not username:
+            raise HTTPException(status_code=401, detail="Token de refresco inválido.")
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="La sesión ha expirado. Inicia sesión nuevamente.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Token de refresco inválido.")
+
+    user = db.query(Usuario).filter(Usuario.username == username).first()
+    if not user or not user.activo:
+        raise HTTPException(status_code=401, detail="Usuario inactivo o no encontrado.")
+
+    permisos_dict = obtener_permisos_usuario(user)
+    permiso_firmas = permisos_dict.get("ver_firmas", False)
+    nuevo_access_token = create_access_token(data={
+        "sub": user.username,
+        "rol": user.rol,
+        "codigo_cliente": user.codigo_cliente_asignado,
+        "puede_ver_firmas": permiso_firmas,
+    })
+
+    csrf_token = request.cookies.get(CSRF_COOKIE) or nuevo_csrf_token()
+    set_access_cookie(response, nuevo_access_token)
+    if not request.cookies.get(CSRF_COOKIE):
+        set_csrf_cookie(response, csrf_token)
+    response.headers["Cache-Control"] = "no-store"
+
+    return {
+        "access_token": nuevo_access_token,
+        "token_type": "bearer",
+        "permisos": permisos_dict,
+        "csrf_token": csrf_token,
+    }
+
+
+@router.get("/me")
+def obtener_sesion_actual(
+    request: Request,
+    response: Response,
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Datos de la sesión actual para reconstruir el estado del frontend tras recargar."""
+    permisos_dict = obtener_permisos_usuario(current_user)
+    csrf_token = request.cookies.get(CSRF_COOKIE)
+    if not csrf_token:
+        csrf_token = nuevo_csrf_token()
+        set_csrf_cookie(response, csrf_token)
+    response.headers["Cache-Control"] = "no-store"
+
+    return {
+        "username": current_user.username,
+        "rol": current_user.rol,
+        "codigo_cliente_asignado": current_user.codigo_cliente_asignado,
+        "puede_ver_firmas": permisos_dict.get("ver_firmas", False),
+        "permisos": permisos_dict,
+        "csrf_token": csrf_token,
+    }
+
+
+@router.post("/logout")
+def cerrar_sesion(response: Response):
+    clear_session_cookies(response)
+    response.headers["Cache-Control"] = "no-store"
+    return {"mensaje": "Sesión cerrada."}
+
+
+@router.post("/renovar-token-visor")
+def renovar_token_visor(current_user: Usuario = Depends(get_current_user)):
+    """Renueva por otros 5 minutos el token del visor cuando se detecta actividad del usuario."""
+    if not current_user.activo:
+        raise HTTPException(status_code=403, detail="Usuario desactivado.")
+    tiene_permiso_firmas = obtener_permisos_usuario(current_user).get("ver_firmas", False)
+    if not tiene_permiso_firmas:
+        raise HTTPException(status_code=403, detail="Sin permiso para ver firmas.")
+    return {
+        "visor_token": crear_token_temporal_visor(current_user, VISOR_TIMEOUT_MINUTES),
+        "timeout_seconds": VISOR_TIMEOUT_MINUTES * 60,
+    }
+
+
+# ==========================================
+# ENDPOINT PROTEGIDO: OBTENER TODAS LAS FIRMAS DE UNA FACTURA
+# ==========================================
+@router.get("/firmas-factura")
+def obtener_firmas_factura(
+    factura: str = Query(..., description="Número de la factura"),
+    cliente: Optional[str] = Query(None, description="Código del cliente"),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    if not current_user.activo:
+        raise HTTPException(status_code=403, detail="Tu usuario está desactivado.")
+
+    tiene_permiso_firmas = obtener_permisos_usuario(current_user).get("ver_firmas", False)
+    if not tiene_permiso_firmas:
+        raise HTTPException(
+            status_code=403,
+            detail="Acceso denegado: Tu cuenta no tiene permiso para visualizar fotos de guías firmadas.",
+        )
+
+    query = db.query(FacturaInventario).filter(FacturaInventario.numero_factura == factura.strip())
+
+    if current_user.rol == "cliente" or current_user.codigo_cliente_asignado:
+        cod_asignado = (current_user.codigo_cliente_asignado or "").strip()
+        if not cod_asignado:
+            raise HTTPException(status_code=403, detail="No tienes un código de cliente asignado.")
+        
+        lista_codigos = [c.strip() for c in cod_asignado.split(",") if c.strip()]
+        
+        if cliente and cliente.strip() and cliente.strip() != "S/N":
+            if cliente.strip() not in lista_codigos:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Acceso denegado: Esta guía no pertenece a tus clientes asignados."
+                )
+            query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
+        else:
+            # Filtra por TODOS los que el usuario tiene permitidos
+            query = query.join(Cliente).filter(Cliente.codigo_cliente.in_(lista_codigos))
+    else:
+        # Administradores y visores globales
+        if cliente and cliente.strip() and cliente.strip() != "S/N":
+            query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
+
+    facturas_db = query.order_by(FacturaInventario.id.asc()).all()
+    if not facturas_db:
+        raise HTTPException(status_code=404, detail=f"No se encontró la factura {factura}.")
+
+    firmas = []
+    rutas_vistas = set()
+
+    for fac in facturas_db:
+        cont_num = fac.contenedor.numero_interno if fac.contenedor else "S/N"
+        cli_nom = fac.cliente.nombre if fac.cliente else "Desconocido"
+
+        for det in fac.detalles_despacho:
+            if det.foto_firma_url:
+                ruta_norm = det.foto_firma_url.lstrip("/")
+                if ruta_norm not in rutas_vistas:
+                    rutas_vistas.add(ruta_norm)
+                desp = det.despacho
+                responsable = (
+                    "Retiro Personal (Cliente)"
+                    if (desp and desp.retiro_cliente)
+                    else (desp.chofer.nombre if (desp and desp.chofer) else "N/A")
+                )
+                firmas.append({
+                    "contenedor": cont_num,
+                    "codigo_despacho": desp.codigo_despacho if desp else "S/N",
+                    "fecha": desp.fecha.strftime("%Y-%m-%d") if (desp and desp.fecha) else "N/A",
+                    "hora": desp.hora if desp else "",
+                    "responsable": responsable,
+                    "cajas_enviadas": det.cajas_enviadas,
+                    "url_firma": f"/archivos/{ruta_norm}",
+                })
+
+        if fac.foto_guia_firmada_url:
+            ruta_norm = fac.foto_guia_firmada_url.lstrip("/")
+            if ruta_norm not in rutas_vistas:
+                rutas_vistas.add(ruta_norm)
+                firmas.append({
+                    "contenedor": cont_num,
+                    "codigo_despacho": "Guía General",
+                    "fecha": "Registrada en Factura",
+                    "hora": "",
+                    "responsable": cli_nom,
+                    "cajas_enviadas": fac.cantidad_despachada or fac.cantidad_recibida or fac.cantidad_esperada,
+                    "url_firma": f"/archivos/{ruta_norm}",
+                })
+
+    primera = facturas_db[0]
+    return {
+        "numero_factura": factura.strip(),
+        "cliente_nombre": primera.cliente.nombre if primera.cliente else "Desconocido",
+        "cliente_codigo": primera.cliente.codigo_cliente if primera.cliente else (cliente or "S/N"),
+        "contenedores": [f.contenedor.numero_interno if f.contenedor else "S/N" for f in facturas_db],
+        "usuario_autenticado": current_user.username,
+        "rol": current_user.rol,
+        "firmas": firmas,
+        "visor_token_renovado": crear_token_temporal_visor(current_user, VISOR_TIMEOUT_MINUTES),
+    }
+
+
+# ==========================================
+# VISOR WEB SEGURO CON SESIÓN DE 5 MINUTOS POR INACTIVIDAD
+# ==========================================
+@router.get("/visor-firmas", response_class=HTMLResponse)
+def visor_firmas_html(
+    factura: str = Query(""),
+    cliente: str = Query(""),
+):
+    html_content = VISOR_TEMPLATE.read_text(encoding="utf-8").replace(
+        "__VISOR_TIMEOUT_MINUTES__", str(VISOR_TIMEOUT_MINUTES)
+    )
+    return HTMLResponse(content=html_content)
+
+
+# ==========================================
+# PANEL DE ADMINISTRACIÓN DE USUARIOS (SOLO ADMIN)
+# ==========================================
+@router.get("/usuarios")
+def listar_usuarios(db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    usuarios = db.query(Usuario).order_by(Usuario.id.asc()).all()
+    return [{
+        "id": u.id,
+        "username": u.username,
+        "rol": u.rol,
+        "codigo_cliente_asignado": u.codigo_cliente_asignado,
+        "puede_ver_firmas": obtener_permisos_usuario(u).get("ver_firmas", False),
+        "permisos": obtener_permisos_usuario(u),
+        "activo": u.activo,
+    } for u in usuarios]
+
+@router.post("/usuarios")
+def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    username_limpio = datos.username.strip()
+    if not username_limpio:
+        raise HTTPException(400, "El nombre de usuario no puede estar vacío.")
+    if db.query(Usuario).filter(Usuario.username == username_limpio).first():
+        raise HTTPException(400, "Ese nombre de usuario ya está registrado.")
+
+    if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
+        raise HTTPException(400, "Debes indicar el código de cliente para un usuario de tipo Cliente.")
+
+    if len(datos.password) < 8:
+        raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres.")
+
+    codigo_final = datos.codigo_cliente_asignado.strip() if (datos.rol == "cliente" and datos.codigo_cliente_asignado) else None
+    permisos_dict = datos.permisos or {}
+    permiso_firmas = True if datos.rol == "admin" else bool(permisos_dict.get("ver_firmas", datos.puede_ver_firmas))
+    permisos_dict["ver_firmas"] = permiso_firmas
+
+    nuevo = Usuario(
+        username=username_limpio,
+        password_hash=get_password_hash(datos.password),
+        rol=datos.rol,
+        codigo_cliente_asignado=codigo_final,
+        puede_ver_firmas=permiso_firmas,
+        permisos=json.dumps(permisos_dict),
+        activo=datos.activo,
+    )
+    db.add(nuevo)
+    db.commit()
+    return {"mensaje": f"Usuario '{username_limpio}' creado exitosamente."}
+
+@router.put("/usuarios/{usuario_id}")
+def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    u = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not u:
+        raise HTTPException(404, "Usuario no encontrado.")
+
+    username_limpio = datos.username.strip()
+    if username_limpio != u.username:
+        if db.query(Usuario).filter(Usuario.username == username_limpio).first():
+            raise HTTPException(400, "Ese nombre de usuario ya está en uso.")
+        u.username = username_limpio
+
+    if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
+        raise HTTPException(400, "Debes asignar un código de cliente para el rol 'cliente'.")
+
+    if u.id == current_admin.id and (datos.rol != "admin" or not datos.activo):
+        raise HTTPException(400, "No puedes quitarte el permiso de administrador ni desactivar tu propio usuario.")
+
+    permisos_dict = datos.permisos or {}
+    permiso_firmas = True if datos.rol == "admin" else bool(permisos_dict.get("ver_firmas", datos.puede_ver_firmas))
+    permisos_dict["ver_firmas"] = permiso_firmas
+
+    u.rol = datos.rol
+    u.codigo_cliente_asignado = datos.codigo_cliente_asignado.strip() if (datos.rol == "cliente" and datos.codigo_cliente_asignado) else None
+    u.puede_ver_firmas = permiso_firmas
+    u.permisos = json.dumps(permisos_dict)
+    u.activo = datos.activo
+
+    if datos.password and datos.password.strip():
+        if len(datos.password.strip()) < 8:
+            raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres.")
+        u.password_hash = get_password_hash(datos.password.strip())
+        
+    db.commit()
+    return {"mensaje": "Usuario actualizado correctamente."}
+
+
+@router.delete("/usuarios/{usuario_id}")
+def eliminar_usuario(usuario_id: int, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    u = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not u:
+        raise HTTPException(404, "Usuario no encontrado.")
+    if u.id == current_admin.id:
+        raise HTTPException(400, "No puedes eliminar tu propio usuario en sesión.")
+
+    db.delete(u)
+    db.commit()
+    return {"mensaje": "Usuario eliminado exitosamente."}
+
+
+@router.post("/setup-inicial")
+def crear_usuarios_iniciales(db: Session = Depends(get_db), setup_token: Optional[str] = Header(None)):
+    token_real = os.getenv("SETUP_TOKEN")
+
+    # Se utiliza 404 en lugar de 401/403 para ocultar la existencia de la ruta a escaneadores.
+    # hmac.compare_digest evita filtrar el token por diferencias de tiempo de comparación;
+    # se codifica a bytes porque compare_digest rechaza str con caracteres no ASCII.
+    recibido = (setup_token or "").encode("utf-8")
+    esperado = (token_real or "").encode("utf-8")
+    if not token_real or not hmac.compare_digest(recibido, esperado):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    if not db.query(Usuario).filter(Usuario.username == "admin").first():
+        db.add(Usuario(username="admin", password_hash=get_password_hash("admin"), rol="admin", puede_ver_firmas=True))
+        db.commit()
+        return {"mensaje": "Admin creado (admin / admin)"}
+    return {"mensaje": "El usuario admin ya existe."}

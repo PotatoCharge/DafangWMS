@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Visor Seguro de Guías Firmadas — WMS</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      min-height: 100vh;
+    }
+    .login-screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .login-card {
+      background: #ffffff;
+      color: #0f172a;
+      width: 100%;
+      max-width: 410px;
+      padding: 32px 28px;
+      border-radius: 14px;
+      box-shadow: 0 20px 30px rgba(0,0,0,0.45);
+    }
+    .login-card h1 { margin: 0 0 6px 0; font-size: 1.45rem; text-align: center; }
+    .login-card p { margin: 0 0 20px 0; color: #64748b; font-size: 0.92rem; text-align: center; }
+    .badge-target {
+      background: #e0f2fe;
+      color: #0369a1;
+      border: 1px solid #bae6fd;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-weight: bold;
+      font-size: 13px;
+      text-align: center;
+      margin-bottom: 18px;
+    }
+    label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 5px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 15px;
+      margin-bottom: 14px;
+    }
+    .btn {
+      width: 100%;
+      background: #0284c7;
+      color: white;
+      border: none;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .btn:hover { background: #0369a1; }
+    .error-box {
+      background: #fef2f2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+      padding: 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .topbar {
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .timer-pill {
+      background: #0f172a;
+      border: 1px solid #38bdf8;
+      color: #38bdf8;
+      padding: 5px 12px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 20px;
+      margin-top: 20px;
+    }
+    .card-firma {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 10px 20px rgba(0,0,0,0.3);
+    }
+    .card-header {
+      padding: 14px 18px;
+      background: #0f172a;
+      border-bottom: 1px solid #334155;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .tag-cont {
+      background: #0284c7;
+      color: white;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .tag-cajas {
+      background: #059669;
+      color: white;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .card-meta {
+      padding: 12px 18px;
+      font-size: 13px;
+      color: #cbd5e1;
+      border-bottom: 1px solid #334155;
+      line-height: 1.6;
+    }
+    .img-wrapper {
+      padding: 15px;
+      text-align: center;
+      background: #090d16;
+    }
+    .img-wrapper img {
+      max-width: 100%;
+      max-height: 520px;
+      object-fit: contain;
+      border-radius: 6px;
+      cursor: zoom-in;
+    }
+    .btn-logout {
+      background: #ef4444;
+      color: white;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .empty-box {
+      background: #1e293b;
+      border: 1px dashed #475569;
+      padding: 40px;
+      border-radius: 12px;
+      text-align: center;
+      color: #94a3b8;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="loginView" class="login-screen" style="display:none;">
+    <div class="login-card">
+      <h1>🔐 Verificación de Seguridad</h1>
+      <p>Ingresa una vez. Tu sesión se mantendrá activa mientras tengas actividad (expira tras 5 min de inactividad).</p>
+      <div id="targetInfo" class="badge-target"></div>
+      <div id="loginError" class="error-box"></div>
+      <form id="loginForm">
+        <label>Usuario</label>
+        <input type="text" id="username" required autocomplete="username" placeholder="Tu usuario" />
+        <label>Contraseña</label>
+        <input type="password" id="password" required autocomplete="current-password" placeholder="••••••••" />
+        <button type="submit" id="btnLogin" class="btn">Ingresar y Ver Firma(s)</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="visorView" style="display:none;">
+    <div class="topbar">
+      <div>
+        <strong style="font-size:18px;">🚛 DAFANG WMS — Facturas Firmadas</strong>
+        <span id="subHeader" style="color:#38bdf8; margin-left:12px; font-weight:bold;"></span>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+        <span id="timerBadge" class="timer-pill">⏱️ 05:00</span>
+        <span id="userBadge" style="font-size:13px; color:#cbd5e1;"></span>
+        <button class="btn-logout" onclick="cerrarSesion('Sesión cerrada manualmente.')">🚪 Cerrar Sesión</button>
+      </div>
+    </div>
+    <div class="container">
+      <div id="galeriaFirmas" class="grid"></div>
+    </div>
+  </div>
+
+<script>
+    // Sincronizado dinámicamente con la constante VISOR_TIMEOUT_MINUTES del backend
+    const INACTIVITY_LIMIT_MS = __VISOR_TIMEOUT_MINUTES__ * 60 * 1000;
+    const TOKEN_KEY = 'wms_visor_temp_token';
+    const LAST_ACTIVE_KEY = 'wms_visor_last_active_ts';
+
+    const params = new URLSearchParams(window.location.search);
+    const factura = params.get('factura') || '';
+    const cliente = params.get('cliente') || '';
+
+    let ultimoRenovadoBackend = 0;
+    let ultimoRegistroActividad = 0;
+
+    document.getElementById('targetInfo').textContent =
+      `Factura N° ${factura || '—'} ${cliente ? '• Cliente Cód: ' + cliente : ''}`;
+
+    function obtenerTokenValido() {
+      const token = localStorage.getItem(TOKEN_KEY) || '';
+      const lastActive = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+      if (!token || !lastActive) return '';
+
+      const inactivoMs = Date.now() - lastActive;
+      if (inactivoMs > INACTIVITY_LIMIT_MS) {
+        limpiarStorageVisor();
+        return '';
+      }
+      return token;
+    }
+
+    function guardarSesionActiva(token) {
+      const ahora = Date.now();
+      if (token) {
+        localStorage.setItem(TOKEN_KEY, token);
+        ultimoRenovadoBackend = ahora;
+      }
+      localStorage.setItem(LAST_ACTIVE_KEY, String(ahora));
+    }
+
+    function limpiarStorageVisor() {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LAST_ACTIVE_KEY);
+    }
+
+    function cerrarSesion(motivo = 'Sesión cerrada.') {
+      limpiarStorageVisor();
+      document.getElementById('galeriaFirmas').innerHTML = '';
+      document.getElementById('password').value = '';
+      mostrarLogin(motivo);
+    }
+
+    function mostrarLogin(mensajeError = '') {
+      document.getElementById('visorView').style.display = 'none';
+      document.getElementById('loginView').style.display = 'flex';
+      const errEl = document.getElementById('loginError');
+      if (mensajeError) {
+        errEl.textContent = mensajeError;
+        errEl.style.display = 'block';
+      } else {
+        errEl.style.display = 'none';
+      }
+    }
+
+    // Registrar actividad del usuario (ratón, clic, teclado, scroll o toque)
+    function registrarActividadUsuario() {
+      const ahora = Date.now();
+      if (ahora - ultimoRegistroActividad < 1500) return; // Throttle 1.5s
+      ultimoRegistroActividad = ahora;
+
+      const tokenActual = obtenerTokenValido();
+      if (!tokenActual) return;
+
+      localStorage.setItem(LAST_ACTIVE_KEY, String(ahora));
+
+      // Si pasó más de 60s desde la última renovación del JWT en el backend, renovarlo en segundo plano
+      if (ahora - ultimoRenovadoBackend > 60 * 1000) {
+        ultimoRenovadoBackend = ahora;
+        fetch('/api/auth/renovar-token-visor', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${tokenActual}` }
+        })
+          .then(r => r.ok ? r.json() : null)
+          .then(data => {
+            if (data && data.visor_token) {
+              localStorage.setItem(TOKEN_KEY, data.visor_token);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart', 'click'].forEach(evt => {
+      window.addEventListener(evt, registrarActividadUsuario, { passive: true });
+    });
+
+    // Sincronizar cierre de sesión entre pestañas abiertas
+    window.addEventListener('storage', (e) => {
+      if (e.key === TOKEN_KEY && !e.newValue) {
+        document.getElementById('galeriaFirmas').innerHTML = '';
+        mostrarLogin('Sesión finalizada.');
+      }
+    });
+
+    // Reloj en vivo que verifica cada segundo si se cumplieron los 5 minutos de inactividad
+    setInterval(() => {
+      if (document.getElementById('visorView').style.display === 'none') return;
+
+      const lastActive = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+      const token = localStorage.getItem(TOKEN_KEY) || '';
+      if (!token || !lastActive) {
+        cerrarSesion('Sesión expirada.');
+        return;
+      }
+
+      const restanteMs = INACTIVITY_LIMIT_MS - (Date.now() - lastActive);
+      if (restanteMs <= 0) {
+        cerrarSesion('🔒 Sesión bloqueada automáticamente por 5 minutos de inactividad.');
+        return;
+      }
+
+      const totalSeg = Math.ceil(restanteMs / 1000);
+      const min = String(Math.floor(totalSeg / 60)).padStart(2, '0');
+      const seg = String(totalSeg % 60).padStart(2, '0');
+      document.getElementById('timerBadge').textContent = `⏱️ Sesión activa: ${min}:${seg}`;
+    }, 1000);
+
+    async function cargarFirmas() {
+      const token = obtenerTokenValido();
+      if (!token) {
+        mostrarLogin();
+        return;
+      }
+
+      try {
+        const url = `/api/auth/firmas-factura?factura=${encodeURIComponent(factura)}&cliente=${encodeURIComponent(cliente)}`;
+        const res = await fetch(url, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+
+        if (res.status === 401) {
+          limpiarStorageVisor();
+          mostrarLogin('🔒 Tu sesión expiró tras 5 minutos de inactividad. Ingresa nuevamente.');
+          return;
+        }
+
+        if (res.status === 403) {
+          limpiarStorageVisor();
+          const errData = await res.json().catch(() => ({}));
+          mostrarLogin(errData.detail || 'Acceso denegado: No tienes permiso para ver guías firmadas.');
+          return;
+        }
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          mostrarLogin(errData.detail || 'Error al consultar la factura.');
+          return;
+        }
+
+        const data = await res.json();
+        // Abrir un enlace nuevo desde Excel cuenta como actividad y renueva los 5 minutos
+        guardarSesionActiva(data.visor_token_renovado || token);
+        renderizarFirmas(data);
+      } catch (e) {
+        mostrarLogin('Error de conexión con el servidor.');
+      }
+    }
+
+    function renderizarFirmas(data) {
+      document.getElementById('loginView').style.display = 'none';
+      document.getElementById('visorView').style.display = 'block';
+
+      document.getElementById('subHeader').textContent =
+        `Factura N° ${data.numero_factura} — Cliente: ${data.cliente_nombre} (Cód: ${data.cliente_codigo})`;
+      document.getElementById('userBadge').textContent =
+        `👤 ${data.usuario_autenticado} (${data.rol})`;
+
+      const cont = document.getElementById('galeriaFirmas');
+      cont.innerHTML = '';
+
+      if (!data.firmas || data.firmas.length === 0) {
+        cont.innerHTML = `
+          <div class="empty-box" style="grid-column: 1 / -1;">
+            <h3 style="color:#facc15; margin-top:0;">⚠️ Esta factura aún no tiene foto de guía firmada subida</h3>
+            <p>Contenedor(es) asociados: <strong>${(data.contenedores || []).join(', ')}</strong></p>
+          </div>
+        `;
+        return;
+      }
+
+      const tokenVisor = encodeURIComponent(obtenerTokenValido());
+      data.firmas.forEach((f, idx) => {
+        const urlConToken = `${f.url_firma}?token=${tokenVisor}`;
+        const card = document.createElement('div');
+        card.className = 'card-firma';
+        card.innerHTML = `
+          <div class="card-header">
+            <span class="tag-cont">🚢 Contenedor: ${f.contenedor}</span>
+            <span class="tag-cajas">📦 ${f.cajas_enviadas} cajas enviadas</span>
+          </div>
+          <div class="card-meta">
+            <div><strong>Código de Salida:</strong> ${f.codigo_despacho}</div>
+            <div><strong>Fecha de Despacho:</strong> ${f.fecha} ${f.hora || ''}</div>
+            <div><strong>Responsable / Chofer:</strong> ${f.responsable}</div>
+          </div>
+          <div class="img-wrapper">
+            <a href="${urlConToken}" target="_blank" title="Haz clic para abrir la imagen en tamaño original">
+              <img src="${urlConToken}" alt="Firma ${idx + 1}" />
+            </a>
+            <div style="margin-top:8px; font-size:12px; color:#94a3b8;">
+              🔍 Haz clic sobre la imagen para abrirla a pantalla completa
+            </div>
+          </div>
+        `;
+        cont.appendChild(card);
+      });
+    }
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btnLogin');
+      btn.disabled = true;
+      btn.textContent = '⏳ Verificando...';
+
+      const formData = new FormData();
+      formData.append('username', document.getElementById('username').value.trim());
+      formData.append('password', document.getElementById('password').value);
+
+      try {
+        const res = await fetch('/api/auth/login', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (!res.ok) {
+          mostrarLogin(data.detail || 'Usuario o contraseña incorrectos.');
+        } else {
+          guardarSesionActiva(data.visor_token || data.access_token);
+          await cargarFirmas();
+        }
+      } catch (err) {
+        mostrarLogin('Error de red al intentar iniciar sesión.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Ingresar y Ver Firma(s)';
+      }
+    });
+
+    cargarFirmas();
+  </script>
+</body>
+</html>

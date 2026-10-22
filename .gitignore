@@ -1,0 +1,37 @@
+# Dependencias y artefactos locales (se instalan en el servidor)
+wms_backend/.venv/
+wms_backend/venv/
+wms_frontend/node_modules/
+wms_frontend/dist/
+wms_frontend/dist-ssr/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secretos y configuración local
+wms_backend/.env
+wms_backend/.env.*
+!wms_backend/.env.example
+
+# Datos subidos en tiempo de ejecución
+wms_backend/static/images/*
+!wms_backend/static/images/.gitkeep
+
+# Logs y temporales
+*.log
+*.tmp
+*.bak
+*.backup
+wms_backend/piptmp*/
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+/.vscode/
+/.idea/

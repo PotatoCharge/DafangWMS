@@ -1,0 +1,320 @@
+# Despliegue desde cero — DAFANG WMS
+
+Guía para un servidor Linux (probada con Ubuntu 24.04) con **systemd + Caddy**, dominio `dafang.felgve.com`, backend en `127.0.0.1:8001` y frontend estático en `/var/www/dafang`.
+
+> Ajusta usuario, rutas y dominio si tu servidor es distinto. El repositorio no incluye dependencias: se instalan aquí.
+
+## 1. Requisitos del servidor
+
+- Ubuntu/Debian con acceso `sudo`.
+- Python 3.12 o superior.
+- Node.js 22 LTS (para compilar el frontend).
+- Git, Caddy y un dominio con DNS apuntando al servidor.
+- Base PostgreSQL/Neon vacía (o un branch nuevo) para producción.
+
+### Paquetes base
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git curl ca-certificates ufw
+python3 --version   # debe ser 3.12 o superior
+```
+
+### Node.js 22
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+node --version
+npm --version
+```
+
+### Caddy
+
+```bash
+sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+  | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+  | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt update
+sudo apt install -y caddy
+```
+
+### Firewall
+
+```bash
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+```
+
+El backend **no** se expone: queda escuchando solo en `127.0.0.1:8001`.
+
+## 2. Usuario y código
+
+```bash
+sudo mkdir -p /opt/wms
+sudo useradd --system --home /opt/wms --shell /usr/sbin/nologin wms || true
+sudo chown -R wms:wms /opt/wms
+
+# Repositorio público
+sudo -u wms git clone https://github.com/<usuario>/<repositorio>.git /opt/wms/app
+
+# Repositorio privado: usa una deploy key o un token, nunca la contraseña en la URL.
+```
+
+Estructura esperada:
+
+```text
+/opt/wms/app/wms_backend
+/opt/wms/app/wms_frontend
+/var/www/dafang
+```
+
+## 3. Backend
+
+### 3.1 Entorno virtual y dependencias
+
+```bash
+cd /opt/wms/app/wms_backend
+sudo -u wms python3 -m venv .venv
+sudo -u wms .venv/bin/pip install --upgrade pip
+sudo -u wms .venv/bin/pip install -r requirements.txt
+```
+
+### 3.2 `.env`
+
+```bash
+sudo -u wms cp .env.example .env
+sudo -u wms nano .env
+sudo chmod 600 .env
+```
+
+Contenido mínimo:
+
+```env
+DATABASE_URL="postgresql://usuario:password@host:5432/nombre_db?sslmode=require"
+SECRET_KEY="cadena_aleatoria_larga_y_estable"
+SETUP_TOKEN="otra_cadena_aleatoria_larga"
+CORS_ORIGINS="https://dafang.felgve.com"
+COOKIE_SECURE="true"
+```
+
+Generar secretos:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+- `COOKIE_SECURE="true"` es obligatorio en producción (HTTPS).
+- No cambies `SECRET_KEY` entre reinicios: invalida todas las sesiones.
+- No agregues `http://localhost:5173` a `CORS_ORIGINS` en producción.
+
+### 3.3 Directorio de imágenes
+
+```bash
+sudo -u wms mkdir -p /opt/wms/app/wms_backend/static/images
+sudo -u wms chown -R wms:wms /opt/wms/app/wms_backend/static
+```
+
+`static/images` es donde la API guarda fotos y firmas. Debe ser escribible por `wms` y conviene respaldarlo.
+
+### 3.4 Migraciones
+
+```bash
+cd /opt/wms/app/wms_backend
+sudo -u wms .venv/bin/python -m alembic upgrade head
+sudo -u wms .venv/bin/python -m alembic current
+sudo -u wms .venv/bin/python -m alembic check
+```
+
+El head esperado de este bloque es `bffe5fc35d96`.
+
+### 3.5 Servicio systemd
+
+```bash
+sudo tee /etc/systemd/system/wms-api.service > /dev/null <<'EOF'
+[Unit]
+Description=DAFANG WMS API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wms
+Group=wms
+WorkingDirectory=/opt/wms/app/wms_backend
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/wms/app/wms_backend/.venv/bin/python -m uvicorn app.main:app \
+  --host 127.0.0.1 --port 8001 \
+  --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now wms-api
+sudo systemctl status wms-api --no-pager
+```
+
+- Un solo worker por ahora: el rate limit del login es en memoria. Varios workers multiplicarían el límite.
+- `--proxy-headers` permite que el rate limit vea la IP real del cliente detrás de Caddy.
+- El `WorkingDirectory` es obligatorio para que `/archivos/...` resuelva `static/images`.
+
+Comprobación local:
+
+```bash
+curl -i http://127.0.0.1:8001/
+curl -i http://127.0.0.1:8001/api/auth/me   # 401
+```
+
+### 3.6 Crear el admin inicial
+
+Con el backend arriba y `SETUP_TOKEN` configurado:
+
+```bash
+cd /opt/wms/app/wms_backend
+TOKEN=$(sudo -u wms grep '^SETUP_TOKEN=' .env | cut -d= -f2- | tr -d '"')
+curl -sS -X POST http://127.0.0.1:8001/api/auth/setup-inicial \
+  -H "setup_token: ${TOKEN}"
+```
+
+Crea `admin / admin`. Entra a la web y cámbialo de inmediato. Si el admin ya existe, el endpoint solo lo informa. Si `SETUP_TOKEN` está vacío, responde 404.
+
+Después del primer ingreso puedes dejar `SETUP_TOKEN` vacío para deshabilitar el endpoint.
+
+## 4. Frontend
+
+```bash
+cd /opt/wms/app/wms_frontend
+sudo -u wms npm ci
+sudo -u wms env VITE_API_URL=https://dafang.felgve.com npm run build
+```
+
+Publicar en Caddy:
+
+```bash
+sudo mkdir -p /var/www/dafang
+sudo rsync -a --delete /opt/wms/app/wms_frontend/dist/ /var/www/dafang/
+sudo chown -R caddy:caddy /var/www/dafang
+sudo chmod -R u+rwX,go+rX /var/www/dafang
+```
+
+Si el usuario de Caddy no es `caddy`:
+
+```bash
+ps -o user= -C caddy
+# Ajusta el chown al usuario que corresponda (por ejemplo www-data).
+```
+
+- Solo se publica `dist/`; no subas `node_modules` ni el código fuente a la web.
+- Si Caddy sirve el frontend y el API en el mismo dominio, también puedes compilar con `VITE_API_URL=` vacío para usar URLs relativas.
+- No uses `npm run dev` como frontend de producción.
+
+## 5. Caddy
+
+Reemplaza el bloque de `dafang.felgve.com` (o créalo si el servidor está limpio):
+
+```caddyfile
+dafang.felgve.com {
+    encode gzip zstd
+
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8001
+    }
+    handle /docs* {
+        reverse_proxy 127.0.0.1:8001
+    }
+    handle /openapi.json {
+        reverse_proxy 127.0.0.1:8001
+    }
+    handle /archivos/* {
+        reverse_proxy 127.0.0.1:8001
+    }
+
+    handle {
+        root * /var/www/dafang
+        try_files {path} /index.html
+        file_server
+    }
+}
+```
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+sudo systemctl status caddy --no-pager
+```
+
+- El `handle` sin matcher es el fallback de la SPA y debe ir al final.
+- Si no quieres exponer Swagger, elimina `/docs*` y `/openapi.json`.
+- Caddy gestiona el certificado TLS automáticamente si el DNS apunta al servidor y 80/443 están abiertos.
+
+## 6. Verificación
+
+```bash
+curl -sS -o /dev/null -w 'home=%{http_code}\n' https://dafang.felgve.com/
+curl -sS -o /dev/null -w 'login=%{http_code}\n' https://dafang.felgve.com/login
+curl -sS -o /dev/null -w 'me=%{http_code}\n' https://dafang.felgve.com/api/auth/me
+curl -sS -o /dev/null -w 'deep=%{http_code}\n' https://dafang.felgve.com/clientes/63218
+```
+
+`me` debe devolver **401** sin sesión, no 404.
+
+En el navegador:
+
+1. Login con `admin / admin` y cambio inmediato de contraseña.
+2. DevTools → Cookies:
+   - `wms_access`: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`.
+   - `wms_refresh`: `HttpOnly`, `Path=/api/auth`.
+   - `wms_csrf`: sin `HttpOnly`.
+3. Recarga: la sesión debe mantenerse.
+4. Facturas: 20 por página, buscador, filtros y paginación.
+5. Clientes, Contenedores, Despachos e Inventario.
+6. Una imagen `/archivos/...` y el visor desde un enlace de Excel.
+7. Editar algo para comprobar CSRF; logout y confirmar que `/api/auth/me` vuelve a 401.
+8. `localStorage` no debe tener `wms_token` ni `wms_refresh_token`.
+
+Logs:
+
+```bash
+sudo journalctl -u wms-api -f
+sudo journalctl -u caddy -f
+```
+
+## 7. Actualizaciones futuras
+
+```bash
+cd /opt/wms/app
+sudo -u wms git pull --ff-only
+
+# Backend
+sudo -u wms wms_backend/.venv/bin/pip install -r wms_backend/requirements.txt
+cd wms_backend
+sudo -u wms .venv/bin/python -m alembic upgrade head
+sudo systemctl restart wms-api
+
+# Frontend
+cd ../wms_frontend
+sudo -u wms npm ci
+sudo -u wms env VITE_API_URL=https://dafang.felgve.com npm run build
+sudo rsync -a --delete dist/ /var/www/dafang/
+sudo chown -R caddy:caddy /var/www/dafang
+sudo systemctl reload caddy
+```
+
+No borres `wms_backend/static/images` al actualizar: contiene las fotos y firmas. Git la ignora.
+
+## 8. Seguridad mínima
+
+- Cambiar `admin/admin` y crear usuarios nominales.
+- `COOKIE_SECURE=true` y HTTPS.
+- `.env` con `chmod 600`.
+- `SETUP_TOKEN` vacío después de crear el admin.
+- Backups periódicos de Neon **y** de `static/images`.
+- Mantener el backend en `127.0.0.1:8001`; solo Caddy expone 80/443.
+- Si más adelante usas varios workers, mueve el rate limit de slowapi a Redis.
