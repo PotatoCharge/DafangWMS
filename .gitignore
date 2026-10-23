@@ -4,6 +4,8 @@ wms_backend/venv/
 wms_frontend/node_modules/
 wms_frontend/dist/
 wms_frontend/dist-ssr/
+wms_movil/
+
 
 # Python
 __pycache__/
