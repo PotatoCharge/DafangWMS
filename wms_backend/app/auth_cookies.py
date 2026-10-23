@@ -23,7 +23,7 @@ CSRF_HEADER = "X-CSRF-Token"
 ACCESS_TOKEN_TTL_SECONDS = 60 * 60
 REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 
-COOKIE_SAMESITE = "lax"
+COOKIE_SAMESITE = "none"
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 _METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS", "TRACE"}
