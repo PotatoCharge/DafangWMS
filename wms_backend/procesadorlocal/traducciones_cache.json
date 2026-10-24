@@ -1,0 +1,1092 @@
+{
+ "a6837b5067c1b952fb3f28371e9d174b857b0f6b6968bb5abc39a7ea93f711b5": {
+  "t": "Silla de seguridad infantil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "c8ee5bc7e656fc6ae81d37da929b7dcb685d60e6c18fed7b4b63305d443ae9f7": {
+  "t": "Cochecito infantil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "262cbb4bb241332f0949e6d3600ca08a48e06f2f80ab71944d088a3891fd6c9e": {
+  "t": "Cargador",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "a7f3f89e21712b8d32995502fa350b2d7e98a51c9e168df3875f8a581c84e59f": {
+  "t": "Total 16 piezas, embaladas por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "e2529c711f7b3cdbc282f4d6790f570a5a750f971738a74f0e19e9bac0f41775": {
+  "t": "Total 200 piezas, embaladas por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "b3e36d94ffae7856daae7272349e52b53f1428dfa39cd16ee1bfdb62b28f16d4": {
+  "t": "Total 440 piezas, embaladas por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "7c64760d9b5805126dd142ab01384e0a58336a57da59c836729702bfac87cca4": {
+  "t": "Total 4 rollos, embalados por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "a203460eba11ae12a9ad5ab5533545bc84c6766eb52fa57ba513ccade72e1044": {
+  "t": "Total 5 piezas, 264柜2件",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "8d9430f6dceab8e4e9b5742860df8da5ed048f09c34dc355e37583f875dfabaf": {
+  "t": "Separador",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "4d50fc119e219b6a8f595c88ef4c6a3d7ef02c43074fa654b2a874e3d9830745": {
+  "t": "Además, por favor enviar por camión",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "f0b33d8274a50997e8206b8f81a48ed9070b3d5835948b07bc1ab69d4d3b9cd0": {
+  "t": "Botella de plástico",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "b6c8e147f2de15579e9a8a010c5b0adf9cf1b439b8c169bf44e0a95b28bd7c38": {
+  "t": "Caja de plástico + cable de datos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "a6b8886c206f7b5c8b072dc3a70939871985f43cfabe7ae263373ea35b1cace6": {
+  "t": "Estación de desoldadura multifunción",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "b27d992e59e45ca69260d13a3fd457c4ff76b2f4f5cefac52d5b52a320889aed": {
+  "t": "Coche de bebé",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "fabc6df6581b872dd63fa682ab356db1241c9b631989586dcf2d19e2c3fe98bd": {
+  "t": "Conjunto de ropa para mascotas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "cbce1eed01f640d2564df6a3bb79864db90bdf668732e0354a10b3d96720dcaa": {
+  "t": "Teléfono móvil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "a977b734c26962ec7fe49f62ccb23eb424a5c9368c761a6fa972db36971a8dab": {
+  "t": "Aceite esencial para el cabello",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "8b941716341bc0f8ad26bea7f2b7aee7ffffda9daa0aba894fb97710c0022b8a": {
+  "t": "Limpiador de oídos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "16a2a281ac990295f02ccdfa61ca5865308a5f3341f0ff12a6535216dda40e37": {
+  "t": "Soplador de aire caliente sin plomo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "dc00b268d21ce204d110b6e8d2cdb0babf19d1373320cb4e7afb68dcd52fc74d": {
+  "t": "Estación de soldadura inteligente",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "549cc331e76b2ceea894246e7d919d82326bc7e82e96c61dca7fdae8f949716b": {
+  "t": "Soporte para frutas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "e3b0d0499c53e497992f9aefce7c65698f2ede70ecd4eae3b5be86e24ee0a1a2": {
+  "t": "Atención: notificar al recibir la mercancía",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "d80bbc32b50e94d5427cf8f06f538c477771ff6e60d03a8102a741da203a5a4f": {
+  "t": "Máquina láser (caja de madera)",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "7a6123d745a6d7de4ea7714133e1995ecc5ca97c727d1e4495151d67a388d0a6": {
+  "t": "Pinza para el cabello eléctrica",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "2a971bf9d7a683245e770756eb90049a3bacdcfa1bff7dacad8493187d5ab147": {
+  "t": "Fuente de alimentación DC",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "447510a99c3522bb4cc9f84d92d0f1ae12b87763ebd2a8fbaa6b599403395eb5": {
+  "t": "Separador de vacío",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "9c00b2d7d15f4546912da908bc3f1cd754dad1d13a43c82203c08c8f6012957c": {
+  "t": "Bolsa de regalo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "3d169e8b433fa50e44bc2fe39ba114ee2ef26af1207ae0f7ecc38377943c317b": {
+  "t": "Factura en 259柜",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "b95d4d8ec191db0e97e72c0247883132ac42f329b02dba0bc6e7c15fd49cded6": {
+  "t": "Fuente de alimentación estabilizada",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "c2eecb8d239e10599f712ebdb134d3d1a3e6f7afdf7ce8c41bb6346a30fe8f12": {
+  "t": "Apple Watch",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "d7dc4d271d1cc99c0e12ab56d761a01f24086962173f48a8eb8c7ce5f91511c9": {
+  "t": "Bolsa + ropa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "ab3c82cfacefe082a5a9046209f0a4e461b5b55a840e32a1ea298c900c23f65a": {
+  "t": "Neumático + auriculares",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "2d57abe747a40f15a733c7983c852bc01dceb5c8658f3dd6105420a7f3141b3a": {
+  "t": "Cepillo de alambre, rodillo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "e48a1af15ed9e0ab468b6e5b4564d3ec072d47e151d0f41eb867bb1e88ffd2e0": {
+  "t": "Alambre de hierro",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "0b83753c69a6aca363ff960762ab19f55352e1059d19f7f905113e781b9ff871": {
+  "t": "Pinzas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "f8233ac046f634e837b8162acf497ba4b699d1af9ee8061b1a31fc29a6e5d6d8": {
+  "t": "Máquina de gránulos (caja de madera)",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "bc81e27a7ade0848a5c65a94918730c2af93a5faa43f11b0560b550cb413e0c2": {
+  "t": "Alfombrilla de ratón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "f43982daf814ee2d7a5cceb793eed1dbe85abb885e5b018cd1f2fdcfbd1240f9": {
+  "t": "254 armarios 40 piezas 257 armarios 70 piezas",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "41761841bc9279bcfd07d093a27c8373045d1185b906a45aff831415d26c65e6": {
+  "t": "258 envases 50 piezas 259 envases 110 piezas 260 envases 100 piezas",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "da17a38fdb9823caeded0df9cf283eaf1402b6a1faa038c75dfdc47b070c7bed": {
+  "t": "259 armarios 24 piezas",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "9e604b9a4f406e5a81829060d958d9c7255cdba738ccb98a4238fb5e8e7d90a5": {
+  "t": "260 armarios 323",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "faf4d2eca751eb294f4cca3673b6f0c4530f8240a57c306c4270038168527263": {
+  "t": "262 armarios 3 piezas",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "f556476c632a5e2f211287625b0efb2fc9a4cdc3860b3cd551c5d48de92dee3e": {
+  "t": "1.500 za en total",
+  "s": "MyMemory",
+  "modelo": "deepseek-chat"
+ },
+ "4e0fcd7e37ccb14440c84e232aa6006dbb62af1ebf65f4aebd37c9595f56e323": {
+  "t": "Contenedor 254, 40 piezas; contenedor 257, 70 piezas; contenedor 261, 30 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "6c6bc5caf9a9c759e0af4f1c452fdcc8142c52e9395231002fb2dd0525b42981": {
+  "t": "Contenedor 261, 13 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "65c243c4156342b9bfa20aeed4069cf48f96d0aaec35fc2363ba4fe712ba3119": {
+  "t": "Contenedor 261, 1 rollo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "7f5be21c835bd3dc76ad16cd92ce800846c0d7fa4baccaf99a5100cfacb5f99f": {
+  "t": "Contenedor 262, 30 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "0f6e4f16d9346a267381c69f35cb97f844c586f2b293f501b444c9bdb4a4a9a8": {
+  "t": "Queda 1 pieza en el contenedor 263",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "bbe64d0099d5136461cb8346158ca7195246bc29c3a87281a79943fcb587ab8b": {
+  "t": "Total 38 piezas, separadas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "1c8f4eb2f1df479806f3abd4d8911c3bade9d23799564f5c1d05e238dc45dcb2": {
+  "t": "Total 3 piezas, 1 pieza en el contenedor 264",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "bc9ad031c33bff9afb247cf462f4c203a7c23a316298c8bd78353e4b4931d1e5": {
+  "t": "Total 4 piezas, separadas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "7dab2acbd975194a57585daa1bc488d5dcb249d2107cf88a0f02bfbb54996d05": {
+  "t": "Total 4 rollos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "1adf02a5386602853c52fdd92522762363e593f0c9ab98289c36801528cd40a3": {
+  "t": "Total 5 piezas, embaladas por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "96b39867733907636e833257f0161cee1da7cfe9622a086ceeb9c2e235add1f5": {
+  "t": "Atención: esta pieza tiene el número 32608 escrito",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "4ede4198fa7bd776026a5a2244b0c72e653219959165315734628197fe05c26d": {
+  "t": "Atención: esta pieza de mercancía debe sacarse",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "bce0420b68e7a134817fb12ee5b1c70876ce8a9be39dbca0b2606a780025d2f2": {
+  "t": "Atención: estas 6 piezas van junto con las 170 piezas de perfume despachadas por Qiaoxing",
+  "s": "DeepSeek",
+  "modelo": "deepseek-chat"
+ },
+ "233025134914301196960fad0bc673b5aae77f6f58fcb94778e802c8dc65324f": {
+  "t": "Contenedor 254: 40 piezas; contenedor 257: 70 piezas; contenedor 261: 30 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "bd17c77153dc01c9684c5cef77cc4026d80249009576ab36f50bbf4ab1e086be": {
+  "t": "Contenedor 261: 13 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "caa3e14c44e2ade5214d8135fdf4e9114d02278c6d8c876854044bd2a3cc771c": {
+  "t": "Contenedor 261: 1 rollo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8f26db1558cc0ec6cdf979906303baa7fbfc75fb325701604f7651307beec069": {
+  "t": "Contenedor 262: 30 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2673d0fc16dcfbce6ca45dd031ec4fc4468c3c0f13fc0bbfc1fd87a46566a2e1": {
+  "t": "Queda 1 pieza en el contenedor 263",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "049ee254872ea50af3aa788d14fe035bf236e370464b66f2e2faf99541aa9e78": {
+  "t": "Total 16 piezas, se cargan por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "5c3b07d42317994c0c075f990fef243a5d0c4d57deae0a34dafae972563ea645": {
+  "t": "Total 200 piezas, se cargan por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c6af52b71729495680f92fd1eac548b6c1a6502f3187c15beb75dff489ded241": {
+  "t": "Total 38 piezas, por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b56a7b960bc6e7906ca4507d48d5fb1a1828239f1964a0338e946646fb77640d": {
+  "t": "Total 3 piezas, 1 pieza en el contenedor 264",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "50594097ff0cb01e5fc4ad685c679490841b19fee1ea5d4fce3ea09ea296f4c7": {
+  "t": "Total 4 piezas, por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "3f66fc4c86a1f731ef8fda04f5b9e6b90d2be2b6e10e328b0f54d9236fb64962": {
+  "t": "Total 4 rollos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "35d10f63059fbdc8bae1966f4c776720d6717397142844e313a8e82f21c6054f": {
+  "t": "Total 5 piezas, se cargan por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b8e6c7d15324c7aaf2d786d774032ac7a61b64d707958a8d18c4135f9ef4bd95": {
+  "t": "Atención: el número de esta pieza está escrito como 32608",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b7343d7a191729c3b18a2b0a230f228f63d8e132b4e03399e29d8d780cd72d94": {
+  "t": "Atención: esta pieza de mercancía hay que sacarla",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "14d573901c8014622ea32913f7b50aa58d789cbb21df05d813c31de590e7f952": {
+  "t": "Atención: estas 6 piezas van junto con las 170 piezas de perfume de Qiaoxing",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "5cf8de24ba0c3f2914aaa4eb790b1b5e1166550b9ba5c5383431e9bb237510ad": {
+  "t": "Contenedor 254 40 piezas, Contenedor 257 70 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "1b65f715f78dadd5225923e7f568e6d43ba6bb6136ac4c79ea2e9d446c96b7c3": {
+  "t": "Contenedor 258 50 piezas, Contenedor 259 110 piezas, Contenedor 260 100 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "f33a698644bc302be117bcceb77a829f14f439105307e6b7d27200a8c6b9355f": {
+  "t": "Contenedor 259 24 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "acc8129279d5210a6287a1854e9106cc4e3861d6621b806b2b67f6f32aac902a": {
+  "t": "Contenedor 260 323",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4cf7b3375286595746d9fa6874cc9819d7de10460fc02825c4dc5baf5c462e9e": {
+  "t": "Contenedor 262 3 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "27fdeed75c49b350bb48b4b0173274ad28527dccdf1abb62c4e2d6939776a85c": {
+  "t": "silla de seguridad infantil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "62a86ad733d5b27421b68af653b1ab4bce1735c9fb5949b6df5fb50bfd837228": {
+  "t": "cochecito infantil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "d8296a5fe03513ba9930f1439f0f4128744590c59a336f66e5293bbf8d334846": {
+  "t": "cargador",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "f1c890bc388811f753a8baf9a165770049dcdd31af3b93bd7a861759568a3631": {
+  "t": "Total 440 piezas, embaladas por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "87f1a014ee2bbdbdbc06328b58421824bb85461aea2d7bb83aa7c1c23a332d94": {
+  "t": "Total 4 rollos, embalados por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8f272b92364fbdac2cb7e6c4d700508081d084b0125f62c72f730d650b88bc51": {
+  "t": "Total 5 piezas, Contenedor 264 2 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2917b42954565f2f75d5ebca9ccc3b60938b16fb2a65a542a97835262fc85ed4": {
+  "t": "máquina separadora",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "61e41cab40e710049c7918a5ef7a0c27035e61fa6f2d02c3c71bd07285b75df6": {
+  "t": "Además, por favor enviar por camión",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a27717b4cd6527e51eae5dad19168b08f0cd96f40c137ff02c2ca58827b6ca05": {
+  "t": "botella de plástico",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "f5fe47adc0d5bcb74d611bf35a066f6aad996d9cd5ab0c6b0afa760f05476e8e": {
+  "t": "caja de plástico + cable de datos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "20c00d82a5b82ebe110a1e76d9585e2ad79045a0d86cccaeaf576f86f64eef25": {
+  "t": "estación de desoldadura multifunción",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "3ff6c84e20647f0bb36228307ba5bad7175dcbad75548245dede456fa1419016": {
+  "t": "cochecito de bebé",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "6b53403c59f438a0b7274239cc031dcad05dded9e980a7ec838ef0211cf6c229": {
+  "t": "conjunto de ropa para mascotas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "cf2db5956a66743158d64f7394d4df4de23e56b7ebfe9850756ef0389a0c787f": {
+  "t": "teléfono celular",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "5a4c2ef9319c03ea0d904cc42d76a263eac0f5d914b98db587759853f8086b1f": {
+  "t": "aceite capilar",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "84169a68bdd707e0c1f4fcf6dd82b7bb0e4e8df6134ffc908269db267751d050": {
+  "t": "limpiador de oídos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "031e7e72fc4fe0686b02b424f3ecf8a362f23e9561a1baeea97b9e0af228f778": {
+  "t": "soplador de aire caliente sin plomo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c643c2c8ced43b55ac172916a202861445a9d1fe3f707fa8a7699f8ee70e552b": {
+  "t": "estación de soldadura inteligente",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "59dd3dbb59816b8c37f103a2e27f2a18ad05e87669ee4fa1861e8ae5ff9c938e": {
+  "t": "soporte para frutas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8011472ff543f4ce48cf75de2a5d14bafdeca18faaf7eda37cc5e83cdd10c37b": {
+  "t": "Atención: notificar al recibir la mercancía",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7b59ac712682956fd14fe1e0831b2ea17ce19ef5b84624f8add34e702598d66b": {
+  "t": "máquina láser (caja de madera)",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "238a4f07ca0a8162290a6495eef7227689c89512c23171d590e15806fedb99e0": {
+  "t": "plancha eléctrica para el cabello",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a29f7de170bb546529a6dc4df222ce88b40612f7cb36187a3fef72c078f0ed00": {
+  "t": "fuente de alimentación DC",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4b4b39c43ca19ffcde19932ad8ede8c96725dc7bc6cd1b3b2a3f7c558ecad021": {
+  "t": "máquina separadora de vacío",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "95ac8f9d914fe853582e976f1bf208ba0e7435f212cabe5e0a2fa1803d68af7b": {
+  "t": "bolsa de regalo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b362415a19904c2738d670ddb05a106bd06df75534d50b62780d2e3bac8cff64": {
+  "t": "La factura está en el Contenedor 259",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "22469a031d3f4095525d17214a191deaec82312acfb9324e5d00197b2162445e": {
+  "t": "fuente de alimentación estabilizada",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c6258030f1cac3b42c34ec0ca1cc34a535a935661f63142f3d1f734c043c3a2c": {
+  "t": "reloj Apple",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "0fd3bab3ee13d3d7a792ff89232494bbe89a794bb76010f6cfbfa1b9376ef915": {
+  "t": "bolsa + ropa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ac60805bdcef58551905b80e89b98ce5ed03f71f24ab467e2110f54cb0341108": {
+  "t": "neumático + auriculares",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "65f99efc913bf4b5bb44a6a92da295f5b3b2338e9ab6e47cd9cf2b757a78c2a9": {
+  "t": "cepillo de alambre, rodillo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4c306fc4c5862902b83ecbfd0f8029674826aca087e2d1d84e49f211c2ffcd5b": {
+  "t": "alambre de hierro",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "6d026d819a7b62978e48000b252de742e255d69f240153d928dfbd6a8da2ba1c": {
+  "t": "pinzas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8cda24818ce1bd38df117e43efc5ff2d2d4af2ae760029adc5fa4741697e7ff8": {
+  "t": "máquina peletizadora (caja de madera)",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7e4a40e1bb9e892d8d599aa11312f90984db5a06a3e9026c4b8ce5ae9f6670a4": {
+  "t": "alfombrilla de ratón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "0a74aeb5eaec0952aa7f6d8cae6dc540f30d55359e88d3c92704b63877adeb76": {
+  "t": "1.500 za en total",
+  "s": "MyMemory",
+  "modelo": "deepseek-flash"
+ },
+ "ad8ae6f040e7c0d0465cf4cf86a485f96f8b4aad6cdfd94d954d9e0d548f759c": {
+  "t": "Contenedor 250 carga 30 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "055adb1333a0eb254af4951525373a7944a08bf1fce5378172c9c26c8bf51569": {
+  "t": "Documentos del contenedor 253 presentes",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4fc83a4c847ffb50c72ca7b661637db1ea0e7469f944527d5326c5e594b6acd2": {
+  "t": "Contenedor 256, 60 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "aa83cf7a5a4611787dc3fad9cc67514271fa2197ff9eb422efef95d306fec7c1": {
+  "t": "25 piezas de gabardina, contenedor 254",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "400d2e3fdabdca022dfcf08f99f9716db53a0e3be3a75c3056895553e9dd8fe0": {
+  "t": "Computadora todo en uno",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b9220b8ae741658aedd01b7ec54f5d813a7a8b2801d06abfdfca4663cca653b1": {
+  "t": "Asegúrese de revisar la bolsa tejida dentro del tubo cuadrado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "96fe8ff283c88bb724aeb8eb6ee64aebcdce9d277c0e664f709be562c5ac35ee": {
+  "t": "Juguetes multicolores",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "188720c0e0c384c2ccb0dcc5b3f4c8780c0b3d7a0a415a1c5c45618806c52ed3": {
+  "t": "Termo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "d896bb6a8a7f78466313cd83d6bca1fe69035050d6ad10e8e784b702f6d9e5da": {
+  "t": "Hojas artificiales",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "96d73847fc42806543d3c23bf0e8cb99bdd03d006621a04af76599e25bb8734b": {
+  "t": "Flores artificiales",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8ecb10a39f092224c5892c851aacbf0babd6a10a069b6dfce291bab26b6b8e59": {
+  "t": "Máquina de aprendizaje infantil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "bc701e6e34686d0095de23c3d5350f1d9986ff3ebac489fd1a3a30add8a7b20b": {
+  "t": "Total 120 piezas, empacar por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "80db5de632d41f67242e40a3273044a92ba7979360c09b4f27c95f81a6150f83": {
+  "t": "Total 60 piezas, contenedor 256: 14 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4770eac2eb1e3b12ab004f9b28ee65469b93c00a4cfad785f26589327ab35956": {
+  "t": "Total 95 piezas, empacar por separado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a8198644623e0221158a05f8c687cc472190cce1f203ded5e667ab2676ac5ec3": {
+  "t": "Harina antiestrés de rebote",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "55824f0c6677446f0a423774d89136fcf8014223696f3cfd22cb4f7e29b7a86a": {
+  "t": "Mercancía de 凡事莫君梦; al recibir, contactar con China",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c2c05ca5d902f1621a22e38e252f5471c3bbc54627f5daa24cd5de1122048de7": {
+  "t": "Cuchillos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4788b8fbfdb4988beb641cd8077ee782cd2e85c42814c295894d41ed35225ad6": {
+  "t": "Juego de cuchillos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "02bc4054fba9b3dd438645699f2fcb9f3c120af1c9a6f6a2e1d42c0199e0ec12": {
+  "t": "Caja de embalaje",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ad02aea0584747bca88b01fc74c14ad44ffe04cd106928616f25cbf9a56baca4": {
+  "t": "Clip de fijación",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7da2b9310339c28054523603c1a2110e57732b936d10cda1eb92c3451957cc76": {
+  "t": "Funda de película para tarjetas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "169a80ce3fd5cd2ec76bb0646f3dd90f5d2419ca1d9b11143607a1d2a2beb20f": {
+  "t": "Mascarillas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "5f63b12fa51aef6ddb0167f3afac0a05966204621a40c664161146aee02d3129": {
+  "t": "Mascarillas + peluches",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a9006b0c0193498ab77b82851a3edd11d6db163910ae4babc139cb3dd465d704": {
+  "t": "Mascarillas + vasos para salsa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "01a97b4a35a98f44e3985c0d71d8a806043df3f2a9dafd60676d2b49defb1ab6": {
+  "t": "Encimera",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a79142f491e6947241c424197819edd974a07a8b0a7df577b69445577ac6423c": {
+  "t": "Rueda de suspensión",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a36e1f4c5132ac33d156d317a860d35c8ee05b8d1f6406187d206343633a90e8": {
+  "t": "Funda protectora para ventosa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "dd7aabe7229ff5b43fd2954d60c34857f7734ed6ba5ca83ea4ae5613773885a4": {
+  "t": "Árbol de Navidad",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2d5a4f2c9ac29fc24530503afd4862fe1932f58e39bcfaacd4552eb1b1f7f7d0": {
+  "t": "Pinza para basura",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4af413de41f23f75d3143ae126c4eba418d34c2960fe6123b19d3dc9f3a6364f": {
+  "t": "Vaporera de plástico",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "9c57765b5c91b5156cdeae4382bb56858f3360fe685a3fb8dc055ad213bf6fa2": {
+  "t": "Controlador solar",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "fe8df9bde1748465862e9e35916f94fac261c4e4f5a9e6921ef626d6d77991cd": {
+  "t": "Dispensador de cinta para cajas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c1127fac37c8000812b47618f9e8450af34df1d43b9826e45ecd69107c915524": {
+  "t": "Alicate de descoser",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8822cfec61b634d5ec2776689266b3e05771f3dca84f10baf4e8c37c868f662b": {
+  "t": "Brazalete",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "07d13217775de6467f1b82ae48be6cb4a87f1e830bf91307e3aa2a058ce8b2ce": {
+  "t": "Bridas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "03466e5da55785fe6adb1d248d57ee3e2838c3577edb6e2d6849de487c5a76f6": {
+  "t": "Correa con hebilla",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "10f6a3a10da3894b24ae8f917831e69fcd5c3ff35b075c6d9b292d9f765ecab0": {
+  "t": "Receptor",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b87bee76981bb192b658804623d11e77ad0efa8c2bdd858d0db4af3313cd1972": {
+  "t": "Cámara",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2a0856cfeb9f3a64f88b6cd1c1d95f4edb0befacad511d6db672193a85e95b39": {
+  "t": "Al recibir, notificar a China",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "6c7b972a3b1c75f1d6b79ca61d16c2963e4429c0f7338dc6196544776a48208e": {
+  "t": "Reunir las 5 piezas y luego entregarlas juntas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2b7e2880eebd011331787d8a1254d9d346e86868044ebb03f54d4542c5b13e4c": {
+  "t": "Artículos de uso diario",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ff5b21a6ecd0457fa04e112cda36677d384010724a4740544311023e66e5b3ff": {
+  "t": "Gafas inteligentes",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "23109ff1c2718a700c845bfe7cc93fa77aefe2b4c747ad0fad7645fee1eaba80": {
+  "t": "Hervidor de agua",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "20556d1048f5535608a0452058f3c604015c0cdd8b71270fefb047884e9bccb6": {
+  "t": "Parasol para automóvil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "bcf498a3bf29aa128a8dac809db465eb11ba6223a5ad9aab990563e4f00187bd": {
+  "t": "Atención: sacar primero las tiras de hierro de la bolsa tejida",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "51772a27d99c3af818cc8dd6f8fdcc3f2c15b717dcbe8f60d2e5499cd42f1871": {
+  "t": "Detergente lavavajillas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "80167f53aa9f984289089b38e217faa3f0f59067a24674005c703032de3049ac": {
+  "t": "Rotuladores de graffiti",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a9c3d60077c405829478330374c45654c0d2fafe4037f7c6d1705b5d9da6344f": {
+  "t": "Kit de limpieza",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "5acf6445e0bc82b66b21bedc283edaceb8ec441a9db49b08105ec67a63628d20": {
+  "t": "Polea",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "3966bfcbf7099d296c177632a0f35aa0444a7fae22458f7e46a970b2f6527c7a": {
+  "t": "Rotulador de pintura",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7769f5dad384ed50744e6479a20a0a1cba18d05885071c1989cf17b2644d72d7": {
+  "t": "Parrilla + ropa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "d31a540b245496d802cc9dffe5f55ce7c9cb09e626a97f0040453864ad0ee70c": {
+  "t": "Agente desmoldante de efecto especial",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "92f7f58a9f81e07bfb0289cdcf6ab9711a197edd1f61625de7695f0e2d0da224": {
+  "t": "Placa de identificación para perro",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "559da224f4fc62b8afe05480ca54740e8847c5b82611caf6d22a09f30ed569e1": {
+  "t": "Barra eléctrica",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ebdd80f45d139d1ee1e1676f3c27cf5998174a5d321c77527175da413f14b269": {
+  "t": "Vehículo eléctrico",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "69519bed1cbb5e122176688a2932bc2b38813e1f5cc5256e0fc2a4df578cc711": {
+  "t": "Probador de voltaje",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "447ac4b9fee7b0806a993563614942ae84d6e33b77691f007cc4283f88865f44": {
+  "t": "Computadora todo en uno",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "d0e0190e02cfd203f3545d93d06a84c9ca02b8cb242d707f83b080617906b035": {
+  "t": "Unidad central del computador",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "9b8c65a141214a9021f5a5455ce45e4ab4847e67eb7391648e6547ae9258ad50": {
+  "t": "Hebilla de cinturón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "69595557f22593d373d5050da84a03aa780ddce062f7a20e257c07ab68cd745e": {
+  "t": "Tela para casco",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "42608fad3c8195403b097cd8979ffca0b3adf30cb5b100f3975a71b577577fbf": {
+  "t": "Riel de ventana",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "34aca1b8ba31d544cc04ac3a50e2bc254d5749943a03de2c31470c83daefacdd": {
+  "t": "Bolso de hombro",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "50946adda6a827e5f9224a64240db6c7e5430c13ae4bf146bdff0db190da2e16": {
+  "t": "Chaleco",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "12d1dd974cbffd712e4f10af73f676de5024099aadbe9a6732c3d4e84ae001ae": {
+  "t": "Bolso de pecho",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "0c1b92cd5475df3833727a70f69567e9d4a45b5b992bb39125317c4c977870fe": {
+  "t": "Arnés de pecho",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "b268a2c7e7dcd88c30bfb33149469b908d734ecaef3b9988cffeec0e70fde3f0": {
+  "t": "Cera depilatoria",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "77da6a96a5681d5f14eba77f49298f28d679ed832e30773ba49ac0c86bd7b671": {
+  "t": "Bolso de pierna",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ec07d20a2d03e98f4635b51e23530d28f3993aae122d27236a8941acd10fc1c2": {
+  "t": "Bastón luminoso",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "82bbae040073d19fdf006230ad85d0e84c48bb590c60b929177c729beaac8328": {
+  "t": "Tornillos",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "90367610d5f18665dc3d2f667a9e7f9cd53b500edd5334dc55b042b64932d779": {
+  "t": "Bolsa",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "718408609acae342e5f927ccbeabe149b7745dc8bbe67645df56ce82eaa2f2a6": {
+  "t": "Hebilla de cinturón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "1b9661ba52401a11b7cff92aa78978396aeeeb854996d48c40ce0d606c36e84c": {
+  "t": "Trampolín",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "490c4526d85afa789e6b7f6ddff465f7627de1672010cd82858d7db46f07fedc": {
+  "t": "Pegatina para automóvil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "129c16413daf8c66f31320aeba2fc5792efb762ed4a93dceb40a704fd4c0bc9c": {
+  "t": "Juguete de mini refrigerador",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "032e1a3a0e8a6d2c42d0f18321950797fd7c63b89892309861d9e55435c13625": {
+  "t": "Tubo galvanizado",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "fff474840e86f3c4f6389609594e1001385f510ef9f6e30ad035025064f2db38": {
+  "t": "Clip de oficina de cola larga",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "97cbbb55563c5384a113655806134790b67b158d6ed65aaa7ba6940bdc089dd6": {
+  "t": "Tubo rectangular",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "21c1045cbc566729312f21c75a893493b9800004ea2cde4cae3387c2dbb27565": {
+  "t": "Impermeable",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "cf984a9c81cf96cde16afc56ca14e3fbd0fb0bca374fb321951ba009c27571a8": {
+  "t": "Gabardina",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "cfa4ad8326bcc8e01a9d721d6f5c67a719883f9c2a928f7cd996b2101221f7a0": {
+  "t": "Pinza de cocodrilo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "8767b9e831f0fd4e624c7ab20a04e235e4c11612f1ce47f95438d12a28d4d6fd": {
+  "t": "Barra de mantequilla",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a4316ccd284ac07c93c701c0fd43eb076883a6e2e3adfb05068211ab93ac68c6": {
+  "t": "También hay una agradable tubería de hierro en el interior. Sácala primero.",
+  "s": "MyMemory",
+  "modelo": "deepseek-flash"
+ },
+ "bf25f3e7a1f3d60282a89c85b2ee8386a9b57e7d56de335159ee95fcfb89ff78": {
+  "t": "Contenedor 255, 2 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "ec11c183c6b638524636163bbffb565645c6798ba3a4a46e2617e0910c68a8fc": {
+  "t": "Contenedor 255, 60 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "9661c955015910e7c0298dd5bcd346026744b6ec5fc9b379612ff2de57203d33": {
+  "t": "Total 60 piezas, contenedor 255, 46 piezas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "421797be92b6e1c5bea89ad4b41a63ea3bec745a308a870904522cfd2e62ed9c": {
+  "t": "Escritorio de oficina",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "114a8d605dedce40c91b474866e2600f48ea0575551016f9f288aebf45da58f7": {
+  "t": "Pistón de motor",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "acb6439014e6b91d95f86520555a6bef456f5a26fc6cd40df8c600713284240e": {
+  "t": "Amasadora",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "01aa94702ded66af198383b042e78f4151f6feab944e8c73077d3dc4565e9ebc": {
+  "t": "Láminas para piso",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7ac1808f3b35dd7262106a982275c8773012d26318793715d616706e02f92bab": {
+  "t": "Caja de exhibición",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "bce669fc9605cee2bd658113cce2569fc6b648792f20d4a1b1f85c58a042fd44": {
+  "t": "Computadora portátil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "a0eb094498c6dcaaa8957bf8c50d39750c39a87917617f9369f4fb71c35d1ee2": {
+  "t": "Modelo de ensamblaje",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "54f0d76a4cf29a5e64d20e582ea750c1c0fbdd3612f3ee803c5d376f35ef6cb8": {
+  "t": "Adhesivos para uñas",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7b2c5eb76882d038ea5adaaf9e3b3a80bff252b0d7ea5b4c2057f1609835b2e4": {
+  "t": "Silla de masaje",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "c2e373a4b5460394e26296252fc0942113b3d8e6741b94626b8304606d10ee4c": {
+  "t": "Placa colaborante",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "2ca3216df4ce24d7695f315555fcf2fedf9e45d3b61ebce3e8af4d4807e81c7e": {
+  "t": "Atención: calcular por peso",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "7d1e7ae48925856b3759054ce3017ccbe707dbd8938dbc435ef6cb1b05691d31": {
+  "t": "Atención: dentro del tubo cuadrado hay tubos de hierro de la marca 能悦",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "fa125546bf6eade11eab73b4473c1d3cdd4374027b1046fab849f4e3ecdc01d0": {
+  "t": "Anillo de pistón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "da6dfbd0380391b56f0608ec817203b8c67f99456c703a808129bd316deb4844": {
+  "t": "Gabinete desinfectante",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "0870d1ee52890aa4721a59b79464e918e5c3deb2b710a4dbc1d988dd3ba146db": {
+  "t": "Aceite para máquina de coser",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "4c0317aa8fa94162f0788ab424ca0f5ff0cd3bc7c024f9beef6d88720724ab24": {
+  "t": "Zócalo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "cd2a3192d585cfa4acab5399c1a089f25606f8d365cdd43aebd7f9c5e79ff520": {
+  "t": "Ventosa para automóvil",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "e059dd133d7f4c3bfd038113286acf2a25083d85da76fe9bfeb1d5b286b8de91": {
+  "t": "Broca para fresadora",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "9fc4bc4bd63d9f4a41935d538e67638d85f579162ace142e39fa243cd3f39a8d": {
+  "t": "Antirrobo",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "17801cfd8dda043b02f32cf970967547b1c17418390cb3a6502461c4aafd3e1c": {
+  "t": "Banda de resistencia",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ },
+ "833425dde8ea683f50feffed05f7c5b1b8f5d42f4f8fb71f8581125a0b6b90f5": {
+  "t": "Ratón",
+  "s": "DeepSeek",
+  "modelo": "deepseek-flash"
+ }
+}

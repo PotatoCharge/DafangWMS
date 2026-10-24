@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 excel_processor_local.py — Procesador Local Infalible con GUI en PySide6.
+- Traducción: Diccionario Local → Caché → DeepSeek API (1 JSON por archivo) → MyMemory.
 - OCR Excel: Motor 3:00 PM intacto (7 variantes + 3 PSMs + LANCZOS 1800px + Consenso).
 - PDF -> JPG Ligero + OCR Rápido: Convierte primero todo el PDF a imágenes JPG ligeras (~100KB)
   y ejecuta OCR con rescate 180°.
@@ -19,13 +20,12 @@ import os
 import re
 import shutil
 import sys
-import threading
 import time
 import zipfile
 from collections import Counter
-from functools import lru_cache
 from typing import Any, Callable, Optional
 from uuid import uuid4
+
 
 import pymupdf  # PyMuPDF
 import openpyxl
@@ -37,6 +37,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QProgressBar, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
+from dotenv import load_dotenv
+load_dotenv() 
 
 # ═══════════════════════════════════════════════════════════════════
 #  CONFIGURACIÓN Y DEPENDENCIAS
@@ -48,14 +50,19 @@ TRANSLATE_MAX_RETRIES = 2
 XLSX_MAGIC = b"PK\x03\x04"
 ALLOWED_EXTENSIONS = {".xlsx", ".xlsm"}
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9 _\-]")
-CBM_MIN, CBM_MAX = 0.001, 35.0
+CBM_MIN, CBM_MAX = 0.001, 300.0
 
-try:
-    import argostranslate.package
-    import argostranslate.translate
-    _ARGOS_AVAILABLE = True
-except ImportError:
-    _ARGOS_AVAILABLE = False
+# DeepSeek API (traducción por lotes)
+DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+DEEPSEEK_TIMEOUT = 120
+DEEPSEEK_MAX_RETRIES = 2
+DEEPSEEK_MAX_ITEMS = 250
+DEEPSEEK_MAX_CHARS = 20_000
+DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
+TRADUCCIONES_CACHE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "traducciones_cache.json"
+)
 
 try:
     from deep_translator import MyMemoryTranslator
@@ -74,7 +81,6 @@ except ImportError:
 
 _TESSERACT_BIN = shutil.which("tesseract")
 _OCR_AVAILABLE = bool(_TESSERACT_BIN and _HAS_PYTESSERACT)
-_ARGOS_LOCK = threading.Lock()
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -96,17 +102,34 @@ def parse_float(value: Any) -> float:
         return 0.0
 
 
+_QTY_RE = re.compile(
+    r"^\s*(\d{1,9}(?:[.,]\d+)?)\s*"
+    r"(?:件|箱|托|托盘|木架|木箱|卷|桶|包|套|个|pcs|ctns?|cartons?)?\s*$",
+    re.IGNORECASE,
+)
+_QTY_PAREN_RE = re.compile(r"^\s*(\d{1,9})\s*[\(（][^\)）]*[\)）]\s*$")
+_DATE_RE = re.compile(r"^\s*\d{2,4}[./-]\d{1,2}[./-]\d{1,2}\s*日?\s*$")
+_PREFIJO_FACTURA_RE = re.compile(r"^(单号|票号|NO|N[°º])[\.\:\s：．\-]*", re.IGNORECASE)
+_FACTURA_CEROS_RE = re.compile(r"^0{2,}\d{3,10}$")
+
+
 def parse_int_qty(value: Any) -> Optional[int]:
-    if value is None:
+    """Acepta 5, '5', '5.0', '1托', '1托盘', '2托', '1(托)', '1(木架)', '3件'."""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return int(value) if value > 0 else None
-    if isinstance(value, str):
-        s = value.strip()
-        if s.replace(".", "", 1).isdigit():
-            v = int(float(s))
-            return v if v > 0 else None
-    return None
+    s = str(value).strip().replace("（", "(").replace("）", ")")
+    if not s:
+        return None
+    m = _QTY_RE.match(s) or _QTY_PAREN_RE.match(s)
+    if not m:
+        return None
+    try:
+        v = int(float(m.group(1).replace(",", ".")))
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
 
 
 def _es_cbm(v: Any, permitir_entero: bool = False) -> Optional[float]:
@@ -116,7 +139,7 @@ def _es_cbm(v: Any, permitir_entero: bool = False) -> Optional[float]:
         n = float(str(v).strip().replace(",", "."))
     except (ValueError, TypeError):
         return None
-    if CBM_MIN <= n <= CBM_MAX:
+    if 0.0001 <= n <= CBM_MAX:
         if permitir_entero or n != int(n):
             return round(n, 4)
     return None
@@ -124,26 +147,25 @@ def _es_cbm(v: Any, permitir_entero: bool = False) -> Optional[float]:
 
 def detectar_cbm(row: tuple, col_cbm_dinamica: Optional[int] = None) -> float:
     if col_cbm_dinamica is not None and 0 <= col_cbm_dinamica < len(row):
-        if col_cbm_dinamica + 1 < len(row):
-            val_cobrado = _es_cbm(row[col_cbm_dinamica + 1], permitir_entero=True)
-            if val_cobrado is not None:
-                return round(val_cobrado, 4)
-        val_exacto = _es_cbm(row[col_cbm_dinamica], permitir_entero=True)
-        if val_exacto is not None:
-            return round(val_exacto, 4)
+        exacto = _es_cbm(row[col_cbm_dinamica], permitir_entero=True)
+        if exacto is not None:
+            if col_cbm_dinamica + 1 < len(row):
+                cobrado = _es_cbm(row[col_cbm_dinamica + 1], permitir_entero=True)
+                # Solo aceptar el "cobrado" si es comparable; evita 0,0596 -> 0,596.
+                if cobrado is not None and 0.5 <= cobrado / exacto <= 2.0:
+                    return round(cobrado, 4)
+            return round(exacto, 4)
 
-    cols = range(len(row) - 1, max(3, len(row) - 12), -1)
-    for c_idx in cols:
-        if c_idx < len(row) and c_idx - 1 >= 0:
-            n1 = _es_cbm(row[c_idx], permitir_entero=True)
-            n2 = _es_cbm(row[c_idx - 1], permitir_entero=True)
-            if n1 is not None and n1 == n2:
-                return round(n1, 4)
-    for c_idx in cols:
-        if c_idx < len(row):
-            n = _es_cbm(row[c_idx], permitir_entero=False)
-            if n is not None:
-                return round(n, 4)
+    # Fallback: recorrer TODAS las columnas, no solo las últimas 12.
+    for c_idx in range(len(row) - 1, 0, -1):
+        n1 = _es_cbm(row[c_idx], permitir_entero=True)
+        n2 = _es_cbm(row[c_idx - 1], permitir_entero=True)
+        if n1 is not None and n1 == n2:
+            return round(n1, 4)
+    for c_idx in range(len(row) - 1, -1, -1):
+        n = _es_cbm(row[c_idx], permitir_entero=False)
+        if n is not None:
+            return round(n, 4)
     return 0.0
 
 
@@ -170,10 +192,13 @@ def _es_peso_valido(v: Any) -> Optional[float]:
         return None
     if isinstance(v, str):
         s = v.strip()
-        if not s or "*" in s or "×" in s or re.search(r"\d{2,4}[./-]\d{1,2}", s):
+        if not s or "*" in s or "×" in s:
+            return None
+        # Solo rechazar fechas COMPLETAS (2025.11.10), no 14.2 / 20.5 / 100.5.
+        if _DATE_RE.match(s):
             return None
     n = parse_float(v)
-    if 0.05 <= n <= 50_000.0:
+    if 0.001 <= n <= 500_000.0:
         return round(n, 2)
     return None
 
@@ -220,20 +245,74 @@ def limpiar_numero_factura(val: Any) -> Optional[str]:
     return sin_ceros if (sin_ceros and 3 <= len(sin_ceros) <= 12) else None
 
 
+def _factura_creible(val: Any) -> Optional[str]:
+    """Solo acepta facturas con prefijo o con ceros a la izquierda.
+
+    Evita que 1440 (cantidad), 1702 (importe) o 1078 (precio) se confundan
+    con números de factura cuando la celda real está vacía.
+    """
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    if _PREFIJO_FACTURA_RE.match(s) or _FACTURA_CEROS_RE.match(s):
+        return limpiar_numero_factura(s)
+    return None
+
+
 def detectar_inv_no(row: tuple, col_inv_dinamica: Optional[int] = None) -> tuple[Optional[str], Optional[int]]:
     cols_a_revisar = []
     if col_inv_dinamica is not None:
-        cols_a_revisar.extend([col_inv_dinamica, col_inv_dinamica - 1, col_inv_dinamica + 1])
+        cols_a_revisar.append(col_inv_dinamica)
     for c in (18, 17, 16, 15, 14):
         if c not in cols_a_revisar:
             cols_a_revisar.append(c)
 
     for col_idx in cols_a_revisar:
+        if col_idx < 10:
+            continue
         if 0 <= col_idx < len(row) and row[col_idx] is not None:
-            clean = limpiar_numero_factura(row[col_idx])
+            clean = _factura_creible(row[col_idx])
             if clean:
                 return clean, col_idx
     return None, None
+
+
+def elegir_col_inv(todas_filas) -> Optional[int]:
+    """Elige la columna de factura por prefijo/ceros, no por cantidad de dígitos."""
+    score = {}
+    for row in todas_filas:
+        for c, val in enumerate(row):
+            if c < 10 or val is None:
+                continue
+            s = str(val).strip()
+            if not s:
+                continue
+            if _PREFIJO_FACTURA_RE.match(s):
+                score[c] = score.get(c, 0) + 5
+            elif _FACTURA_CEROS_RE.match(s):
+                score[c] = score.get(c, 0) + 3
+            elif c >= 12 and re.fullmatch(r"\d{4,12}", s):
+                score[c] = score.get(c, 0) + 1
+    return max(score, key=score.get) if score else None
+
+
+def elegir_col_cbm(todas_filas, col_inv: Optional[int]) -> Optional[int]:
+    """Sin cabecera, infiere la columna de CBM aunque la hoja sea ancha."""
+    if col_inv is None:
+        return None
+    cand = {}
+    for row in todas_filas[:300]:
+        for c, val in enumerate(row):
+            if c == col_inv:
+                continue
+            if _es_cbm(val, permitir_entero=True) is not None:
+                cand[c] = cand.get(c, 0) + 1
+    for c in (col_inv - 4, col_inv - 5, col_inv - 3):
+        if cand.get(c, 0) >= 3:
+            return c
+    return max(cand, key=cand.get) if cand else None
 
 
 def detectar_serial_contenedor(row: tuple) -> Optional[str]:
@@ -333,6 +412,45 @@ def sanitize_folder_name(raw: Any, fallback: str = "sin_nombre") -> str:
     return cleaned or fallback
 
 
+_NOTA_DESC_RE = re.compile(
+    r"(^备注\s*[:：]|^余货|余货(?:在)?\s*\d+\s*柜|^\d+\s*件\s*\d*\s*柜|"
+    r"号装|已一起开票|已开票|票在|票已|票最后|下柜|上柜|分开装|装柜|"
+    r"合共|装了|件在|柜装|一起送|勿送|未开票|到货|送货|请车|自提|暂存)",
+    re.IGNORECASE,
+)
+
+
+def es_descripcion_no_item(desc: Optional[str], row: tuple = ()) -> bool:
+    """True si la celda NO es una descripción de producto.
+
+    Cubre notas de cierre, códigos de cliente, teléfonos, fechas, seriales,
+    valores numéricos (CBM/importe) y el nombre/código del cliente de la fila.
+    """
+    if not desc:
+        return True
+    s = " ".join(str(desc).replace("\n", " ").split()).strip()
+    if not s:
+        return True
+    if re.fullmatch(r"[\d.,\s%+\-/*×xX()（）]+", s):
+        return True
+    if _PREFIJO_FACTURA_RE.match(s):
+        return True
+    if re.search(r"0\d{3}[-\s]?\d{7,8}", s):
+        return True
+    if _DATE_RE.match(s):
+        return True
+    if detectar_serial_contenedor((s,)):
+        return True
+    if _NOTA_DESC_RE.search(s):
+        return True
+    if row:
+        for c in (0, 1):
+            if c < len(row) and row[c] is not None:
+                if s.upper() == str(row[c]).strip().upper():
+                    return True
+    return False
+
+
 def validate_file(file_content: bytes, filename: str) -> None:
     if not file_content:
         raise ValueError("El archivo está vacío.")
@@ -350,7 +468,7 @@ def content_hash(data: bytes) -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════
-#  TRADUCCIÓN (Diccionario Local → Argos Translate → MyMemory)
+#  TRADUCCIÓN (Diccionario Local → Caché → DeepSeek API → MyMemory)
 # ═══════════════════════════════════════════════════════════════════
 DICCIONARIO_CHINO_ES = {
     "锂电池": "Batería de litio", "电池": "Batería", "充电器": "Cargador", "移动电源": "Batería portátil / Power bank",
@@ -508,87 +626,340 @@ RESPUESTAS_ERROR_API = {
 CHINO_CALENDARIO = ("日历", "日曆", "万年历", "月历", "年历", "台历", "挂历", "日程")
 
 
-def asegurar_modelos_argos(log_fn: Callable[[str], None]) -> bool:
-    if not _ARGOS_AVAILABLE:
-        log_fn("<span style='color:#facc15;'>⚠️ 'argostranslate' no detectado. Se usará MyMemory.</span>")
-        return False
+def _normalizar_texto(text: Any) -> str:
+    return " ".join(str(text).replace("\n", " ").split()).strip()
+
+
+def _tiene_chino(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in (text or ""))
+
+
+def _parse_json_object(content: str) -> dict:
+    """Extrae un objeto JSON de la respuesta, tolerando ```json ... ```."""
+    s = (content or "").strip()
+    if s.startswith("```"):
+        lineas = s.splitlines()
+        if lineas and lineas[0].startswith("```"):
+            lineas = lineas[1:]
+        if lineas and lineas[-1].strip().startswith("```"):
+            lineas = lineas[:-1]
+        s = "\n".join(lineas).strip()
     try:
-        instalados = argostranslate.package.get_installed_packages()
-        pares = {(p.from_code, p.to_code) for p in instalados}
-        if ("zh", "es") in pares or (("zh", "en") in pares and ("en", "es") in pares):
-            return True
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else {}
+    except json.JSONDecodeError:
+        ini, fin = s.find("{"), s.rfind("}")
+        if ini >= 0 and fin > ini:
+            try:
+                obj = json.loads(s[ini:fin + 1])
+                return obj if isinstance(obj, dict) else {}
+            except json.JSONDecodeError:
+                pass
+    return {}
 
-        log_fn("📥 <b>Descargando modelos offline de Argos Translate (Chino ➔ Español)...</b>")
-        argostranslate.package.update_package_index()
-        disponibles = argostranslate.package.get_available_packages()
 
-        pkg_zh_es = next((p for p in disponibles if p.from_code == "zh" and p.to_code == "es"), None)
-        if pkg_zh_es:
-            argostranslate.package.install_from_path(pkg_zh_es.download())
-            return True
+def _enmascarar_telefonos(texto: str) -> tuple[str, dict[str, str]]:
+    """Sustituye teléfonos por placeholders antes de enviarlos a la API."""
+    mapa: dict[str, str] = {}
+    contador = 0
 
-        pkg_zh_en = next((p for p in disponibles if p.from_code == "zh" and p.to_code == "en"), None)
-        pkg_en_es = next((p for p in disponibles if p.from_code == "en" and p.to_code == "es"), None)
-        if pkg_zh_en and ("zh", "en") not in pares:
-            argostranslate.package.install_from_path(pkg_zh_en.download())
-        if pkg_en_es and ("en", "es") not in pares:
-            argostranslate.package.install_from_path(pkg_en_es.download())
-        return True
-    except Exception:
-        return False
+    def _repl(m):
+        nonlocal contador
+        contador += 1
+        ph = f"⟦TEL{contador}⟧"
+        mapa[ph] = m.group(0)
+        return ph
+
+    return re.sub(r"0\d{3}[-\s]?\d{7,8}", _repl, texto), mapa
+
+
+def _restaurar_telefonos(texto: str, mapa: dict[str, str]) -> str:
+    for ph, tel in mapa.items():
+        if ph in texto:
+            texto = texto.replace(ph, tel)
+        else:
+            texto = f"{texto} ({tel})"
+    return texto
+
+
+def _construir_lotes(textos: list[str]):
+    lote: list[str] = []
+    chars = 0
+    for t in textos:
+        if lote and (len(lote) >= DEEPSEEK_MAX_ITEMS or chars + len(t) > DEEPSEEK_MAX_CHARS):
+            yield lote
+            lote, chars = [], 0
+        lote.append(t)
+        chars += len(t)
+    if lote:
+        yield lote
+
+
+_DEEPSEEK_SYSTEM_PROMPT = """Eres un traductor técnico especializado en manifiestos de carga China → Venezuela.
+Traduce del chino al español los valores del objeto JSON que recibirás.
+Reglas obligatorias:
+- Devuelve SOLO un objeto JSON válido, sin markdown, sin explicaciones ni texto adicional.
+- Conserva exactamente las mismas claves que recibiste.
+- Conserva códigos, modelos, números, medidas, unidades y marcas tal cual.
+- Traduce nombres de productos y notas logísticas.
+- Si un texto ya está en español/inglés o es un código, devuélvelo igual.
+- No inventes datos, no añadas comentarios y no cambies el sentido.
+- Los placeholders ⟦TEL1⟧, ⟦TEL2⟧, etc. deben conservarse exactamente igual."""
 
 
 class Translator:
-    def __init__(self, argos_ready: bool = False):
-        self.argos_ready = argos_ready
+    """Traductor por lotes: diccionario local → caché → DeepSeek → MyMemory."""
 
-    def _traducir_motor_externo(self, src: str) -> tuple[Optional[str], str, Optional[str]]:
-        ultimo_error_argos = None
-        if _ARGOS_AVAILABLE and self.argos_ready:
-            try:
-                with _ARGOS_LOCK:
-                    result = argostranslate.translate.translate(src, "zh", "es")
-                if self._valido(result, src):
-                    return result.strip(), "Argos Translate", None
-                ultimo_error_argos = f"Argos inválido: '{result}'"
-            except Exception as e:
-                ultimo_error_argos = f"{type(e).__name__}: {str(e)}"
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        cache_path: str = TRADUCCIONES_CACHE_PATH,
+        log_fn: Optional[Callable[[str], None]] = None,
+    ):
+        self.api_key = (api_key or os.getenv(DEEPSEEK_API_KEY_ENV) or "").strip()
+        self.cache_path = cache_path
+        self.log_fn = log_fn
+        self._pre: dict[str, tuple[str, str, Optional[str]]] = {}
+        self._cache: dict[str, dict] = {}
+        self._cache_dirty = False
+        self._deepseek_disabled = not bool(self.api_key)
+        self._cargar_cache()
+        if not self.api_key:
+            self._log(
+                "<span style='color:#facc15;'>⚠️ DeepSeek sin API key "
+                "(DEEPSEEK_API_KEY o campo de la GUI). Se usará diccionario/MyMemory.</span>"
+            )
 
-        ultimo_error_mm = None
-        if _MYMEMORY_AVAILABLE:
-            for intento in range(TRANSLATE_MAX_RETRIES):
-                try:
-                    mm_client = MyMemoryTranslator(source="zh-CN", target="es-ES", email="logistica@wms.com")
-                    result = mm_client.translate(src)
-                    if self._valido(result, src):
-                        aviso = f"Argos omitido ({ultimo_error_argos})" if ultimo_error_argos else None
-                        return result.strip(), "MyMemory", aviso
-                    ultimo_error_mm = f"Rechazada: '{result}'"
-                except Exception as e:
-                    ultimo_error_mm = f"{type(e).__name__}: {str(e)}"
-                    time.sleep(0.15 * (intento + 1))
+    def _log(self, msg: str) -> None:
+        if self.log_fn:
+            self.log_fn(msg)
 
-        return None, "Sin traducir (Original)", f"Argos ({ultimo_error_argos}) | MyMemory ({ultimo_error_mm})"
+    def _cache_key(self, texto: str) -> str:
+        raw = f"{DEEPSEEK_MODEL}|{texto}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
 
-    @lru_cache(maxsize=20_000)
-    def translate_with_source(self, text: str) -> tuple[str, str, Optional[str]]:
-        if not text or not text.strip():
-            return text or "", "Vacío", None
-        src = " ".join(text.replace("\n", " ").split()).strip()
+    def _cargar_cache(self) -> None:
+        try:
+            with open(self.cache_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self._cache = data
+        except FileNotFoundError:
+            self._cache = {}
+        except Exception as e:
+            self._cache = {}
+            self._log(f"<span style='color:#facc15;'>⚠️ Caché de traducciones ilegible: {html.escape(str(e))}</span>")
 
+    def _guardar_cache(self) -> None:
+        if not self._cache_dirty:
+            return
+        try:
+            tmp = f"{self.cache_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._cache, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.cache_path)
+            self._cache_dirty = False
+        except OSError as e:
+            self._log(f"<span style='color:#facc15;'>⚠️ No se pudo guardar la caché de traducciones: {html.escape(str(e))}</span>")
+
+    def _cache_get(self, texto: str) -> Optional[str]:
+        item = self._cache.get(self._cache_key(texto))
+        if isinstance(item, dict):
+            val = item.get("t")
+            if isinstance(val, str) and val.strip():
+                return val
+        return None
+
+    def _cache_set(self, texto: str, traduccion: str, fuente: str) -> None:
+        self._cache[self._cache_key(texto)] = {
+            "t": traduccion, "s": fuente, "modelo": DEEPSEEK_MODEL,
+        }
+        self._cache_dirty = True
+
+    def _traducir_diccionario(self, src: str) -> Optional[tuple[str, str]]:
         if src in DICCIONARIO_CHINO_ES:
-            return DICCIONARIO_CHINO_ES[src], "Diccionario Local", None
+            return DICCIONARIO_CHINO_ES[src], "Diccionario Local"
 
         for chino, esp in sorted(DICCIONARIO_CHINO_ES.items(), key=lambda x: len(x[0]), reverse=True):
             if chino in src:
                 resto = src.replace(chino, "").strip()
-                if not resto or all(not ("\u4e00" <= ch <= "\u9fff") for ch in resto):
-                    return f"{esp} {resto}".strip(), "Diccionario Local", None
+                if not resto or not _tiene_chino(resto):
+                    return f"{esp} {resto}".strip(), "Diccionario Local"
                 if resto in DICCIONARIO_CHINO_ES:
-                    return f"{esp} ({DICCIONARIO_CHINO_ES[resto]})", "Diccionario Local", None
+                    return f"{esp} ({DICCIONARIO_CHINO_ES[resto]})", "Diccionario Local"
+        return None
 
-        trad_ext, motor, err = self._traducir_motor_externo(src)
-        return (trad_ext, motor, err) if trad_ext else (src, motor, err)
+    def _llamar_deepseek(self, textos: list[str]) -> dict[str, str]:
+        ids = {f"t{i:04d}": t for i, t in enumerate(textos, 1)}
+        payload_texts: dict[str, str] = {}
+        mascaras: dict[str, dict[str, str]] = {}
+        for tid, texto in ids.items():
+            enmascarado, mapa = _enmascarar_telefonos(texto)
+            payload_texts[tid] = enmascarado
+            mascaras[tid] = mapa
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        base_payload = {
+            "model": DEEPSEEK_MODEL,
+            "temperature": 0,
+            "max_tokens": 8192,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": _DEEPSEEK_SYSTEM_PROMPT},
+                {"role": "user", "content": json.dumps(payload_texts, ensure_ascii=False)},
+            ],
+        }
+
+        ultimo_error = None
+        for intento in range(DEEPSEEK_MAX_RETRIES + 1):
+            payload = dict(base_payload)
+            if intento == 0:
+                payload["response_format"] = {"type": "json_object"}
+            try:
+                resp = requests.post(
+                    DEEPSEEK_API_URL, headers=headers, json=payload, timeout=DEEPSEEK_TIMEOUT
+                )
+                if resp.status_code in (401, 402, 403):
+                    self._deepseek_disabled = True
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                if resp.status_code == 400 and intento == 0:
+                    # Algunos modelos/proxies no aceptan response_format; reintentar sin él.
+                    ultimo_error = f"HTTP 400: {resp.text[:200]}"
+                    continue
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                if resp.status_code != 200:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"]
+                parsed = _parse_json_object(content)
+                if not parsed:
+                    raise RuntimeError("respuesta sin objeto JSON")
+                out: dict[str, str] = {}
+                for tid, texto in ids.items():
+                    val = parsed.get(tid)
+                    if isinstance(val, str) and val.strip():
+                        out[texto] = _restaurar_telefonos(val.strip(), mascaras[tid])
+                if out:
+                    return out
+                raise RuntimeError("respuesta sin traducciones válidas")
+            except Exception as e:
+                ultimo_error = f"{type(e).__name__}: {e}"
+                if intento < DEEPSEEK_MAX_RETRIES and not self._deepseek_disabled:
+                    time.sleep(1.2 * (intento + 1))
+                    continue
+                break
+        raise RuntimeError(f"DeepSeek no disponible: {ultimo_error}")
+
+    def _traducir_mymemory(self, src: str) -> Optional[str]:
+        if not _MYMEMORY_AVAILABLE:
+            return None
+        for intento in range(TRANSLATE_MAX_RETRIES):
+            try:
+                mm_client = MyMemoryTranslator(source="zh-CN", target="es-ES", email="logistica@wms.com")
+                result = mm_client.translate(src)
+                if self._valido(result, src):
+                    return result.strip()
+            except Exception:
+                time.sleep(0.2 * (intento + 1))
+        return None
+
+    def translate_batch(self, textos) -> dict[str, tuple[str, str, Optional[str]]]:
+        """Traduce todas las cadenas únicas en un solo lote (o mínimos lotes)."""
+        normalizados = {_normalizar_texto(t) for t in textos if _normalizar_texto(t)}
+        resultados: dict[str, tuple[str, str, Optional[str]]] = {}
+        pendientes: list[str] = []
+
+        for src in sorted(normalizados):
+            if not _tiene_chino(src):
+                resultados[src] = (src, "Sin traducir (Original)", None)
+                continue
+            dic = self._traducir_diccionario(src)
+            if dic:
+                resultados[src] = (dic[0], dic[1], None)
+                continue
+            cacheado = self._cache_get(src)
+            if cacheado:
+                resultados[src] = (cacheado, "Caché local", None)
+                continue
+            pendientes.append(src)
+
+        if pendientes and not self._deepseek_disabled:
+            lotes = list(_construir_lotes(pendientes))
+            self._log(
+                f"<br><b>🌐 [TRADUCCIÓN] DeepSeek:</b> {len(pendientes)} cadenas únicas "
+                f"en <b>{len(lotes)} lote(s)</b> (máx. {DEEPSEEK_MAX_ITEMS} ítems / "
+                f"{DEEPSEEK_MAX_CHARS} caracteres por lote)."
+            )
+            for idx, lote in enumerate(lotes, 1):
+                if self._deepseek_disabled:
+                    break
+                try:
+                    res = self._llamar_deepseek(lote)
+                    for src, trad in res.items():
+                        if self._valido(trad, src):
+                            resultados[src] = (trad, "DeepSeek", None)
+                            self._cache_set(src, trad, "DeepSeek")
+                    self._log(
+                        f"&nbsp;&nbsp;✅ Lote {idx}/{len(lotes)}: "
+                        f"{len(res)}/{len(lote)} traducidas por DeepSeek."
+                    )
+                except Exception as e:
+                    self._log(
+                        f"&nbsp;&nbsp;<span style='color:#f87171;'>❌ Lote {idx}/{len(lotes)} falló: "
+                        f"{html.escape(str(e))}</span>"
+                    )
+
+        # Fallback para lo que DeepSeek no tradujo
+        for src in pendientes:
+            if src in resultados:
+                continue
+            mym = self._traducir_mymemory(src)
+            if mym:
+                resultados[src] = (mym, "MyMemory", None)
+                self._cache_set(src, mym, "MyMemory")
+            else:
+                resultados[src] = (src, "Sin traducir (Original)", "DeepSeek/MyMemory no disponibles")
+
+        self._pre.update(resultados)
+        self._guardar_cache()
+
+        conteo: dict[str, int] = {}
+        for _t, fuente, _e in resultados.values():
+            conteo[fuente] = conteo.get(fuente, 0) + 1
+        resumen = " │ ".join(f"{k}: {v}" for k, v in sorted(conteo.items()))
+        self._log(f"<b>🏁 Resumen traducción:</b> {resumen}")
+        return resultados
+
+    def translate_with_source(self, text: str) -> tuple[str, str, Optional[str]]:
+        if not text or not str(text).strip():
+            return text or "", "Vacío", None
+        src = _normalizar_texto(text)
+        if src in self._pre:
+            return self._pre[src]
+
+        dic = self._traducir_diccionario(src)
+        if dic:
+            return dic[0], dic[1], None
+
+        cacheado = self._cache_get(src)
+        if cacheado:
+            return cacheado, "Caché local", None
+
+        if not _tiene_chino(src):
+            return src, "Sin traducir (Original)", None
+
+        mym = self._traducir_mymemory(src)
+        if mym:
+            self._cache_set(src, mym, "MyMemory")
+            self._guardar_cache()
+            return mym, "MyMemory", None
+
+        return src, "Sin traducir (Original)", "No incluido en el lote DeepSeek"
 
     def translate(self, text: str) -> str:
         trad, _, _ = self.translate_with_source(text)
@@ -599,8 +970,11 @@ class Translator:
         if not t or not isinstance(t, str):
             return False
         s = t.strip()
-        if not s or s == original.strip():
+        if not s:
             return False
+        if s == original.strip():
+            # Un código o texto sin chino puede quedarse igual; un texto chino no.
+            return not _tiene_chino(original)
         low = s.lower()
         if low in ("calendario", "calendar"):
             return any(kw in original for kw in CHINO_CALENDARIO)
@@ -621,6 +995,14 @@ def traducir_nota_logistica(nota_raw: str, translator: Optional[Translator] = No
         if limpia.upper() in DESTINOS_VENEZUELA or any(c in limpia.upper() for c in DESTINOS_VENEZUELA):
             return f"Destino: {limpia}"
         return f"Ref: {limpia}"
+
+    # Si la nota completa ya viene del lote DeepSeek/caché, usarla directamente.
+    if translator is not None:
+        trad_nota, fuente_nota, _err = translator.translate_with_source(limpia)
+        if (trad_nota and trad_nota.strip()
+                and trad_nota.strip() != limpia
+                and fuente_nota != "Sin traducir (Original)"):
+            return f"{trad_nota.strip()} [{limpia}]"
 
     s = limpia
     s = re.sub(r"注意\s*收到货通知", "Atención: Avisar al recibir la mercancía", s)
@@ -685,7 +1067,18 @@ def extraer_notas_de_fila(
             if es_texto_nota_operativa(val) or (en_medio_de_bloque and not tiene_codigo_no_en_col1):
                 notas_halladas.append(val)
 
-    if col_desc > 2 and len(row) > 2 and row[2] is not None:
+    # 0) Notas escritas en la propia columna de descripción (fila de cierre).
+    if 0 <= col_desc < len(row) and row[col_desc] is not None:
+        val_desc = str(row[col_desc]).strip()
+        if val_desc and val_desc.lower() not in ("nan", "none"):
+            es_tel_desc = bool(re.search(r"0\d{3}[-\s]?\d{7,8}", val_desc))
+            es_codigo_desc = bool(_PREFIJO_FACTURA_RE.match(val_desc))
+            if (not es_tel_desc and not es_codigo_desc
+                    and es_descripcion_no_item(val_desc, row)
+                    and val_desc not in notas_halladas):
+                notas_halladas.append(val_desc)
+
+    if col_desc != 2 and len(row) > 2 and row[2] is not None:
         val_2 = str(row[2]).strip()
         if val_2 and val_2.lower() != "nan":
             es_tel = bool(re.search(r"0\d{3}[-\s]?\d{7,8}", val_2))
@@ -693,7 +1086,8 @@ def extraer_notas_de_fila(
             es_serial = bool(detectar_serial_contenedor((val_2,)))
             if not es_tel and not es_fecha and not es_serial:
                 if es_texto_nota_operativa(val_2) or (not es_fila_cierre and re.match(r"^[A-Za-zÁÉÍÓÚÑáéíóúñ\s]{3,25}$", val_2)):
-                    notas_halladas.append(val_2)
+                    if val_2 not in notas_halladas:
+                        notas_halladas.append(val_2)
 
     inicio_derecha = (inv_col_actual + 1) if inv_col_actual is not None else (col_inv_dinamica or 15)
     for c_idx in range(max(14, inicio_derecha), len(row)):
@@ -1087,33 +1481,13 @@ def asociar_fotos_facturas_por_ocr(
                 )
                 huerfanas.append((media, frow, None))
 
+    # Decisión 4: SOLO OCR. No se asigna ninguna foto por cercanía de fila.
+    # Las que no tengan número legible o no coincidan van a huérfanas.
     facturas_sin_foto = [num for num in cierres_esperados if num not in asignadas]
-    tasa_ocr = ocr_hits / max(1, total_fotos)
-    posicionales = 0
-    if facturas_sin_foto and huerfanas and tasa_ocr < 0.5:
-        log_fn(f"<span style='color:#facc15;'>⚠️ Tasa OCR baja ({tasa_ocr * 100:.0f}%) — Activando cercanía de fila...</span>")
-        libres = sorted(huerfanas, key=lambda x: x[1])
-        libres_usadas = set()
-        for num in facturas_sin_foto:
-            crow = inv_por_num[num]
-            mejor_idx, mejor_dist = None, 10**9
-            for i, (media, frow, _n) in enumerate(libres):
-                if i in libres_usadas:
-                    continue
-                dist = abs(frow - crow)
-                if dist < mejor_dist:
-                    mejor_dist, mejor_idx = dist, i
-            if mejor_idx is not None and mejor_dist <= 30:
-                media, frow, _n = libres[mejor_idx]
-                asignadas[num] = (media, frow)
-                libres_usadas.add(mejor_idx)
-                posicionales += 1
-                log_fn(f"&nbsp;&nbsp;↪ <span style='color:#4ade80;'><b>Asignación Posicional:</b> Fila {frow} ➔ Factura {num}</span>")
-        huerfanas = [(m, r, n) for i, (m, r, n) in enumerate(libres) if i not in libres_usadas]
-
     log_fn(
         f"<b>🏁 Resumen OCR Excel:</b> <span style='color:#4ade80;'>{ocr_hits} por OCR</span>, "
-        f"{posicionales} por posición, <span style='color:#facc15;'>{len(huerfanas)} huérfanas</span>.<br>"
+        f"<span style='color:#facc15;'>{len(huerfanas)} huérfanas</span>, "
+        f"{len(facturas_sin_foto)} factura(s) sin foto.<br>"
     )
     return asignadas, huerfanas
 
@@ -1189,6 +1563,26 @@ class LocalImagePacker:
         except Exception:
             pass
 
+    def indexar_dispimg(self, filas_formulas) -> None:
+        """Convierte =DISPIMG("ID_...",1) en una imagen indexada por (fila, col).
+
+        openpyxl con data_only=True devuelve None en esas celdas; por eso se
+        lee una segunda vez el libro con data_only=False solo para las fórmulas.
+        """
+        for r, row in enumerate(filas_formulas):
+            for c, val in enumerate(row):
+                if val is None:
+                    continue
+                m = re.search(r'DISPIMG\(\s*"([^"]+)"', str(val))
+                if not m:
+                    continue
+                media = self.by_dispimg_id.get(m.group(1))
+                if not media:
+                    continue
+                lista_celda = self.by_cell.setdefault(r, {}).setdefault(c, [])
+                if media not in lista_celda:
+                    lista_celda.append(media)
+
     def fotos_comprobante(self, min_col: int = 14) -> list[tuple[int, str]]:
         result = []
         for r_idx in sorted(self.by_cell):
@@ -1204,7 +1598,8 @@ class LocalImagePacker:
     ) -> Optional[str]:
         if usadas is None:
             usadas = set()
-        for r_idx in [row_idx, row_idx - 1, row_idx - 2, row_idx - 3]:
+        # Primero la fila propia; luego hacia atrás; +1 al final por fotos desplazadas.
+        for r_idx in [row_idx, row_idx - 1, row_idx - 2, row_idx - 3, row_idx + 1]:
             if r_idx < bloque_inicio or r_idx not in self.by_cell:
                 continue
             for c_idx in col_range:
@@ -1251,6 +1646,40 @@ def _huella_items(items: list[dict]) -> tuple:
     return tuple(sorted((it["descripcion_original"] or "", it["cantidad"], it["medida"] or "") for it in items))
 
 
+def recolectar_textos_traduccion(todas_filas, col_desc: int, col_inv_dinamica: Optional[int]) -> set[str]:
+    """Junta descripciones + notas candidatas para UN solo lote de traducción."""
+    textos: set[str] = set()
+    for row in todas_filas:
+        if col_desc < len(row) and row[col_desc] is not None:
+            val = _normalizar_texto(row[col_desc])
+            if val and _tiene_chino(val):
+                textos.add(val)
+
+        # Notas en col 0/1/2 (sin incluir la columna de descripción).
+        for c in (0, 1, 2):
+            if c == col_desc or c >= len(row) or row[c] is None:
+                continue
+            val = _normalizar_texto(row[c])
+            if not val or not _tiene_chino(val):
+                continue
+            if es_texto_nota_operativa(val) or _NOTA_DESC_RE.search(val):
+                textos.add(val)
+
+        # Notas a la derecha de la factura.
+        inicio = 14
+        if col_inv_dinamica is not None:
+            inicio = max(inicio, col_inv_dinamica + 1)
+        for c in range(inicio, len(row)):
+            if row[c] is None:
+                continue
+            val = _normalizar_texto(row[c])
+            if not val or not _tiene_chino(val):
+                continue
+            if es_texto_nota_operativa(val) or _NOTA_DESC_RE.search(val):
+                textos.add(val)
+    return textos
+
+
 # ═══════════════════════════════════════════════════════════════════
 #  MOTOR DE PRE-PROCESAMIENTO CON REPORTE EN TIEMPO REAL
 # ═══════════════════════════════════════════════════════════════════
@@ -1258,6 +1687,7 @@ def ejecutar_preprocesamiento(
     excel_path: str, contenedor_manual: str, procesar_fotos_comprobantes: bool,
     pdf_path: Optional[str], output_zip_path: str,
     log_fn: Callable[[str], None], progress_fn: Callable[[int], None],
+    deepseek_api_key: Optional[str] = None,
 ) -> dict:
     with open(excel_path, "rb") as f:
         file_content = f.read()
@@ -1274,10 +1704,22 @@ def ejecutar_preprocesamiento(
     except Exception as e:
         raise ValueError(f"No se pudo abrir el Excel: {e}")
 
-    ws = wb.active
+    # Decisión 3: SIEMPRE la primera hoja del libro (no wb.active).
+    ws = wb.worksheets[0]
     img_packer = LocalImagePacker(file_content)
     todas_filas = list(ws.iter_rows(values_only=True))
-    total_img_indexadas = sum(sum(len(m) for m in cols.values()) for cols in img_packer.by_cell.values()) + len(img_packer.by_dispimg_id)
+
+    # Decisión 6: openpyxl con data_only=True devuelve None en =DISPIMG(...).
+    # Se lee una segunda vez con data_only=False solo para indexar esas fórmulas.
+    try:
+        wb_formulas = openpyxl.load_workbook(io.BytesIO(file_content), read_only=True, data_only=False)
+        ws_formulas = wb_formulas.worksheets[0]
+        img_packer.indexar_dispimg(list(ws_formulas.iter_rows(values_only=True)))
+        wb_formulas.close()
+    except Exception as e:
+        log_fn(f"<span style='color:#facc15;'>⚠️ No se pudieron indexar fórmulas DISPIMG: {html.escape(str(e))}</span>")
+
+    total_img_indexadas = sum(sum(len(m) for m in cols.values()) for cols in img_packer.by_cell.values())
     log_fn(f"📑 Lectura completada: <b>{len(todas_filas)} filas</b> y <b>{total_img_indexadas} imágenes</b> incrustadas detectadas.")
     progress_fn(10)
 
@@ -1319,13 +1761,7 @@ def ejecutar_preprocesamiento(
                     col_cbm_dinamica = c_idx
                     break
 
-    conteo_inv = {}
-    for row in todas_filas:
-        for c_idx in range(len(row) - 1, max(0, len(row) - 10), -1):
-            if limpiar_numero_factura(row[c_idx]):
-                conteo_inv[c_idx] = conteo_inv.get(c_idx, 0) + 1
-    if conteo_inv:
-        col_inv_dinamica = max(conteo_inv, key=conteo_inv.get)
+    col_inv_dinamica = elegir_col_inv(todas_filas)
 
     if col_desc_dinamica is None or col_qty_dinamica is None:
         conteo_chinos, conteo_numeros, conteo_cierres_qty = {}, {}, {}
@@ -1359,8 +1795,8 @@ def ejecutar_preprocesamiento(
         col_desc = col_desc_dinamica
     if col_qty_dinamica is not None:
         col_qty = col_qty_dinamica
-    if col_cbm_dinamica is None and col_inv_dinamica is not None and col_inv_dinamica >= 10:
-        col_cbm_dinamica = col_inv_dinamica - 4
+    if col_cbm_dinamica is None:
+        col_cbm_dinamica = elegir_col_cbm(todas_filas, col_inv_dinamica)
 
     log_fn(
         f"🧭 <b>Estructura detectada:</b> Desc=Col {col_desc} │ "
@@ -1369,7 +1805,6 @@ def ejecutar_preprocesamiento(
     )
 
     cierres_globales = []
-    textos_unicos_a_traducir = set()
     for r_idx, row in enumerate(todas_filas):
         if r_idx > MAX_ROWS:
             break
@@ -1378,46 +1813,46 @@ def ejecutar_preprocesamiento(
         inv, _ = detectar_inv_no(row, col_inv_dinamica)
         if inv:
             cierres_globales.append((r_idx, inv))
-        if len(row) > col_desc and row[col_desc]:
-            txt = " ".join(str(row[col_desc]).replace("\n", " ").split()).strip()
-            if txt and any("\u4e00" <= ch <= "\u9fff" for ch in txt):
-                textos_unicos_a_traducir.add(txt)
 
     progress_fn(15)
-    argos_ok = asegurar_modelos_argos(log_fn)
-    translator = Translator(argos_ready=argos_ok)
-    diccionario_traducciones = {}
+    textos_unicos_a_traducir = recolectar_textos_traduccion(
+        todas_filas, col_desc, col_inv_dinamica
+    )
+    translator = Translator(api_key=deepseek_api_key, log_fn=log_fn)
     total_trad = len(textos_unicos_a_traducir)
 
     if total_trad > 0:
-        log_fn(f"<br><b>🌐 [FASE TRADUCCIÓN] Traduciendo {total_trad} descripciones únicas...</b>")
+        log_fn(
+            f"<br><b>🌐 [FASE TRADUCCIÓN] {total_trad} cadenas únicas "
+            f"(descripciones + notas) en un solo lote lógico...</b>"
+        )
+        traducciones = translator.translate_batch(sorted(textos_unicos_a_traducir))
+        diccionario_traducciones = {t: datos[0] for t, datos in traducciones.items()}
 
-        def _traducir_worker(t):
-            trad, fuente, err_msg = translator.translate_with_source(t)
-            return t, trad, fuente, err_msg
-
-        completadas_t = 0
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-            futures_trans = [executor.submit(_traducir_worker, t) for t in textos_unicos_a_traducir]
-            for f in concurrent.futures.as_completed(futures_trans):
-                completadas_t += 1
-                try:
-                    t_orig, t_trad, fuente, err_msg = f.result()
-                    diccionario_traducciones[t_orig] = t_trad
-                    progress_fn(15 + int((completadas_t / total_trad) * 30))
-                    color_fuente = "#4ade80" if "Diccionario" in fuente else ("#38bdf8" if "Argos" in fuente else "#facc15")
-                    linea_log = (
-                        f"&nbsp;&nbsp;🈯 <b>[{completadas_t}/{total_trad}]</b> {html.escape(t_orig)} ➔ "
-                        f"<span style='color:{color_fuente};'><b>{html.escape(t_trad)}</b></span> "
-                        f"<span style='color:#94a3b8; font-size:11px;'>({fuente})</span>"
+        # Log compacto: todos si son pocas; si son muchas, solo fallos.
+        for t, (t_trad, fuente, err_msg) in traducciones.items():
+            if total_trad <= 40 or fuente.startswith("Sin traducir") or err_msg:
+                color_fuente = "#4ade80" if "Diccionario" in fuente else (
+                    "#38bdf8" if "DeepSeek" in fuente else (
+                        "#a78bfa" if "Caché" in fuente else "#facc15"
                     )
-                    if err_msg:
-                        linea_log += f"<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:#f87171; font-size:11px;'>⚠️ {html.escape(err_msg)}</span>"
-                    log_fn(linea_log)
-                except Exception as ex:
-                    log_fn(f"&nbsp;&nbsp;<span style='color:#f87171;'>❌ Error traduciendo: {html.escape(str(ex))}</span>")
-
-    progress_fn(45)
+                )
+                linea_log = (
+                    f"&nbsp;&nbsp;🈯 {html.escape(t)} ➔ "
+                    f"<span style='color:{color_fuente};'><b>{html.escape(t_trad)}</b></span> "
+                    f"<span style='color:#94a3b8; font-size:11px;'>({fuente})</span>"
+                )
+                if err_msg:
+                    linea_log += (
+                        f"<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"
+                        f"<span style='color:#f87171; font-size:11px;'>⚠️ {html.escape(str(err_msg))}</span>"
+                    )
+                log_fn(linea_log)
+        progress_fn(45)
+    else:
+        diccionario_traducciones = {}
+        log_fn("<br>ℹ️ No hay textos chinos para traducir.")
+        progress_fn(45)
 
     min_col_fotos = max(10, col_inv_dinamica - 2) if col_inv_dinamica else 14
     foto_por_factura = {}
@@ -1444,8 +1879,9 @@ def ejecutar_preprocesamiento(
 
     filas_leidas = duplicados_saltados = 0
     errores, warnings = [], []
-    facturas_map: dict[str, dict] = {}
-    rangos_filas_por_factura: dict[str, list[tuple[int, int]]] = {}
+    facturas_map: dict[tuple[str, str], dict] = {}
+    rangos_filas_por_factura: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    foto_asignada_por_numero: dict[str, tuple[str, str]] = {}
 
     for row_idx, row in enumerate(todas_filas):
         if row_idx > MAX_ROWS:
@@ -1468,10 +1904,15 @@ def ejecutar_preprocesamiento(
             desc_original = " ".join(desc_raw.replace("\n", " ").split()).strip() if desc_raw else None
             if desc_original and desc_original.lower() == "nan":
                 desc_original = None
+            desc_es_item = bool(desc_original) and not es_descripcion_no_item(desc_original, row)
 
             qty = parse_int_qty(row[col_qty]) if len(row) > col_qty else None
             medida, col_medida_idx = detectar_medida_con_col(row)
             inv_no, inv_col = detectar_inv_no(row, col_inv_dinamica)
+            desc_referencia_en_cierre = bool(
+                inv_no is not None and not medida and desc_original
+                and _parece_referencia(desc_original)
+            )
 
             es_cierre_candidato = inv_no is not None or (not desc_original and not medida and qty is not None and bool(current_items))
             en_medio_de_bloque = (len(current_items) > 0) or cliente_fijado_en_bloque or es_cierre_candidato
@@ -1525,8 +1966,9 @@ def ejecutar_preprocesamiento(
 
             es_cierre_fantasma = es_cierre_en_fila_item = False
 
-            if inv_no is not None and qty and (desc_original or medida) and not es_fila_trampa(desc_original or ""):
-                if medida or not _parece_referencia(desc_original or ""):
+            if inv_no is not None and qty and (desc_es_item or (medida and not desc_original)) \
+                    and not desc_referencia_en_cierre and not es_fila_trampa(desc_original or ""):
+                if medida or desc_es_item:
                     foto_media = img_packer.buscar_en_bloque(row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque)
                     if foto_media:
                         fotos_usadas_bloque.add(foto_media)
@@ -1541,14 +1983,22 @@ def ejecutar_preprocesamiento(
                     })
                     es_cierre_en_fila_item = True
 
+            # Referencia/destino ASCII en fila de cierre: no es ítem, es nota.
+            if desc_referencia_en_cierre and desc_original \
+                    and not re.search(r"0\d{3}[-\s]?\d{7,8}", desc_original) \
+                    and desc_original not in notas_bloque:
+                notas_bloque.append(desc_original)
+
             if inv_no is None:
-                if qty and not es_fila_trampa(desc_original or ""):
+                if qty and (desc_es_item or (medida and not desc_original)
+                            or (not desc_original and not medida and bool(current_items))) \
+                        and not es_fila_trampa(desc_original or ""):
                     texto_orig = (desc_original or "").strip()
                     if not texto_orig and not medida and current_items:
                         inv_no = f"S/N-{uuid4().hex[:5].upper()}"
                         inv_col = col_inv_dinamica or 16
                         es_cierre_fantasma = True
-                    elif medida or not _parece_referencia(desc_original or ""):
+                    elif medida or desc_es_item:
                         foto_media = img_packer.buscar_en_bloque(row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque)
                         if foto_media:
                             fotos_usadas_bloque.add(foto_media)
@@ -1564,16 +2014,37 @@ def ejecutar_preprocesamiento(
                 if not es_cierre_fantasma:
                     continue
 
+            # Decisión 1: la factura se identifica por (cliente, número).
+            # Decisión 2: la cantidad declarada manda; si la fila de cierre no
+            # trae cantidad, se usa la suma de ítems (opción A).
+            clave_fac = (cliente_codigo or "DESCONOCIDO", inv_no)
+            cantidad_declarada = qty if ((not desc_es_item or desc_referencia_en_cierre) and qty is not None) else None
+
             # Guardar las filas exactas que pertenecen a esta factura
-            rangos_filas_por_factura.setdefault(inv_no, []).append((bloque_inicio, row_idx))
+            rangos_filas_por_factura.setdefault(clave_fac, []).append((bloque_inicio, row_idx))
 
             monto_bloque = parse_float(row[inv_col - 1]) if inv_col and inv_col > 0 else 0.0
             cbm_row = detectar_cbm(row, col_cbm_dinamica)
             if es_cierre_en_fila_item and len(current_items) > 1:
                 cbm_row = round(sum(it["cbm"] for it in current_items), 4)
 
-            ruta_foto_inv = img_packer.guardar(foto_por_factura.get(inv_no), f"INV_{inv_no}", cliente_codigo, inv_no)
+            media_foto_inv = foto_por_factura.get(inv_no)
+            clave_foto_previa = foto_asignada_por_numero.get(inv_no)
+            if media_foto_inv and clave_foto_previa not in (None, clave_fac):
+                # Mismo número de factura para otro cliente: no reutilizar la foto.
+                media_foto_inv = None
+                warnings.append({
+                    "fila": row_idx,
+                    "mensaje": (
+                        f"Factura {inv_no} del cliente {cliente_codigo}: la foto del número "
+                        f"ya estaba asignada a otro cliente; se deja sin foto."
+                    ),
+                })
+            ruta_foto_inv = img_packer.guardar(media_foto_inv, f"INV_{inv_no}", cliente_codigo, inv_no)
+            if ruta_foto_inv:
+                foto_asignada_por_numero[inv_no] = clave_fac
             total_cant = sum(it["cantidad"] for it in current_items)
+            cantidad_efectiva = cantidad_declarada if cantidad_declarada is not None else total_cant
 
             notas_traducidas = []
             for n_raw in notas_bloque:
@@ -1602,13 +2073,20 @@ def ejecutar_preprocesamiento(
 
             peso_bloque_kg = round(sum(it["peso_total"] for it in items_preparados), 2)
 
-            if inv_no in facturas_map:
-                fac_ex = facturas_map[inv_no]
+            if clave_fac in facturas_map:
+                fac_ex = facturas_map[clave_fac]
                 if current_items and _huella_items(items_preparados) == _huella_items(fac_ex["items"]):
                     duplicados_saltados += 1
                     log_fn(f"&nbsp;&nbsp;<span style='color:#94a3b8;'>⏭️ Bloque duplicado omitido para Factura N° {inv_no}</span>")
                 else:
-                    fac_ex["cantidad_esperada"] += total_cant
+                    fac_ex["cantidad_esperada"] += cantidad_efectiva
+                    fac_ex["cantidad_items"] += total_cant
+                    if cantidad_declarada is not None:
+                        fac_ex["cantidad_declarada"] = (fac_ex.get("cantidad_declarada") or 0) + cantidad_declarada
+                    fac_ex["cantidad_discrepante"] = (
+                        fac_ex.get("cantidad_declarada") is not None
+                        and fac_ex["cantidad_declarada"] != fac_ex["cantidad_items"]
+                    )
                     fac_ex["monto_mercancia"] = round(fac_ex["monto_mercancia"] + monto_bloque, 2)
                     fac_ex["cbm_total"] = round(fac_ex["cbm_total"] + cbm_row, 4)
                     if not fac_ex["foto_factura_url"] and ruta_foto_inv:
@@ -1621,7 +2099,7 @@ def ejecutar_preprocesamiento(
                     fac_ex["items"].extend(items_preparados)
                     log_fn(f"&nbsp;&nbsp;➕ Factura N° <b>{inv_no}</b> (Bloque adicional sumado: +{total_cant} cajas)")
             else:
-                facturas_map[inv_no] = {
+                facturas_map[clave_fac] = {
                     "numero_factura": inv_no,
                     "cliente": {
                         "codigo": cliente_codigo, "nombre": cliente_nombre,
@@ -1629,11 +2107,24 @@ def ejecutar_preprocesamiento(
                     },
                     "monto_mercancia": round(monto_bloque, 2),
                     "cbm_total": round(cbm_row, 4),
-                    "cantidad_esperada": total_cant,
+                    "cantidad_esperada": cantidad_efectiva,
+                    "cantidad_items": total_cant,
+                    "cantidad_declarada": cantidad_declarada,
+                    "cantidad_discrepante": (
+                        cantidad_declarada is not None and cantidad_declarada != total_cant
+                    ),
                     "foto_factura_url": ruta_foto_inv,
                     "notas_faltante": nota_final_str,
                     "items": items_preparados,
                 }
+                if cantidad_declarada is not None and cantidad_declarada != total_cant:
+                    warnings.append({
+                        "fila": row_idx,
+                        "mensaje": (
+                            f"Factura {inv_no}: cantidad declarada {cantidad_declarada} "
+                            f"≠ ítems extraídos {total_cant}."
+                        ),
+                    })
                 icono_foto = "🖼️ Con Foto" if ruta_foto_inv else "📄 Sin Foto"
                 log_peso = f" │ ⚖️ {peso_bloque_kg} kg" if peso_bloque_kg > 0 else ""
                 log_nota = f" │ <span style='color:#facc15;'>📝 Nota: {html.escape(nota_final_str)}</span>" if nota_final_str else ""
@@ -1663,7 +2154,10 @@ def ejecutar_preprocesamiento(
     #  PASADA 3: PDF -> Fotos JPG Ligeras -> OCR + Rescate ESTRICTO en Excel
     # ─────────────────────────────────────────────────────────
     if pdf_path and os.path.exists(pdf_path):
-        cierres_esperados = list(facturas_map.keys())
+        facturas_por_numero: dict[str, list[dict]] = {}
+        for _clave, _fdata in facturas_map.items():
+            facturas_por_numero.setdefault(_fdata["numero_factura"], []).append(_fdata)
+        cierres_esperados = list(facturas_por_numero.keys())
         try:
             paginas_jpg = convertir_pdf_a_lista_jpg(pdf_path, log_fn, progress_fn)
             total_pags = len(paginas_jpg)
@@ -1684,24 +2178,24 @@ def ejecutar_preprocesamiento(
                     completadas_pdf += 1
                     progress_fn(84 + int((completadas_pdf / max(1, total_pags)) * 8))
 
-                    if num_factura and num_factura in facturas_map:
-                        fac_target = facturas_map[num_factura]
-                        if not fac_target["foto_factura_url"]:
-                            cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
-                            ruta_pdf = img_packer.guardar_bytes(jpg_bytes, f"PDF_INV_{num_factura}", cli_cod, num_factura, ".jpg")
-                            fac_target["foto_factura_url"] = ruta_pdf
-                            log_fn(
-                                f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: "
-                                f"<span style='color:#38bdf8;'><b>{num_crudo}</b></span> ({metodo}) ➔ "
-                                f"<span style='color:#4ade80;'><b>✅ Asignada a Factura N° {num_factura}</b></span>"
-                            )
-                        else:
-                            ruta_h = img_packer.guardar_bytes(jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg")
-                            huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
-                            log_fn(
-                                f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: <b>{num_factura}</b> ➔ "
-                                f"<span style='color:#facc15;'>⚠️ Factura ya tenía foto → Enviada a Huérfanas</span>"
-                            )
+                    candidatas_fac = facturas_por_numero.get(num_factura, []) if num_factura else []
+                    fac_target = next((f for f in candidatas_fac if not f["foto_factura_url"]), None)
+                    if fac_target is not None:
+                        cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
+                        ruta_pdf = img_packer.guardar_bytes(jpg_bytes, f"PDF_INV_{num_factura}", cli_cod, num_factura, ".jpg")
+                        fac_target["foto_factura_url"] = ruta_pdf
+                        log_fn(
+                            f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: "
+                            f"<span style='color:#38bdf8;'><b>{num_crudo}</b></span> ({metodo}) ➔ "
+                            f"<span style='color:#4ade80;'><b>✅ Asignada a Factura N° {num_factura}</b></span>"
+                        )
+                    elif candidatas_fac:
+                        ruta_h = img_packer.guardar_bytes(jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg")
+                        huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
+                        log_fn(
+                            f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: <b>{num_factura}</b> ➔ "
+                            f"<span style='color:#facc15;'>⚠️ Factura ya tenía foto → Enviada a Huérfanas</span>"
+                        )
                     else:
                         ruta_h = img_packer.guardar_bytes(jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg")
                         huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo, "fila_excel": i + 1})
@@ -1712,7 +2206,10 @@ def ejecutar_preprocesamiento(
                         )
 
             # 3B: RESCATE ESTRICTO EN EXCEL PARA FACTURAS SIN FOTO TRAS EL PDF
-            facturas_sin_foto = [inv for inv, fdata in facturas_map.items() if not fdata.get("foto_factura_url")]
+            facturas_sin_foto = [
+                (clave, fdata) for clave, fdata in facturas_map.items()
+                if not fdata.get("foto_factura_url")
+            ]
             fotos_excel_derecha = img_packer.fotos_comprobante(min_col=min_col_fotos)
 
             if facturas_sin_foto and fotos_excel_derecha:
@@ -1722,8 +2219,9 @@ def ejecutar_preprocesamiento(
                 )
                 medias_excel_usadas = set(foto_por_factura.values())
 
-                for inv_faltante in facturas_sin_foto:
-                    rangos = rangos_filas_por_factura.get(inv_faltante, [])
+                for clave_faltante, fac_target in facturas_sin_foto:
+                    inv_faltante = fac_target["numero_factura"]
+                    rangos = rangos_filas_por_factura.get(clave_faltante, [])
                     if not rangos:
                         continue
 
@@ -1761,7 +2259,6 @@ def ejecutar_preprocesamiento(
                             )
 
                     if media_elegida:
-                        fac_target = facturas_map[inv_faltante]
                         cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
                         ruta_rescate = img_packer.guardar(media_elegida, f"INV_{inv_faltante}", cli_cod, inv_faltante)
                         if ruta_rescate:
@@ -1827,6 +2324,7 @@ class ProcesadorWorker(QThread):
         self, excel_path: str, contenedor: str, usar_ocr_excel: bool,
         pdf_path: Optional[str], output_zip: str, subir_servidor: bool,
         server_url: str, username: str, password: str,
+        deepseek_api_key: Optional[str] = None,
     ):
         super().__init__()
         self.excel_path = excel_path
@@ -1838,6 +2336,7 @@ class ProcesadorWorker(QThread):
         self.server_url = server_url.rstrip("/")
         self.username = username
         self.password = password
+        self.deepseek_api_key = deepseek_api_key
 
     def run(self):
         try:
@@ -1846,6 +2345,7 @@ class ProcesadorWorker(QThread):
                 procesar_fotos_comprobantes=self.usar_ocr_excel, pdf_path=self.pdf_path,
                 output_zip_path=self.output_zip, log_fn=self.log_signal.emit,
                 progress_fn=self.progress_signal.emit,
+                deepseek_api_key=self.deepseek_api_key,
             )
 
             if self.subir_servidor:
@@ -1882,7 +2382,7 @@ class ProcesadorWorker(QThread):
 class VentanaProcesadorLocal(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("🚛 WMS Barquisimeto — Pre-Procesador Local (Argos Translate & OCR Hiper-Preciso)")
+        self.setWindowTitle("🚛 WMS Barquisimeto — Pre-Procesador Local (DeepSeek Translate & OCR Hiper-Preciso)")
         self.resize(860, 750)
         self.worker: Optional[ProcesadorWorker] = None
 
@@ -1931,6 +2431,13 @@ class VentanaProcesadorLocal(QMainWindow):
         self.chk_ocr_excel = QCheckBox("Extraer fotos de facturas (comprobantes) incrustadas en el Excel mediante OCR")
         self.chk_ocr_excel.setChecked(True)
         form_arch.addRow("", self.chk_ocr_excel)
+
+        self.input_deepseek_key = QLineEdit()
+        self.input_deepseek_key.setEchoMode(QLineEdit.Password)
+        self.input_deepseek_key.setPlaceholderText(
+            "Opcional; si está vacío se usa la variable DEEPSEEK_API_KEY"
+        )
+        form_arch.addRow("DeepSeek API Key:", self.input_deepseek_key)
         layout.addWidget(grp_archivos)
 
         grp_srv = QGroupBox("2. Subida Automática al Servidor (Opcional)")
@@ -1982,10 +2489,13 @@ class VentanaProcesadorLocal(QMainWindow):
         else:
             self.agregar_log(f"<span style='color:#4ade80;'>✅ Motor Tesseract OCR listo en: {_TESSERACT_BIN}</span>")
 
-        if _ARGOS_AVAILABLE:
-            self.agregar_log("<span style='color:#38bdf8;'>✅ Motor Argos Translate (Offline) detectado.</span>")
+        if os.getenv(DEEPSEEK_API_KEY_ENV):
+            self.agregar_log("<span style='color:#38bdf8;'>✅ DeepSeek API key detectada en el entorno.</span>")
         else:
-            self.agregar_log("<span style='color:#facc15;'>ℹ️ Argos Translate no instalado (pip install argostranslate). Se usará Diccionario + MyMemory.</span>")
+            self.agregar_log(
+                "<span style='color:#facc15;'>ℹ️ DeepSeek API key no detectada. "
+                "Puedes escribirla arriba o definir DEEPSEEK_API_KEY.</span>"
+            )
 
     def toggle_campos_servidor(self, activo: bool):
         self.input_url.setEnabled(activo)
@@ -2040,6 +2550,7 @@ class VentanaProcesadorLocal(QMainWindow):
             output_zip=output_zip, subir_servidor=self.chk_subir_auto.isChecked(),
             server_url=self.input_url.text().strip(), username=self.input_user.text().strip(),
             password=self.input_pass.text(),
+            deepseek_api_key=self.input_deepseek_key.text().strip() or None,
         )
         self.worker.log_signal.connect(self.agregar_log)
         self.worker.progress_signal.connect(self.progress_bar.setValue)
