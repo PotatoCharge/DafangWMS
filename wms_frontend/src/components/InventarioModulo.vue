@@ -93,6 +93,9 @@
           <span style="font-size: 12px; font-weight: bold; color: #166534; background: #dcfce7; border: 1px solid #86efac; padding: 3px 10px; border-radius: 14px;">
             ✅ Cajas recibidas: {{ grupo.totalRecibidasCliente }}
           </span>
+          <span style="font-size: 12px; font-weight: bold; color: #0e7490; background: #ecfeff; border: 1px solid #a5f3fc; padding: 3px 10px; border-radius: 14px;">
+            📐 CBM total: {{ grupo.totalCbmCliente.toFixed(3) }} m³
+          </span>
         </div>
         
         <div class="table-responsive">
@@ -393,7 +396,8 @@ const facturasAgrupadasPorCliente = computed(() => {
         pendientes: [],
         totalFacturasCliente: 0,
         totalEsperadasCliente: 0,
-        totalRecibidasCliente: 0
+        totalRecibidasCliente: 0,
+        totalCbmCliente: 0
       };
     }
 
@@ -402,6 +406,7 @@ const facturasAgrupadasPorCliente = computed(() => {
     grupos[clave].totalFacturasCliente += 1;
     grupos[clave].totalEsperadasCliente += fac.cantidad_esperada || 0;
     grupos[clave].totalRecibidasCliente += fac.cantidad_recibida || 0;
+    grupos[clave].totalCbmCliente += fac.cbm_total || 0;
 
     if (q && !fac.cliente.toLowerCase().includes(q) && !fac.codigo_cliente.toLowerCase().includes(q) && !fac.numero_factura.toLowerCase().includes(q)) {
         return; 

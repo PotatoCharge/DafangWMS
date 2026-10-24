@@ -17,6 +17,14 @@
           <input type="text" v-model="filtroBusqueda" placeholder="🔍 N° Factura, Cliente, Código, Descripción..." class="text-input" />
         </div>
         
+        <div style="width: 150px;">
+          <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Contenedor:</label>
+          <select v-model="filtroContenedor" class="text-input">
+            <option value="">Todos</option>
+            <option v-for="cont in contenedoresDisponibles" :key="cont" :value="cont">{{ cont }}</option>
+          </select>
+        </div>
+        
         <div style="width: 200px;">
           <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Filtrar por Estado:</label>
           <select v-model="filtroEstado" class="text-input">
@@ -29,14 +37,6 @@
             <option value="En Carga">En Carga</option>
             <option value="Despacho Parcial">Despacho Parcial</option>
             <option value="Entregado">Entregado</option>
-          </select>
-        </div>
-        
-        <div style="width: 150px;">
-          <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Contenedor:</label>
-          <select v-model="filtroContenedor" class="text-input">
-            <option value="">Todos</option>
-            <option v-for="cont in contenedoresDisponibles" :key="cont" :value="cont">{{ cont }}</option>
           </select>
         </div>
         

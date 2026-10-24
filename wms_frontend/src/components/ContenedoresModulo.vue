@@ -96,9 +96,28 @@
             <div style="background: #fef2f2; border: 1px solid #fecaca; padding: 20px; border-radius: 8px; text-align: center;"><h3 style="margin: 0; color: #991b1b; font-size: 28px;">{{ contenedorActual.contenedor.total_facturas }}</h3><p style="margin: 5px 0 0 0; color: #b91c1c; font-weight: bold;">Facturas Emitidas</p></div>
           </div>
           
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 15px;">
-            <h3 style="margin: 0; color: #0c4a6e; border: none; padding: 0;">Resumen de Facturas del Viaje</h3>
-            <p class="text-muted" style="margin:0; font-size:13px;">(Ve a "📦 Inventario" para la recepción detallada)</p>
+          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 15px; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 15px; flex-wrap: wrap;">
+              <h3 style="margin: 0; color: #0c4a6e; border: none; padding: 0;">Resumen de Facturas del Viaje</h3>
+              <p class="text-muted" style="margin:0; font-size:13px;">(Ve a "📦 Inventario" para la recepción detallada)</p>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <input
+                type="text"
+                v-model="filtroFacturasContenedor"
+                placeholder="🔍 Factura, cliente, código o descripción..."
+                class="text-input"
+                style="width: 340px; max-width: 100%;"
+              />
+              <button
+                v-if="filtroFacturasContenedor"
+                class="btn-outline btn-sm"
+                @click="filtroFacturasContenedor = ''"
+                title="Limpiar búsqueda"
+              >
+                🧹 Limpiar
+              </button>
+            </div>
           </div>
 
           <!-- TARJETA INDEPENDIENTE POR CLIENTE -->
@@ -116,7 +135,12 @@
                 </span>
               </h4>
               <span style="font-size: 13px; font-weight: bold; color: #475569;">
-                {{ grupo.totalFacturasCliente }} factura(s)
+                <template v-if="filtroFacturasContenedorDebounced">
+                  Mostrando {{ grupo.facturas.length }} de {{ grupo.totalFacturasCliente }} factura(s)
+                </template>
+                <template v-else>
+                  {{ grupo.totalFacturasCliente }} factura(s)
+                </template>
               </span>
             </div>
 
@@ -170,6 +194,11 @@
                 {{ grupo.totalCbmCliente.toFixed(3) }} m³
               </span>
             </div>
+          </div>
+
+          <div v-if="Object.keys(facturasAgrupadasContenedor).length === 0" class="empty-state" style="min-height: auto; padding: 20px;">
+            <p v-if="filtroFacturasContenedorDebounced">No se encontraron facturas que coincidan con la búsqueda.</p>
+            <p v-else>No hay facturas registradas en este contenedor.</p>
           </div>
         </div>
       </div>
@@ -294,6 +323,8 @@ const getArchivoUrl = (ruta) => {
 // ESTADOS PRINCIPALES
 const filtroContenedores = ref(data.contenedoresFiltros.q || '');
 const filtroContenedoresDebounced = useDebouncedValue(filtroContenedores, 250);
+const filtroFacturasContenedor = ref('');
+const filtroFacturasContenedorDebounced = useDebouncedValue(filtroFacturasContenedor, 250);
 const contenedorActual = ref(null);
 const contenedorEditando = ref(false);
 const datosEdicionContenedor = ref({ id: null, numero_interno: '', serial: '', estado: '' });
@@ -331,6 +362,7 @@ const toggleFactura = (id) => {
 // Agrupa las facturas del contenedor por cliente y calcula sus subtotales.
 const facturasAgrupadasContenedor = computed(() => {
   const grupos = {};
+  const q = filtroFacturasContenedorDebounced.value.trim().toLowerCase();
 
   (contenedorActual.value?.facturas || []).forEach(fac => {
     const clave = `${fac.cliente} (${fac.codigo_cliente})`;
@@ -347,11 +379,36 @@ const facturasAgrupadasContenedor = computed(() => {
     }
 
     const grupo = grupos[clave];
-    grupo.facturas.push(fac);
+
+    // Los totales siempre consideran todas las facturas del cliente en el contenedor.
     grupo.totalFacturasCliente += 1;
     grupo.totalEsperadasCliente += fac.cantidad_esperada || 0;
     grupo.totalRecibidasCliente += fac.cantidad_recibida || 0;
     grupo.totalCbmCliente += fac.cbm_total || 0;
+
+    if (q) {
+      const coincideFactura = String(fac.numero_factura || '').toLowerCase().includes(q);
+      const coincideCliente = String(fac.cliente || '').toLowerCase().includes(q);
+      const coincideCodigo = String(fac.codigo_cliente || '').toLowerCase().includes(q);
+      const items = Array.isArray(fac.items) ? fac.items : [];
+      const coincideDescripcion = items.some(item =>
+        String(item.descripcion_traducida || '').toLowerCase().includes(q) ||
+        String(item.descripcion_original || '').toLowerCase().includes(q)
+      );
+
+      if (!coincideFactura && !coincideCliente && !coincideCodigo && !coincideDescripcion) {
+        return;
+      }
+    }
+
+    grupo.facturas.push(fac);
+  });
+
+  // Ocultar clientes que no tengan ninguna factura que coincida con la búsqueda.
+  Object.keys(grupos).forEach(clave => {
+    if (grupos[clave].facturas.length === 0) {
+      delete grupos[clave];
+    }
   });
 
   return grupos;
@@ -380,6 +437,8 @@ const cerrarPerfilContenedor = () => {
   contenedorEditando.value = false; 
   subVistaContenedor.value = 'detalle'; 
   facturasExpandidas.value = []; 
+  filtroFacturasContenedor.value = '';
+  filtroFacturasContenedorDebounced.value = '';
   mostrarImportacion.value = false;
   modalHuerfanasAbierto.value = false;
 };
