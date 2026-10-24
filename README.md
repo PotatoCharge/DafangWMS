@@ -4,12 +4,14 @@ WMS para inventario, contenedores, despachos, clientes y cobranzas.
 
 - **Backend:** FastAPI + SQLAlchemy + PostgreSQL/Neon + JWT + Alembic.
 - **Frontend:** Vue 3 + Vite + Pinia + Vue Router, JavaScript.
+- **Móvil (Android):** Flutter (Material 3) nativo para Android.
 
 ## Estructura
 
 ```text
 wms_backend/   API, migraciones, tests y visor de firmas
 wms_frontend/  SPA de Vue
+wms_movil/     App móvil nativa para Android (Flutter)
 DEPLOY.md      Guía de despliegue desde cero
 ```
 
@@ -19,6 +21,7 @@ Las dependencias **no** están incluidas en el repositorio. Se instalan en el se
 
 - Python 3.12 o superior.
 - Node.js 20/22 (recomendado Node 22 LTS).
+- Flutter SDK (para compilar `wms_movil`).
 - PostgreSQL o Neon para el backend.
 - Caddy (o otro reverse proxy) para producción.
 
@@ -59,7 +62,7 @@ Vite usa URLs relativas y su proxy hacia `http://127.0.0.1:8000`; si el backend 
 $env:VITE_PROXY_TARGET='http://127.0.0.1:8001'; npm run dev
 ```
 
-Más detalle en [wms_backend/README.md](wms_backend/README.md) y [wms_frontend/README.md](wms_frontend/README.md).
+Más detalle en [wms_backend/README.md](wms_backend/README.md), [wms_frontend/README.md](wms_frontend/README.md) y [wms_movil/README.md](wms_movil/README.md).
 
 ## Tests
 
