@@ -101,40 +101,75 @@
             <p class="text-muted" style="margin:0; font-size:13px;">(Ve a "📦 Inventario" para la recepción detallada)</p>
           </div>
 
-          <div class="table-responsive">
-            <table class="items-table">
-              <thead>
-                <tr><th>N° Factura</th><th>Cliente</th><th class="text-center">Cajas (Esp/Rec)</th><th>CBM</th><th>Estado</th></tr>
-              </thead>
-              <tbody>
-                <template v-for="fac in contenedorActual.facturas" :key="fac.id">
-                  <tr>
-                    <td class="font-bold highlight-blue clickable-text" @click="toggleFactura(fac.id)">
-                      {{ fac.numero_factura }} <span style="font-size:10px; color:#64748b;">{{ facturasExpandidas.includes(fac.id) ? '▼' : '▶' }}</span>
-                    </td>
-                    <td><span class="clickable-text" @click="$emit('ir-cliente', fac.codigo_cliente)">{{ fac.cliente }}</span></td>
-                    <td class="text-center"><strong>{{ fac.cantidad_esperada }}</strong> / <span :style="fac.cantidad_recibida < fac.cantidad_esperada ? 'color:#ef4444;' : 'color:#059669;'">{{ fac.cantidad_recibida || 0 }}</span></td>
-                    <td class="text-emerald">{{ fac.cbm_total }} m³</td>
-                    <td><span class="badge" :class="fac.estado_llegada === 'En Tránsito' ? 'badge-warning' : 'badge-success'">{{ fac.estado_llegada }}</span></td>
-                  </tr>
-                  <tr v-if="facturasExpandidas.includes(fac.id)">
-                    <td colspan="5" style="padding:0; background:#f1f5f9;">
-                      <div style="padding:20px; border-left:4px solid #0ea5e9;">
-                        <TarjetaFactura 
-                          :factura="fac" 
-                          :backend-url="backendUrl" 
-                          :puede-editar="Boolean(permisos.editar)"
-                          :puede-eliminar="Boolean(permisos.eliminar)"
-                          @recargar="refrescarDatosPadre" 
-                          @abrir-modal="$emit('abrir-modal',$event)" 
-                          @ir-cliente="$emit('ir-cliente',$event)" 
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
+          <!-- TARJETA INDEPENDIENTE POR CLIENTE -->
+          <div v-for="(grupo, clave) in facturasAgrupadasContenedor" :key="clave" class="card" style="padding: 0; overflow: hidden; margin-bottom: 30px; border: 1px solid #bae6fd; border-top: 5px solid #0284c7; border-radius: 12px; box-shadow: 0 8px 20px rgba(0,0,0,0.08);">
+            
+            <!-- ENCABEZADO DEL CLIENTE -->
+            <div style="background: #f0f9ff; padding: 15px 20px; border-bottom: 1px solid #bae6fd; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <h4 style="margin: 0; color: #0c4a6e; font-size: 18px; display: flex; align-items: center; flex-wrap: wrap;">
+                <span style="background: #0284c7; color: white; border-radius: 50%; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; margin-right: 12px; font-size: 16px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">👤</span>
+                <span class="clickable-text" style="color: #0369a1; font-weight: 800;" @click="$emit('ir-cliente', grupo.codigo_cliente)">
+                  {{ grupo.cliente }}
+                </span>
+                <span style="font-size: 12px; font-weight: bold; color: #0284c7; background: #e0f2fe; padding: 4px 12px; border-radius: 20px; margin-left: 12px; border: 1px solid #7dd3fc;">
+                  Cód: {{ grupo.codigo_cliente }}
+                </span>
+              </h4>
+              <span style="font-size: 13px; font-weight: bold; color: #475569;">
+                {{ grupo.totalFacturasCliente }} factura(s)
+              </span>
+            </div>
+
+            <div class="table-responsive">
+              <table class="items-table" style="margin: 0;">
+                <thead>
+                  <tr><th>N° Factura</th><th class="text-center">Cajas (Esp/Rec)</th><th>CBM</th><th>Estado</th></tr>
+                </thead>
+                <tbody>
+                  <template v-for="fac in grupo.facturas" :key="fac.id">
+                    <tr>
+                      <td class="font-bold highlight-blue clickable-text" @click="toggleFactura(fac.id)">
+                        {{ fac.numero_factura }} <span style="font-size:10px; color:#64748b;">{{ facturasExpandidas.includes(fac.id) ? '▼' : '▶' }}</span>
+                      </td>
+                      <td class="text-center"><strong>{{ fac.cantidad_esperada }}</strong> / <span :style="fac.cantidad_recibida < fac.cantidad_esperada ? 'color:#ef4444;' : 'color:#059669;'">{{ fac.cantidad_recibida || 0 }}</span></td>
+                      <td class="text-emerald">{{ fac.cbm_total }} m³</td>
+                      <td><span class="badge" :class="fac.estado_llegada === 'En Tránsito' ? 'badge-warning' : 'badge-success'">{{ fac.estado_llegada }}</span></td>
+                    </tr>
+                    <tr v-if="facturasExpandidas.includes(fac.id)">
+                      <td colspan="4" style="padding:0; background:#f1f5f9;">
+                        <div style="padding:20px; border-left:4px solid #0ea5e9;">
+                          <TarjetaFactura 
+                            :factura="fac" 
+                            :backend-url="backendUrl" 
+                            :puede-editar="Boolean(permisos.editar)"
+                            :puede-eliminar="Boolean(permisos.eliminar)"
+                            @recargar="refrescarDatosPadre" 
+                            @abrir-modal="$emit('abrir-modal',$event)" 
+                            @ir-cliente="$emit('ir-cliente',$event)" 
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- SUBTOTAL DEL CLIENTE EN ESTE CONTENEDOR -->
+            <div style="background: #f8fafc; border-top: 1px solid #bae6fd; padding: 12px 20px; display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 10px;">
+              <span style="font-size: 13px; color: #475569; margin-right: auto;">
+                Subtotal del cliente: <strong>{{ grupo.totalFacturasCliente }}</strong> factura(s)
+              </span>
+              <span style="font-size: 13px; font-weight: bold; color: #075985; background: #e0f2fe; border: 1px solid #7dd3fc; padding: 6px 14px; border-radius: 20px;">
+                📦 Total cajas esperadas: {{ grupo.totalEsperadasCliente }}
+              </span>
+              <span style="font-size: 13px; font-weight: bold; color: #166534; background: #dcfce7; border: 1px solid #86efac; padding: 6px 14px; border-radius: 20px;">
+                ✅ Total cajas recibidas: {{ grupo.totalRecibidasCliente }}
+              </span>
+              <span style="font-size: 13px; font-weight: bold; color: #0e7490; background: #ecfeff; border: 1px solid #a5f3fc; padding: 6px 14px; border-radius: 20px;">
+                {{ grupo.totalCbmCliente.toFixed(3) }} m³
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -292,6 +327,35 @@ const toggleFactura = (id) => {
   if (index > -1) facturasExpandidas.value.splice(index, 1);
   else facturasExpandidas.value.push(id);
 };
+
+// Agrupa las facturas del contenedor por cliente y calcula sus subtotales.
+const facturasAgrupadasContenedor = computed(() => {
+  const grupos = {};
+
+  (contenedorActual.value?.facturas || []).forEach(fac => {
+    const clave = `${fac.cliente} (${fac.codigo_cliente})`;
+    if (!grupos[clave]) {
+      grupos[clave] = {
+        cliente: fac.cliente,
+        codigo_cliente: fac.codigo_cliente,
+        facturas: [],
+        totalFacturasCliente: 0,
+        totalEsperadasCliente: 0,
+        totalRecibidasCliente: 0,
+        totalCbmCliente: 0
+      };
+    }
+
+    const grupo = grupos[clave];
+    grupo.facturas.push(fac);
+    grupo.totalFacturasCliente += 1;
+    grupo.totalEsperadasCliente += fac.cantidad_esperada || 0;
+    grupo.totalRecibidasCliente += fac.cantidad_recibida || 0;
+    grupo.totalCbmCliente += fac.cbm_total || 0;
+  });
+
+  return grupos;
+});
 
 const refrescarDatosPadre = async () => {
   emit('recargar');

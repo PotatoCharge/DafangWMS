@@ -43,6 +43,8 @@ const totalPaginas = computed(() => Math.max(1, Math.ceil(props.total / Math.max
 const ir = (pagina) => {
   if (props.cargando) return;
   if (pagina < 1 || pagina > totalPaginas.value) return;
+  // Al cambiar de página, volver arriba inmediatamente para que el usuario no quede al final del listado.
+  window.scrollTo({ top: 0, behavior: 'auto' });
   emit('cambiar', pagina);
 };
 </script>

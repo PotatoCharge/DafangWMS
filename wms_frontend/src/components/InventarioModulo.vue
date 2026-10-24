@@ -76,6 +76,24 @@
             </button>
           </div>
         </div>
+
+        <!-- RESUMEN COMPACTO DEL CLIENTE -->
+        <div style="margin: 8px 20px 10px; background: #f8fafc; padding: 6px 14px; display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <span style="font-size: 12px; color: #64748b; margin-right: auto;">
+            <template v-if="filtroCliente">
+              Mostrando <strong>{{ grupo.facturas.length }}</strong> de <strong>{{ grupo.totalFacturasCliente }}</strong> factura(s) del cliente
+            </template>
+            <template v-else>
+              <strong>{{ grupo.totalFacturasCliente }}</strong> factura(s) en este contenedor
+            </template>
+          </span>
+          <span style="font-size: 12px; font-weight: bold; color: #075985; background: #e0f2fe; border: 1px solid #7dd3fc; padding: 3px 10px; border-radius: 14px;">
+            📦 Cajas esperadas: {{ grupo.totalEsperadasCliente }}
+          </span>
+          <span style="font-size: 12px; font-weight: bold; color: #166534; background: #dcfce7; border: 1px solid #86efac; padding: 3px 10px; border-radius: 14px;">
+            ✅ Cajas recibidas: {{ grupo.totalRecibidasCliente }}
+          </span>
+        </div>
         
         <div class="table-responsive">
           <table class="items-table" style="margin: 0;">
@@ -366,24 +384,43 @@ const facturasAgrupadasPorCliente = computed(() => {
   const q = filtroCliente.value.toLowerCase();
   
   facturasDelContenedor.value.forEach(fac => {
-    if (q && !fac.cliente.toLowerCase().includes(q) && !fac.codigo_cliente.toLowerCase().includes(q) && !fac.numero_factura.toLowerCase().includes(q)) {
-        return; 
-    }
     const clave = `${fac.cliente} (${fac.codigo_cliente})`;
     if (!grupos[clave]) {
       grupos[clave] = {
         cliente: fac.cliente,
         codigo_cliente: fac.codigo_cliente,
         facturas: [],
-        pendientes: []
+        pendientes: [],
+        totalFacturasCliente: 0,
+        totalEsperadasCliente: 0,
+        totalRecibidasCliente: 0
       };
     }
+
+    // Los totales del cliente se acumulan con todas sus facturas del contenedor,
+    // sin importar el filtro de búsqueda.
+    grupos[clave].totalFacturasCliente += 1;
+    grupos[clave].totalEsperadasCliente += fac.cantidad_esperada || 0;
+    grupos[clave].totalRecibidasCliente += fac.cantidad_recibida || 0;
+
+    if (q && !fac.cliente.toLowerCase().includes(q) && !fac.codigo_cliente.toLowerCase().includes(q) && !fac.numero_factura.toLowerCase().includes(q)) {
+        return; 
+    }
+
     grupos[clave].facturas.push(fac);
     
     if (['En Tránsito', 'Por Confirmar', 'Llegada Parcial'].includes(fac.estado_llegada)) {
       grupos[clave].pendientes.push(fac.id);
     }
   });
+
+  // Ocultar clientes que no tienen ninguna factura que coincida con la búsqueda.
+  Object.keys(grupos).forEach(clave => {
+    if (grupos[clave].facturas.length === 0) {
+      delete grupos[clave];
+    }
+  });
+
   return grupos;
 });
 

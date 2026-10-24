@@ -3,8 +3,9 @@
   <div v-if="!autenticado" class="login-wrapper fade-in">
     <div class="login-card">
       <div class="login-header">
-        <h1>🚛 DAFANG WMS</h1>
+        <h1>DafangWMS</h1>
         <p>Inicia sesión para acceder al panel</p>
+        <h1>🚛</h1>
       </div>
       <form @submit.prevent="iniciarSesion" class="login-form">
         <div>
@@ -46,7 +47,7 @@
     <header class="main-header">
       <div class="header-titles">
         <h1>🚛 DAFANG WMS - Panel de Control</h1>
-        <p>Sistema de Gestión Logística y Cobranzas</p>
+        <p>Sistema de Gestión Logística</p>
       </div>
       <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
         <span class="badge" :class="esAdmin ? 'badge-info' : 'badge-warning'" style="font-size: 13px; padding: 6px 12px;">
