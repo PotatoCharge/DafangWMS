@@ -6,6 +6,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from sqlalchemy import func, text
+from sqlalchemy.orm import Session, selectinload
+
+from app.models import LegacyCliente, LegacyDespacho, LegacyFactura
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
 
@@ -44,7 +49,7 @@ def obtener_dir_firmas_legacy() -> Path:
     return candidato_upper
 
 
-def legacy_db_disponible() -> bool:
+def legacy_sqlite_disponible() -> bool:
     return obtener_ruta_legacy_db().is_file()
 
 
@@ -52,7 +57,7 @@ def legacy_db_disponible() -> bool:
 def conectar_legacy_ro():
     ruta_db = obtener_ruta_legacy_db()
     if not ruta_db.is_file():
-        raise FileNotFoundError(f"Base de datos legacy no encontrada en {ruta_db}")
+        raise FileNotFoundError(f"Base de datos SQLite legacy no encontrada en {ruta_db}")
 
     uri = f"{ruta_db.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=10.0)
@@ -180,14 +185,183 @@ class IndiceFotosClienteCache:
         return encontrados
 
 
-def enriquecer_factura_y_despachos(
-    fac_row: sqlite3.Row,
-    despachos_rows: List[sqlite3.Row],
+def migrar_sqlite_a_bd_principal(db: Session, forzar: bool = False) -> dict:
+    """
+    Migra los registros de gestor_despachos.db hacia las tablas legacy_clientes,
+    legacy_facturas y legacy_despachos de la base de datos principal (PostgreSQL/SQLite),
+    vinculando además las fotos existentes en static/Facturas_Firmadas.
+    """
+    if not legacy_sqlite_disponible():
+        return {
+            "migrado": False,
+            "detalle": "Archivo gestor_despachos.db no encontrado en disco.",
+            "clientes": 0,
+            "facturas": 0,
+            "despachos": 0,
+        }
+
+    existentes = db.query(func.count(LegacyFactura.id)).scalar() or 0
+    if existentes > 0 and not forzar:
+        return {
+            "migrado": False,
+            "detalle": "Las tablas legacy ya contienen datos en la base de datos principal.",
+            "clientes": db.query(func.count(LegacyCliente.id)).scalar() or 0,
+            "facturas": existentes,
+            "despachos": db.query(func.count(LegacyDespacho.id)).scalar() or 0,
+        }
+
+    cache_fotos = IndiceFotosClienteCache()
+
+    with conectar_legacy_ro() as conn:
+        clientes_rows = conn.execute(
+            "SELECT id, nombre, creado_en FROM clientes ORDER BY id ASC"
+        ).fetchall()
+        facturas_rows = conn.execute(
+            """
+            SELECT id, cliente_id, numero_factura, monto_total, container, hora_registro, creado_en
+            FROM facturas
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        despachos_rows = conn.execute(
+            """
+            SELECT id, factura_id, fecha_despacho, cantidad, container, creado_en
+            FROM despachos
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    clientes_map = {r["id"]: str(r["nombre"]).strip() for r in clientes_rows}
+    desp_por_fac: Dict[int, List[sqlite3.Row]] = {}
+    for d in despachos_rows:
+        desp_por_fac.setdefault(d["factura_id"], []).append(d)
+
+    clientes_existentes = {
+        c.id: c for c in db.query(LegacyCliente).all()
+    }
+    for r in clientes_rows:
+        cid = r["id"]
+        nombre = str(r["nombre"]).strip()
+        creado_en = r["creado_en"] or ""
+        if cid in clientes_existentes:
+            clientes_existentes[cid].nombre = nombre
+            clientes_existentes[cid].creado_en = creado_en
+        else:
+            db.add(LegacyCliente(id=cid, nombre=nombre, creado_en=creado_en))
+    db.flush()
+
+    facturas_existentes = {
+        f.id: f for f in db.query(LegacyFactura).all()
+    }
+    despachos_existentes = {
+        d.id: d for d in db.query(LegacyDespacho).all()
+    }
+
+    for f in facturas_rows:
+        fid = f["id"]
+        cli_nombre = clientes_map.get(f["cliente_id"], "")
+        num_fac = str(f["numero_factura"]).strip()
+        d_rows = desp_por_fac.get(fid, [])
+
+        fotos_fac: List[str] = []
+        for idx, d in enumerate(d_rows):
+            did = d["id"]
+            fotos_d = cache_fotos.fotos_de_despacho(cli_nombre, num_fac, did, idx == 0)
+            foto_d_url = fotos_d[0] if fotos_d else None
+            if foto_d_url and foto_d_url not in fotos_fac:
+                fotos_fac.append(foto_d_url)
+
+            if did in despachos_existentes:
+                obj_d = despachos_existentes[did]
+                obj_d.factura_id = fid
+                obj_d.fecha_despacho = d["fecha_despacho"] or ""
+                obj_d.cantidad = int(d["cantidad"] or 0)
+                obj_d.container = d["container"]
+                obj_d.creado_en = d["creado_en"] or ""
+                if foto_d_url:
+                    obj_d.foto_firma_url = foto_d_url
+            else:
+                db.add(
+                    LegacyDespacho(
+                        id=did,
+                        factura_id=fid,
+                        fecha_despacho=d["fecha_despacho"] or "",
+                        cantidad=int(d["cantidad"] or 0),
+                        container=d["container"],
+                        creado_en=d["creado_en"] or "",
+                        foto_firma_url=foto_d_url,
+                    )
+                )
+
+        if not d_rows:
+            fotos_gen = cache_fotos.fotos_generales_factura(cli_nombre, num_fac)
+            if fotos_gen:
+                fotos_fac.extend(fotos_gen)
+
+        foto_principal = fotos_fac[0] if fotos_fac else None
+
+        if fid in facturas_existentes:
+            obj_f = facturas_existentes[fid]
+            obj_f.cliente_id = f["cliente_id"]
+            obj_f.numero_factura = num_fac
+            obj_f.monto_total = float(f["monto_total"] or 0.0)
+            obj_f.container = f["container"]
+            obj_f.hora_registro = f["hora_registro"] or ""
+            obj_f.creado_en = f["creado_en"] or ""
+            if foto_principal:
+                obj_f.foto_firma_url = foto_principal
+        else:
+            db.add(
+                LegacyFactura(
+                    id=fid,
+                    cliente_id=f["cliente_id"],
+                    numero_factura=num_fac,
+                    monto_total=float(f["monto_total"] or 0.0),
+                    container=f["container"],
+                    hora_registro=f["hora_registro"] or "",
+                    creado_en=f["creado_en"] or "",
+                    foto_firma_url=foto_principal,
+                )
+            )
+
+    db.flush()
+
+    # Si el motor es PostgreSQL, sincronizar las secuencias de IDs autoincrementales
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        for tabla in ("legacy_clientes", "legacy_facturas", "legacy_despachos"):
+            db.execute(
+                text(
+                    f"SELECT setval(pg_get_serial_sequence('{tabla}', 'id'), "
+                    f"COALESCE((SELECT MAX(id) FROM {tabla}), 1), true)"
+                )
+            )
+
+    db.commit()
+
+    return {
+        "migrado": True,
+        "detalle": "Datos migrados exitosamente desde gestor_despachos.db a la base de datos principal.",
+        "clientes": len(clientes_rows),
+        "facturas": len(facturas_rows),
+        "despachos": len(despachos_rows),
+    }
+
+
+def asegurar_legacy_en_bd(db: Session) -> None:
+    """Si las tablas legacy están vacías en la BD principal y existe el SQLite, migra automáticamente."""
+    cuenta = db.query(func.count(LegacyFactura.id)).scalar() or 0
+    if cuenta == 0 and legacy_sqlite_disponible():
+        migrar_sqlite_a_bd_principal(db, forzar=False)
+
+
+def enriquecer_factura_orm(
+    fac: LegacyFactura,
     cache_fotos: IndiceFotosClienteCache,
 ) -> dict:
-    cliente = str(fac_row["cliente_nombre"])
-    numero_factura = str(fac_row["numero_factura"])
-    cont_factura = fac_row["container"]
+    cliente = str(fac.cliente.nombre if fac.cliente else "")
+    numero_factura = str(fac.numero_factura)
+    cont_factura = fac.container
 
     despachos_out = []
     todas_firmas: List[str] = []
@@ -198,18 +372,27 @@ def enriquecer_factura_y_despachos(
         contenedores_vistos.append(str(cont_factura))
 
     total_cajas = 0
+    despachos_ordenados = sorted(fac.despachos, key=lambda x: x.id)
 
-    for idx, d in enumerate(despachos_rows):
+    for idx, d in enumerate(despachos_ordenados):
         es_primero = idx == 0
-        d_id = d["id"]
-        d_cont = d["container"] if d["container"] is not None else cont_factura
+        d_id = d.id
+        d_cont = d.container if d.container is not None else cont_factura
         if d_cont is not None and str(d_cont).strip() != "" and str(d_cont) not in contenedores_vistos:
             contenedores_vistos.append(str(d_cont))
 
-        cant = int(d["cantidad"] or 0)
+        cant = int(d.cantidad or 0)
         total_cajas += cant
 
-        fotos_d = cache_fotos.fotos_de_despacho(cliente, numero_factura, d_id, es_primero)
+        fotos_d: List[str] = []
+        # 1. Revisar archivos físicos en Facturas_Firmadas/<cliente>/
+        for f_disco in cache_fotos.fotos_de_despacho(cliente, numero_factura, d_id, es_primero):
+            if f_disco not in fotos_d:
+                fotos_d.append(f_disco)
+        # 2. Incluir la URL registrada en la base de datos si no estaba ya
+        if d.foto_firma_url and d.foto_firma_url not in fotos_d:
+            fotos_d.insert(0, d.foto_firma_url)
+
         for f_url in fotos_d:
             if f_url not in firmas_vistas:
                 firmas_vistas.add(f_url)
@@ -218,30 +401,32 @@ def enriquecer_factura_y_despachos(
         despachos_out.append({
             "id": d_id,
             "numero_orden": idx + 1,
-            "fecha_despacho": d["fecha_despacho"] or "",
+            "fecha_despacho": d.fecha_despacho or "",
             "cantidad": cant,
             "container": d_cont,
             "foto_firma_url": fotos_d[0] if fotos_d else None,
             "fotos_firma": fotos_d,
         })
 
-    if not despachos_rows:
+    if not despachos_ordenados:
         fotos_gen = cache_fotos.fotos_generales_factura(cliente, numero_factura)
+        if fac.foto_firma_url and fac.foto_firma_url not in fotos_gen:
+            fotos_gen.insert(0, fac.foto_firma_url)
         for f_url in fotos_gen:
             if f_url not in firmas_vistas:
                 firmas_vistas.add(f_url)
                 todas_firmas.append(f_url)
 
     return {
-        "id": fac_row["id"],
-        "cliente_id": fac_row["cliente_id"],
+        "id": fac.id,
+        "cliente_id": fac.cliente_id,
         "cliente_codigo": cliente,
         "numero_factura": numero_factura,
-        "monto_total": float(fac_row["monto_total"] or 0.0),
+        "monto_total": float(fac.monto_total or 0.0),
         "container": cont_factura,
         "contenedores": contenedores_vistos,
-        "hora_registro": fac_row["hora_registro"] or "",
-        "creado_en": fac_row["creado_en"] or "",
+        "hora_registro": fac.hora_registro or "",
+        "creado_en": fac.creado_en or "",
         "total_cajas": total_cajas,
         "despachos": despachos_out,
         "tiene_firma": len(todas_firmas) > 0,
@@ -251,64 +436,40 @@ def enriquecer_factura_y_despachos(
     }
 
 
-def _cargar_todas_facturas_enriquecidas(
+def _cargar_todas_facturas_enriquecidas_bd(
+    db: Session,
     codigos_tenant: Optional[List[str]] = None,
 ) -> List[dict]:
-    if not legacy_db_disponible():
+    asegurar_legacy_en_bd(db)
+
+    query = (
+        db.query(LegacyFactura)
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+        .options(
+            selectinload(LegacyFactura.cliente),
+            selectinload(LegacyFactura.despachos),
+        )
+    )
+
+    if codigos_tenant is not None:
+        if not codigos_tenant:
+            return []
+        codigos_up = [c.strip().upper() for c in codigos_tenant if c.strip()]
+        query = query.filter(func.upper(LegacyCliente.nombre).in_(codigos_up))
+
+    facturas_orm = query.order_by(LegacyFactura.id.desc()).all()
+    if not facturas_orm:
         return []
 
     cache_fotos = IndiceFotosClienteCache()
-    with conectar_legacy_ro() as conn:
-        params: list = []
-        where_clauses = []
-        if codigos_tenant is not None:
-            if not codigos_tenant:
-                return []
-            placeholders = ",".join("?" for _ in codigos_tenant)
-            where_clauses.append(f"UPPER(c.nombre) IN ({placeholders})")
-            params.extend(c.strip().upper() for c in codigos_tenant)
-
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        facturas_rows = conn.execute(
-            f"""
-            SELECT f.id, f.cliente_id, c.nombre AS cliente_nombre,
-                   f.numero_factura, f.monto_total, f.container,
-                   f.hora_registro, f.creado_en
-            FROM facturas f
-            JOIN clientes c ON c.id = f.cliente_id
-            {where_sql}
-            ORDER BY f.id DESC
-            """,
-            params,
-        ).fetchall()
-
-        if not facturas_rows:
-            return []
-
-        despachos_rows = conn.execute(
-            """
-            SELECT id, factura_id, fecha_despacho, cantidad, container, creado_en
-            FROM despachos
-            ORDER BY id ASC
-            """
-        ).fetchall()
-
-    desp_por_factura: Dict[int, List[sqlite3.Row]] = {}
-    for d in despachos_rows:
-        desp_por_factura.setdefault(d["factura_id"], []).append(d)
-
-    items = []
-    for f in facturas_rows:
-        items.append(
-            enriquecer_factura_y_despachos(
-                f, desp_por_factura.get(f["id"], []), cache_fotos
-            )
-        )
-    return items
+    return [enriquecer_factura_orm(f, cache_fotos) for f in facturas_orm]
 
 
-def obtener_resumen_legacy(codigos_tenant: Optional[List[str]] = None) -> dict:
-    items = _cargar_todas_facturas_enriquecidas(codigos_tenant=codigos_tenant)
+def obtener_resumen_legacy(
+    db: Session,
+    codigos_tenant: Optional[List[str]] = None,
+) -> dict:
+    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
     clientes_set = {it["cliente_codigo"] for it in items}
     contenedores_set = {c for it in items for c in it["contenedores"] if c}
     total_despachos = sum(len(it["despachos"]) for it in items)
@@ -316,7 +477,8 @@ def obtener_resumen_legacy(codigos_tenant: Optional[List[str]] = None) -> dict:
     sin_firma = len(items) - con_firma
 
     return {
-        "disponible": legacy_db_disponible(),
+        "disponible": len(items) > 0 or legacy_sqlite_disponible(),
+        "fuente": "postgresql_principal",
         "total_clientes": len(clientes_set),
         "total_facturas": len(items),
         "total_despachos": total_despachos,
@@ -326,8 +488,11 @@ def obtener_resumen_legacy(codigos_tenant: Optional[List[str]] = None) -> dict:
     }
 
 
-def obtener_filtros_legacy(codigos_tenant: Optional[List[str]] = None) -> dict:
-    items = _cargar_todas_facturas_enriquecidas(codigos_tenant=codigos_tenant)
+def obtener_filtros_legacy(
+    db: Session,
+    codigos_tenant: Optional[List[str]] = None,
+) -> dict:
+    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
     clientes = sorted({it["cliente_codigo"] for it in items})
     contenedores = sorted(
         {str(c) for it in items for c in it["contenedores"] if str(c).strip()},
@@ -340,6 +505,7 @@ def obtener_filtros_legacy(codigos_tenant: Optional[List[str]] = None) -> dict:
 
 
 def listar_facturas_legacy(
+    db: Session,
     q: Optional[str] = None,
     cliente: Optional[str] = None,
     container: Optional[str] = None,
@@ -349,7 +515,7 @@ def listar_facturas_legacy(
     limit: int = 50,
     codigos_tenant: Optional[List[str]] = None,
 ) -> dict:
-    items = _cargar_todas_facturas_enriquecidas(codigos_tenant=codigos_tenant)
+    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
 
     if cliente and cliente.strip():
         cli_norm = cliente.strip().upper()
@@ -435,6 +601,7 @@ def detectar_extension_imagen(file_bytes: bytes) -> Optional[str]:
 
 
 def guardar_firma_legacy(
+    db: Session,
     factura_id: int,
     file_bytes: bytes,
     despacho_id: Optional[int] = None,
@@ -449,82 +616,68 @@ def guardar_firma_legacy(
     if not ext:
         raise ValueError("Formato no admitido: solo se aceptan imágenes JPG, PNG o WEBP.")
 
-    with conectar_legacy_ro() as conn:
-        fac_row = conn.execute(
-            """
-            SELECT f.id, f.cliente_id, c.nombre AS cliente_nombre,
-                   f.numero_factura, f.monto_total, f.container,
-                   f.hora_registro, f.creado_en
-            FROM facturas f
-            JOIN clientes c ON c.id = f.cliente_id
-            WHERE f.id = ?
-            """,
-            (factura_id,),
-        ).fetchone()
-        if not fac_row:
-            raise LookupError(f"No existe la factura legacy con ID {factura_id}.")
+    asegurar_legacy_en_bd(db)
 
-        cliente = str(fac_row["cliente_nombre"]).strip()
-        if codigos_tenant is not None:
-            codigos_up = {c.strip().upper() for c in codigos_tenant}
-            if cliente.upper() not in codigos_up:
-                raise PermissionError("No tienes permiso para modificar archivos de este cliente.")
+    fac_orm = (
+        db.query(LegacyFactura)
+        .options(
+            selectinload(LegacyFactura.cliente),
+            selectinload(LegacyFactura.despachos),
+        )
+        .filter(LegacyFactura.id == factura_id)
+        .first()
+    )
+    if not fac_orm:
+        raise LookupError(f"No existe la factura legacy con ID {factura_id}.")
 
-        despachos_rows = conn.execute(
-            """
-            SELECT id, factura_id, fecha_despacho, cantidad, container, creado_en
-            FROM despachos
-            WHERE factura_id = ?
-            ORDER BY id ASC
-            """,
-            (factura_id,),
-        ).fetchall()
+    cliente = str(fac_orm.cliente.nombre if fac_orm.cliente else "").strip()
+    if codigos_tenant is not None:
+        codigos_up = {c.strip().upper() for c in codigos_tenant}
+        if cliente.upper() not in codigos_up:
+            raise PermissionError("No tienes permiso para modificar archivos de este cliente.")
 
-    factura_norm = normalizar_factura_legacy(fac_row["numero_factura"])
+    despachos_orm = sorted(fac_orm.despachos, key=lambda x: x.id)
+    factura_norm = normalizar_factura_legacy(fac_orm.numero_factura)
     variantes = variantes_numero_factura(factura_norm)
 
     dir_firmas = obtener_dir_firmas_legacy()
     carpeta_cliente = dir_firmas / cliente
     carpeta_cliente.mkdir(parents=True, exist_ok=True)
 
-    # Determinar si va asociada a un despacho específico o como foto general de la factura
     usar_sufijo_despacho = False
-    desp_target_id: Optional[int] = None
+    desp_target_orm: Optional[LegacyDespacho] = None
 
-    if len(despachos_rows) > 1:
-        ids_validos = [d["id"] for d in despachos_rows]
+    if len(despachos_orm) > 1:
+        mapa_desp = {d.id: d for d in despachos_orm}
         if despacho_id is not None:
-            if despacho_id not in ids_validos:
+            if despacho_id not in mapa_desp:
                 raise ValueError(f"El despacho {despacho_id} no pertenece a la factura {factura_norm}.")
-            desp_target_id = despacho_id
+            desp_target_orm = mapa_desp[despacho_id]
         else:
-            # Buscar el primer despacho sin foto; si todos tienen, usar el primero
             cache_tmp = IndiceFotosClienteCache(dir_firmas)
-            for idx, d in enumerate(despachos_rows):
-                if not cache_tmp.fotos_de_despacho(cliente, factura_norm, d["id"], idx == 0):
-                    desp_target_id = d["id"]
+            for idx, d in enumerate(despachos_orm):
+                if not d.foto_firma_url and not cache_tmp.fotos_de_despacho(cliente, factura_norm, d.id, idx == 0):
+                    desp_target_orm = d
                     break
-            if desp_target_id is None:
-                desp_target_id = despachos_rows[0]["id"]
+            if desp_target_orm is None:
+                desp_target_orm = despachos_orm[0]
         usar_sufijo_despacho = True
-    elif len(despachos_rows) == 1 and despacho_id is not None:
-        if despacho_id != despachos_rows[0]["id"]:
+    elif len(despachos_orm) == 1:
+        if despacho_id is not None and despacho_id != despachos_orm[0].id:
             raise ValueError(f"El despacho {despacho_id} no pertenece a la factura {factura_norm}.")
+        desp_target_orm = despachos_orm[0]
 
-    if usar_sufijo_despacho and desp_target_id is not None:
-        base_foto = f"{factura_norm}__D{desp_target_id}"
-        bases_a_archivar = [f"{v}__D{desp_target_id}".lower() for v in variantes]
-        # Si es el primer despacho y había una foto general antigua sin __D, también archivarla
-        if desp_target_id == despachos_rows[0]["id"]:
+    if usar_sufijo_despacho and desp_target_orm is not None:
+        base_foto = f"{factura_norm}__D{desp_target_orm.id}"
+        bases_a_archivar = [f"{v}__D{desp_target_orm.id}".lower() for v in variantes]
+        if desp_target_orm.id == despachos_orm[0].id:
             bases_a_archivar.extend(v.lower() for v in variantes)
     else:
         base_foto = factura_norm
         bases_a_archivar = [v.lower() for v in variantes]
-        if len(despachos_rows) == 1:
-            d0 = despachos_rows[0]["id"]
-            bases_a_archivar.extend(f"{v}__d{d0}".lower() for v in variantes)
+        if desp_target_orm is not None:
+            bases_a_archivar.extend(f"{v}__d{desp_target_orm.id}".lower() for v in variantes)
 
-    # Archivar fotos previas que coincidan con el mismo slot en _Eliminadas/<cliente>/
     try:
         for entry in list(os.scandir(carpeta_cliente)):
             if not entry.is_file():
@@ -535,26 +688,37 @@ def guardar_firma_legacy(
     except OSError:
         pass
 
-    ruta_destino = carpeta_cliente / f"{base_foto}{ext}"
+    nombre_archivo = f"{base_foto}{ext}"
+    ruta_destino = carpeta_cliente / nombre_archivo
     with open(ruta_destino, "wb") as f_out:
         f_out.write(file_bytes)
 
     cache_nuevo = IndiceFotosClienteCache(dir_firmas)
-    return enriquecer_factura_y_despachos(fac_row, despachos_rows, cache_nuevo)
+    ruta_rel = cache_nuevo.ruta_relativa(cliente, nombre_archivo)
+
+    # Persistir también la ruta de la foto en la tabla principal de PostgreSQL/SQLAlchemy
+    if desp_target_orm is not None:
+        desp_target_orm.foto_firma_url = ruta_rel
+    if not fac_orm.foto_firma_url or not usar_sufijo_despacho:
+        fac_orm.foto_firma_url = ruta_rel
+
+    db.commit()
+    db.refresh(fac_orm)
+
+    return enriquecer_factura_orm(fac_orm, cache_nuevo)
 
 
 def poblar_datos_excel_global_legacy(
+    db: Session,
     datos_por_cliente: dict,
     codigos_tenant: Optional[List[str]] = None,
 ) -> None:
     """
-    Inyecta todas las facturas y despachos de gestor_despachos.db dentro del
-    diccionario `datos_por_cliente` usado por `/api/despachos/excel-firmas-global/todos`.
-    Ordena las facturas en orden ascendente de ID tal como hacía Programa.py.
+    Inyecta todas las facturas y despachos desde las tablas legacy_* de la base de datos
+    principal dentro de `datos_por_cliente` usado por `/api/despachos/excel-firmas-global/todos`.
     """
-    items = _cargar_todas_facturas_enriquecidas(codigos_tenant=codigos_tenant)
-    # _cargar_todas_facturas_enriquecidas ordena por id DESC; para el Excel usamos orden cronológico ASC
-    items.reverse()
+    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
+    items.reverse()  # Orden cronológico ascendente por ID
 
     for it in items:
         cliente_codigo = it["cliente_codigo"]
@@ -597,117 +761,97 @@ def poblar_datos_excel_global_legacy(
 
 
 def obtener_firmas_visor_legacy(
+    db: Session,
     factura: str,
     cliente: Optional[str] = None,
     codigos_tenant: Optional[List[str]] = None,
 ) -> Optional[dict]:
     """
-    Busca una factura en gestor_despachos.db para el visor seguro (`/api/auth/firmas-factura`).
-    Acepta búsqueda con o sin prefijo 'NO.'.
+    Busca una factura en las tablas legacy_* de la base de datos principal para el
+    visor seguro (`/api/auth/firmas-factura`). Acepta búsqueda con o sin prefijo 'NO.'.
     """
-    if not legacy_db_disponible():
-        return None
+    asegurar_legacy_en_bd(db)
 
     variantes = [v.upper() for v in variantes_numero_factura(factura)]
     if not variantes:
         return None
 
-    with conectar_legacy_ro() as conn:
-        placeholders_fac = ",".join("?" for _ in variantes)
-        params: list = list(variantes)
-        where_extra = []
+    query = (
+        db.query(LegacyFactura)
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+        .options(
+            selectinload(LegacyFactura.cliente),
+            selectinload(LegacyFactura.despachos),
+        )
+        .filter(func.upper(LegacyFactura.numero_factura).in_(variantes))
+    )
 
-        if cliente and cliente.strip() and cliente.strip() != "S/N":
-            where_extra.append("UPPER(c.nombre) = ?")
-            params.append(cliente.strip().upper())
+    if cliente and cliente.strip() and cliente.strip() != "S/N":
+        query = query.filter(func.upper(LegacyCliente.nombre) == cliente.strip().upper())
 
-        if codigos_tenant is not None:
-            if not codigos_tenant:
-                return None
-            ph_tenant = ",".join("?" for _ in codigos_tenant)
-            where_extra.append(f"UPPER(c.nombre) IN ({ph_tenant})")
-            params.extend(c.strip().upper() for c in codigos_tenant)
-
-        extra_sql = f" AND {' AND '.join(where_extra)}" if where_extra else ""
-        fac_rows = conn.execute(
-            f"""
-            SELECT f.id, f.cliente_id, c.nombre AS cliente_nombre,
-                   f.numero_factura, f.monto_total, f.container,
-                   f.hora_registro, f.creado_en
-            FROM facturas f
-            JOIN clientes c ON c.id = f.cliente_id
-            WHERE UPPER(f.numero_factura) IN ({placeholders_fac})
-            {extra_sql}
-            ORDER BY f.id ASC
-            """,
-            params,
-        ).fetchall()
-
-        if not fac_rows:
+    if codigos_tenant is not None:
+        if not codigos_tenant:
             return None
+        codigos_up = [c.strip().upper() for c in codigos_tenant if c.strip()]
+        query = query.filter(func.upper(LegacyCliente.nombre).in_(codigos_up))
 
-        cache_fotos = IndiceFotosClienteCache()
-        firmas = []
-        contenedores = []
-        rutas_vistas = set()
+    fac_rows = query.order_by(LegacyFactura.id.asc()).all()
+    if not fac_rows:
+        return None
 
-        for fac_row in fac_rows:
-            desp_rows = conn.execute(
-                """
-                SELECT id, factura_id, fecha_despacho, cantidad, container, creado_en
-                FROM despachos
-                WHERE factura_id = ?
-                ORDER BY id ASC
-                """,
-                (fac_row["id"],),
-            ).fetchall()
+    cache_fotos = IndiceFotosClienteCache()
+    firmas = []
+    contenedores = []
+    rutas_vistas = set()
 
-            enriq = enriquecer_factura_y_despachos(fac_row, desp_rows, cache_fotos)
-            for c in enriq["contenedores"]:
-                if c not in contenedores:
-                    contenedores.append(c)
+    for fac_orm in fac_rows:
+        enriq = enriquecer_factura_orm(fac_orm, cache_fotos)
+        for c in enriq["contenedores"]:
+            if c not in contenedores:
+                contenedores.append(c)
 
-            for d in enriq["despachos"]:
-                for f_url in d["fotos_firma"]:
-                    ruta_norm = f_url.lstrip("/")
-                    if ruta_norm in rutas_vistas:
-                        continue
-                    rutas_vistas.add(ruta_norm)
-                    firmas.append({
-                        "contenedor": str(d["container"] or enriq["container"] or "S/N"),
-                        "codigo_despacho": (
-                            f"Histórico #{d['numero_orden']}"
-                            if len(enriq["despachos"]) > 1
-                            else "Histórico (Legacy)"
-                        ),
-                        "fecha": d["fecha_despacho"] or "Registrada en Legacy",
-                        "hora": enriq["hora_registro"] or "",
-                        "responsable": f"Cliente {enriq['cliente_codigo']}",
-                        "cajas_enviadas": d["cantidad"],
-                        "url_firma": f"/archivos/{ruta_norm}",
-                    })
+        for d in enriq["despachos"]:
+            for f_url in d["fotos_firma"]:
+                ruta_norm = f_url.lstrip("/")
+                if ruta_norm in rutas_vistas:
+                    continue
+                rutas_vistas.add(ruta_norm)
+                firmas.append({
+                    "contenedor": str(d["container"] or enriq["container"] or "S/N"),
+                    "codigo_despacho": (
+                        f"Histórico #{d['numero_orden']}"
+                        if len(enriq["despachos"]) > 1
+                        else "Histórico (Legacy)"
+                    ),
+                    "fecha": d["fecha_despacho"] or "Registrada en Legacy",
+                    "hora": enriq["hora_registro"] or "",
+                    "responsable": f"Cliente {enriq['cliente_codigo']}",
+                    "cajas_enviadas": d["cantidad"],
+                    "url_firma": f"/archivos/{ruta_norm}",
+                })
 
-            if not enriq["despachos"]:
-                for f_url in enriq["fotos_firma"]:
-                    ruta_norm = f_url.lstrip("/")
-                    if ruta_norm in rutas_vistas:
-                        continue
-                    rutas_vistas.add(ruta_norm)
-                    firmas.append({
-                        "contenedor": str(enriq["container"] or "S/N"),
-                        "codigo_despacho": "Histórico (Legacy)",
-                        "fecha": "Registrada en Legacy",
-                        "hora": enriq["hora_registro"] or "",
-                        "responsable": f"Cliente {enriq['cliente_codigo']}",
-                        "cajas_enviadas": 0,
-                        "url_firma": f"/archivos/{ruta_norm}",
-                    })
+        if not enriq["despachos"]:
+            for f_url in enriq["fotos_firma"]:
+                ruta_norm = f_url.lstrip("/")
+                if ruta_norm in rutas_vistas:
+                    continue
+                rutas_vistas.add(ruta_norm)
+                firmas.append({
+                    "contenedor": str(enriq["container"] or "S/N"),
+                    "codigo_despacho": "Histórico (Legacy)",
+                    "fecha": "Registrada en Legacy",
+                    "hora": enriq["hora_registro"] or "",
+                    "responsable": f"Cliente {enriq['cliente_codigo']}",
+                    "cajas_enviadas": 0,
+                    "url_firma": f"/archivos/{ruta_norm}",
+                })
 
-        primera = fac_rows[0]
-        return {
-            "numero_factura": str(primera["numero_factura"]),
-            "cliente_nombre": f"Cliente {primera['cliente_nombre']}",
-            "cliente_codigo": str(primera["cliente_nombre"]),
-            "contenedores": contenedores or ["S/N"],
-            "firmas": firmas,
-        }
+    primera = fac_rows[0]
+    cli_cod = str(primera.cliente.nombre if primera.cliente else (cliente or "S/N"))
+    return {
+        "numero_factura": str(primera.numero_factura),
+        "cliente_nombre": f"Cliente {cli_cod}",
+        "cliente_codigo": cli_cod,
+        "contenedores": contenedores or ["S/N"],
+        "firmas": firmas,
+    }

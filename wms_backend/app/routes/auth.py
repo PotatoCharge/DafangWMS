@@ -274,6 +274,7 @@ def obtener_firmas_factura(
 
     facturas_db = query.order_by(FacturaInventario.id.asc()).all()
     datos_legacy = obtener_firmas_visor_legacy(
+        db=db,
         factura=factura.strip(),
         cliente=cliente,
         codigos_tenant=lista_codigos,

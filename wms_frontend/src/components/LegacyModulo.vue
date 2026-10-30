@@ -5,10 +5,19 @@
       <div>
         <h2 style="margin: 0;">🏛️ Archivo Histórico (Legacy)</h2>
         <p class="text-slate" style="margin: 4px 0 0 0; font-size: 13px;">
-          Consulta de solo lectura de <code>gestor_despachos.db</code> y fotos en <code>static/Facturas_Firmadas</code>.
+          Consulta histórica desde la base de datos principal (<code>legacy_*</code>) y fotos en <code>static/Facturas_Firmadas</code>.
         </p>
       </div>
       <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+        <button
+          v-if="puedeSubirFirma"
+          class="btn-outline"
+          @click="sincronizarDesdeSqlite"
+          :disabled="sincronizando || cargando"
+          title="Importar / actualizar datos desde gestor_despachos.db a la BD principal"
+        >
+          {{ sincronizando ? '⏳ Sincronizando...' : '📥 Sincronizar SQLite' }}
+        </button>
         <button class="btn-outline" @click="recargarTodo" :disabled="cargando">
           🔄 {{ cargando ? 'Actualizando...' : 'Actualizar' }}
         </button>
@@ -322,6 +331,7 @@ const inputArchivoFirma = ref(null);
 const facturaObjetivoSubida = ref(null);
 const despachoObjetivoSubida = ref(null);
 const subiendoFacturaId = ref(null);
+const sincronizando = ref(false);
 
 const puedeSubirFirma = computed(() => Boolean(props.permisos?.editar || props.permisos?.crear));
 
@@ -372,6 +382,21 @@ const cargarPagina = async (nuevaPagina = 1) => {
 
 const recargarTodo = async () => {
   await Promise.all([cargarResumenYFiltros(), cargarPagina(pagina.value)]);
+};
+
+const sincronizarDesdeSqlite = async () => {
+  sincronizando.value = true;
+  mensajeExito.value = '';
+  mensajeError.value = '';
+  try {
+    const { data } = await axios.post(`${props.backendUrl}/api/legacy/sincronizar-sqlite?forzar=true`);
+    mensajeExito.value = `${data.detalle} (${data.clientes} clientes, ${data.facturas} facturas, ${data.despachos} despachos).`;
+    await recargarTodo();
+  } catch (err) {
+    mensajeError.value = err.response?.data?.detail || 'No se pudo sincronizar desde gestor_despachos.db.';
+  } finally {
+    sincronizando.value = false;
+  }
 };
 
 const limpiarFiltros = () => {

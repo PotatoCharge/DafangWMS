@@ -10,6 +10,7 @@ from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
 from app.services.legacy_db import (
     guardar_firma_legacy,
     listar_facturas_legacy,
+    migrar_sqlite_a_bd_principal,
     obtener_filtros_legacy,
     obtener_resumen_legacy,
 )
@@ -28,15 +29,21 @@ def _codigos_tenant_opcional(current_user: Usuario):
 
 
 @router.get("/resumen")
-def resumen_legacy(current_user: Usuario = Depends(get_current_user)):
+def resumen_legacy(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
     codigos = _codigos_tenant_opcional(current_user)
-    return obtener_resumen_legacy(codigos_tenant=codigos)
+    return obtener_resumen_legacy(db=db, codigos_tenant=codigos)
 
 
 @router.get("/filtros")
-def filtros_legacy(current_user: Usuario = Depends(get_current_user)):
+def filtros_legacy(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
     codigos = _codigos_tenant_opcional(current_user)
-    return obtener_filtros_legacy(codigos_tenant=codigos)
+    return obtener_filtros_legacy(db=db, codigos_tenant=codigos)
 
 
 @router.get("/facturas")
@@ -48,11 +55,13 @@ def obtener_facturas_legacy(
     estado_firma: Optional[str] = Query(None, description="con_firma | sin_firma"),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=0),
+    db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
     codigos = _codigos_tenant_opcional(current_user)
     eff_limit = normalizar_limit(limit) if limit > 0 else 50
     return listar_facturas_legacy(
+        db=db,
         q=q,
         cliente=cliente,
         container=container,
@@ -72,12 +81,14 @@ async def subir_firma_factura_legacy(
     factura_id: int,
     foto: UploadFile = File(...),
     despacho_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
     codigos = _codigos_tenant_opcional(current_user)
     contenido = await foto.read()
     try:
         actualizada = guardar_firma_legacy(
+            db=db,
             factura_id=factura_id,
             file_bytes=contenido,
             despacho_id=despacho_id,
@@ -89,13 +100,25 @@ async def subir_firma_factura_legacy(
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=503, detail=str(e))
 
     return {
-        "mensaje": "Firma guardada correctamente en Facturas_Firmadas.",
+        "mensaje": "Firma guardada correctamente en la base de datos y en Facturas_Firmadas.",
         "factura": actualizada,
     }
+
+
+@router.post(
+    "/sincronizar-sqlite",
+    dependencies=[Depends(requerir_permiso("editar", "crear"))],
+)
+def sincronizar_sqlite_legacy(
+    forzar: bool = Query(True, description="Actualizar/sincronizar todos los registros desde gestor_despachos.db"),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    if es_usuario_tenant(current_user):
+        raise HTTPException(status_code=403, detail="Solo administradores u operadores globales pueden sincronizar la base de datos.")
+    return migrar_sqlite_a_bd_principal(db=db, forzar=forzar)
 
 
 @router.get(
@@ -108,4 +131,3 @@ def descargar_excel_firmas_global_desde_legacy(
     current_user: Usuario = Depends(get_current_user),
 ):
     return exportar_firmas_jefe_global(request=request, db=db, current_user=current_user)
-

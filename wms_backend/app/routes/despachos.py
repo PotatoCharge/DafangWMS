@@ -631,7 +631,7 @@ def exportar_firmas_jefe_global(
     datos_por_cliente = {}
 
     codigos_tenant = obtener_codigos_tenant(current_user) if es_usuario_tenant(current_user) else None
-    poblar_datos_excel_global_legacy(datos_por_cliente, codigos_tenant=codigos_tenant)
+    poblar_datos_excel_global_legacy(db, datos_por_cliente, codigos_tenant=codigos_tenant)
 
     for despacho in despachos:
         fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"

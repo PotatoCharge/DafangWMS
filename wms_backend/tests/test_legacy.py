@@ -9,14 +9,15 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import openpyxl
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 
-from app.models import Usuario
+from app.models import LegacyCliente, LegacyDespacho, LegacyFactura, Usuario
 from app.routes.despachos import exportar_firmas_jefe_global
 from app.routes.legacy import (
     filtros_legacy,
     obtener_facturas_legacy,
     resumen_legacy,
+    sincronizar_sqlite_legacy,
     subir_firma_factura_legacy,
 )
 from app.services.legacy_db import obtener_firmas_visor_legacy
@@ -119,14 +120,25 @@ class TestLegacyModulo(unittest.TestCase):
         carpeta_13598.mkdir(parents=True, exist_ok=True)
         (carpeta_13598 / "NO.8270.jpg").write_bytes(JPEG_MINIMO)
 
-    def test_resumen_filtros_y_listado_legacy(self):
-        datos_res = resumen_legacy(current_user=self.admin)
+    def test_migracion_a_bd_principal_y_lectura_sin_sqlite(self):
+        # 1. Sincronizar SQLite hacia las tablas legacy_* en la BD principal
+        res_sync = sincronizar_sqlite_legacy(forzar=True, db=self.db, current_user=self.admin)
+        self.assertTrue(res_sync["migrado"])
+        self.assertEqual(self.db.query(LegacyCliente).count(), 2)
+        self.assertEqual(self.db.query(LegacyFactura).count(), 2)
+        self.assertEqual(self.db.query(LegacyDespacho).count(), 2)
+
+        # 2. Eliminar el archivo SQLite para comprobar que todo se lee desde la BD principal
+        self.legacy_db_path.unlink()
+        self.assertFalse(self.legacy_db_path.exists())
+
+        datos_res = resumen_legacy(db=self.db, current_user=self.admin)
         self.assertEqual(datos_res["total_clientes"], 2)
         self.assertEqual(datos_res["total_facturas"], 2)
         self.assertEqual(datos_res["facturas_con_firma"], 1)
         self.assertEqual(datos_res["facturas_sin_firma"], 1)
 
-        filtros = filtros_legacy(current_user=self.admin)
+        filtros = filtros_legacy(db=self.db, current_user=self.admin)
         self.assertEqual(filtros["clientes"], ["13598", "82715"])
         self.assertEqual(filtros["contenedores"], ["239", "243"])
 
@@ -138,6 +150,7 @@ class TestLegacyModulo(unittest.TestCase):
             estado_firma="sin_firma",
             offset=0,
             limit=50,
+            db=self.db,
             current_user=self.admin,
         )
         items = sin_firma["items"]
@@ -145,19 +158,25 @@ class TestLegacyModulo(unittest.TestCase):
         self.assertEqual(items[0]["numero_factura"], "NO.1266")
         self.assertFalse(items[0]["tiene_firma"])
 
-    def test_subir_y_reemplazar_firma_legacy(self):
+    def test_subir_y_reemplazar_firma_persiste_en_bd_principal(self):
         upload1 = UploadFile(filename="firma.jpg", file=io.BytesIO(JPEG_MINIMO))
         res_subida = asyncio.run(
             subir_firma_factura_legacy(
                 factura_id=11,
                 foto=upload1,
                 despacho_id=None,
+                db=self.db,
                 current_user=self.admin,
             )
         )
         fac_act = res_subida["factura"]
         self.assertTrue(fac_act["tiene_firma"])
         self.assertTrue((self.firmas_dir / "82715" / "NO.1266.jpg").is_file())
+
+        # Verificar que se actualizó foto_firma_url en la tabla LegacyFactura y LegacyDespacho
+        fac_orm = self.db.query(LegacyFactura).filter_by(id=11).first()
+        self.assertIsNotNone(fac_orm.foto_firma_url)
+        self.assertIn("82715/NO.1266.jpg", fac_orm.foto_firma_url)
 
         # Reemplazar la firma y verificar que la anterior se archiva en _Eliminadas
         nuevo_jpg = JPEG_MINIMO + b"\x00"
@@ -167,13 +186,14 @@ class TestLegacyModulo(unittest.TestCase):
                 factura_id=11,
                 foto=upload2,
                 despacho_id=None,
+                db=self.db,
                 current_user=self.admin,
             )
         )
         eliminadas = list((self.firmas_dir / "_Eliminadas" / "82715").glob("NO.1266_*.jpg"))
         self.assertEqual(len(eliminadas), 1)
 
-    def test_excel_firmas_global_y_visor_incluyen_legacy(self):
+    def test_excel_firmas_global_y_visor_leen_de_bd_principal(self):
         fake_req = MagicMock()
         fake_req.base_url = "https://dafang.felgve.com/"
 
@@ -197,8 +217,8 @@ class TestLegacyModulo(unittest.TestCase):
         self.assertEqual(ws.cell(row=2, column=2).value, "NO.8270")
         self.assertIn("Ver Firma", ws.cell(row=2, column=1).value)
 
-        # El visor seguro encuentra la factura legacy con o sin prefijo NO.
-        datos_visor = obtener_firmas_visor_legacy(factura="8270", cliente="13598")
+        # El visor seguro encuentra la factura legacy en la BD principal
+        datos_visor = obtener_firmas_visor_legacy(db=self.db, factura="8270", cliente="13598")
         self.assertIsNotNone(datos_visor)
         self.assertEqual(datos_visor["cliente_codigo"], "13598")
         self.assertEqual(len(datos_visor["firmas"]), 1)
@@ -212,14 +232,15 @@ class TestLegacyModulo(unittest.TestCase):
             estado_firma=None,
             offset=0,
             limit=50,
+            db=self.db,
             current_user=self.cliente13598,
         )
         items = res_fac["items"]
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["cliente_codigo"], "13598")
 
-        # No puede ver firmas de otro cliente en el visor
         ajena = obtener_firmas_visor_legacy(
+            db=self.db,
             factura="NO.1266",
             cliente="82715",
             codigos_tenant=["13598"],

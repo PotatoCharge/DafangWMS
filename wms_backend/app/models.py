@@ -189,3 +189,41 @@ class PaqueteImportado(Base):
     __table_args__ = (
         UniqueConstraint("import_hash", "contenedor_id", name="uq_paquete_hash_contenedor"),
     )
+
+class LegacyCliente(Base):
+    """Tabla histórica migrada desde gestor_despachos.db (clientes)."""
+    __tablename__ = "legacy_clientes"
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String, unique=True, index=True, nullable=False)
+    creado_en = Column(String, nullable=True, default="")
+    facturas = relationship("LegacyFactura", back_populates="cliente", cascade="all, delete-orphan")
+
+
+class LegacyFactura(Base):
+    """Tabla histórica migrada desde gestor_despachos.db (facturas)."""
+    __tablename__ = "legacy_facturas"
+    id = Column(Integer, primary_key=True, index=True)
+    cliente_id = Column(Integer, ForeignKey("legacy_clientes.id", ondelete="CASCADE"), nullable=False, index=True)
+    numero_factura = Column(String, index=True, nullable=False)
+    monto_total = Column(Float, nullable=True)
+    container = Column(Integer, nullable=True, index=True)
+    hora_registro = Column(String, nullable=True, default="")
+    creado_en = Column(String, nullable=True, default="")
+    foto_firma_url = Column(String, nullable=True)
+
+    cliente = relationship("LegacyCliente", back_populates="facturas")
+    despachos = relationship("LegacyDespacho", back_populates="factura", cascade="all, delete-orphan", order_by="LegacyDespacho.id.asc()")
+
+
+class LegacyDespacho(Base):
+    """Tabla histórica migrada desde gestor_despachos.db (despachos)."""
+    __tablename__ = "legacy_despachos"
+    id = Column(Integer, primary_key=True, index=True)
+    factura_id = Column(Integer, ForeignKey("legacy_facturas.id", ondelete="CASCADE"), nullable=False, index=True)
+    fecha_despacho = Column(String, nullable=True, default="")
+    cantidad = Column(Integer, nullable=True, default=0)
+    container = Column(Integer, nullable=True)
+    creado_en = Column(String, nullable=True, default="")
+    foto_firma_url = Column(String, nullable=True)
+
+    factura = relationship("LegacyFactura", back_populates="despachos")
