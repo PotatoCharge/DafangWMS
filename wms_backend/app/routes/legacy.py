@@ -1,0 +1,111 @@
+from typing import Optional
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models import Usuario
+from app.pagination import normalizar_limit
+from app.routes.despachos import exportar_firmas_jefe_global
+from app.security import get_current_user, requerir_permiso
+from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
+from app.services.legacy_db import (
+    guardar_firma_legacy,
+    listar_facturas_legacy,
+    obtener_filtros_legacy,
+    obtener_resumen_legacy,
+)
+
+router = APIRouter(
+    prefix="/api/legacy",
+    tags=["Legacy / Histórico"],
+    dependencies=[Depends(requerir_permiso("mod_legacy"))],
+)
+
+
+def _codigos_tenant_opcional(current_user: Usuario):
+    if es_usuario_tenant(current_user):
+        return obtener_codigos_tenant(current_user)
+    return None
+
+
+@router.get("/resumen")
+def resumen_legacy(current_user: Usuario = Depends(get_current_user)):
+    codigos = _codigos_tenant_opcional(current_user)
+    return obtener_resumen_legacy(codigos_tenant=codigos)
+
+
+@router.get("/filtros")
+def filtros_legacy(current_user: Usuario = Depends(get_current_user)):
+    codigos = _codigos_tenant_opcional(current_user)
+    return obtener_filtros_legacy(codigos_tenant=codigos)
+
+
+@router.get("/facturas")
+def obtener_facturas_legacy(
+    q: Optional[str] = Query(None, description="Buscar por N° factura, cliente, contenedor o fecha"),
+    cliente: Optional[str] = Query(None, description="Filtrar por código de cliente"),
+    container: Optional[str] = Query(None, description="Filtrar por número de contenedor"),
+    fecha_despacho: Optional[str] = Query(None, description="Filtrar por fecha de despacho (YYYY-MM-DD)"),
+    estado_firma: Optional[str] = Query(None, description="con_firma | sin_firma"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=0),
+    current_user: Usuario = Depends(get_current_user),
+):
+    codigos = _codigos_tenant_opcional(current_user)
+    eff_limit = normalizar_limit(limit) if limit > 0 else 50
+    return listar_facturas_legacy(
+        q=q,
+        cliente=cliente,
+        container=container,
+        fecha_despacho=fecha_despacho,
+        estado_firma=estado_firma,
+        offset=offset,
+        limit=eff_limit,
+        codigos_tenant=codigos,
+    )
+
+
+@router.post(
+    "/facturas/{factura_id}/firma",
+    dependencies=[Depends(requerir_permiso("editar", "crear"))],
+)
+async def subir_firma_factura_legacy(
+    factura_id: int,
+    foto: UploadFile = File(...),
+    despacho_id: Optional[int] = Form(None),
+    current_user: Usuario = Depends(get_current_user),
+):
+    codigos = _codigos_tenant_opcional(current_user)
+    contenido = await foto.read()
+    try:
+        actualizada = guardar_firma_legacy(
+            factura_id=factura_id,
+            file_bytes=contenido,
+            despacho_id=despacho_id,
+            codigos_tenant=codigos,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+    return {
+        "mensaje": "Firma guardada correctamente en Facturas_Firmadas.",
+        "factura": actualizada,
+    }
+
+
+@router.get(
+    "/excel-firmas-global",
+    dependencies=[Depends(requerir_permiso("ver_firmas"))],
+)
+def descargar_excel_firmas_global_desde_legacy(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    return exportar_firmas_jefe_global(request=request, db=db, current_user=current_user)
+

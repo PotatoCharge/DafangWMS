@@ -69,6 +69,7 @@
       <button v-if="tienePermiso('mod_clientes')" :class="{ active: vistaActual === 'clientes' }" @click="cambiarAClientes">👥 Clientes</button>
       <button v-if="tienePermiso('mod_contenedores')" :class="{ active: vistaActual === 'contenedores' }" @click="cambiarAContenedores">🚢 Contenedores</button>
       <button v-if="tienePermiso('mod_despachos')" :class="{ active: vistaActual === 'despachos' }" @click="irA('despachos')">🚚 Salidas</button>
+      <button v-if="tienePermiso('mod_legacy')" :class="{ active: vistaActual === 'legacy' }" @click="irA('legacy')">🏛️ Legacy</button>
       <button v-if="tienePermiso('mod_usuarios')" :class="{ active: vistaActual === 'usuarios' }" @click="irA('usuarios')">🔐 Usuarios</button>
     </nav>
 
@@ -131,6 +132,14 @@
         @recargar="() => { cargarDatos('despachos'); }"
         @abrir-modal="abrirModal"
         @ir-cliente="navegarACliente"
+      />
+
+      <LegacyModulo
+        v-if="tienePermiso('mod_legacy') && modulosVisitados.has('legacy')"
+        v-show="vistaActual === 'legacy'"
+        :backend-url="backendUrl"
+        :permisos="permisosUsuario"
+        @abrir-modal="abrirModal"
       />
 
       <UsuariosModulo
@@ -198,6 +207,7 @@ import InventarioModulo from './components/InventarioModulo.vue';
 import ClientesModulo from './components/ClientesModulo.vue';
 import ContenedoresModulo from './components/ContenedoresModulo.vue';
 import DespachosModulo from './components/DespachosModulo.vue';
+import LegacyModulo from './components/LegacyModulo.vue';
 import UsuariosModulo from './components/UsuariosModulo.vue';
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'; 
 import { useRoute, useRouter } from 'vue-router';

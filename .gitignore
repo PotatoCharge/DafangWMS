@@ -21,9 +21,13 @@ wms_backend/.env
 wms_backend/.env.*
 !wms_backend/.env.example
 
-# Datos subidos en tiempo de ejecución
+# Datos subidos en tiempo de ejecución y datos legacy locales
 wms_backend/static/images/*
 !wms_backend/static/images/.gitkeep
+wms_backend/static/Facturas_Firmadas/*
+!wms_backend/static/Facturas_Firmadas/.gitkeep
+wms_backend/static/gestor_despachos.db*
+DAFAN PROGRAMA/
 
 # Logs y temporales
 *.log

@@ -28,6 +28,9 @@
         <label v-if="rol !== 'cliente'" class="perm-check">
           <input type="checkbox" :checked="Boolean(permisos.mod_despachos)" @change="actualizar('mod_despachos', $event)" /> 🚚 Pestaña Salidas
         </label>
+        <label class="perm-check">
+          <input type="checkbox" :checked="Boolean(permisos.mod_legacy)" @change="actualizar('mod_legacy', $event)" /> 🏛️ Pestaña Legacy
+        </label>
         <label v-if="rol !== 'cliente'" class="perm-check">
           <input type="checkbox" :checked="Boolean(permisos.mod_usuarios)" @change="actualizar('mod_usuarios', $event)" /> 🔐 Pestaña Usuarios
         </label>

@@ -34,6 +34,7 @@ PERMISOS_BASE = {
     "mod_clientes": False,
     "mod_contenedores": False,
     "mod_despachos": False,
+    "mod_legacy": False,
     "mod_usuarios": False,
     "ver_foto_factura": True,
     "ver_foto_item": True,

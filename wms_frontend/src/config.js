@@ -5,4 +5,4 @@ const envUrl = import.meta.env.VITE_API_URL;
 // En build se conserva el default histórico salvo que VITE_API_URL lo cambie.
 export const API_URL = envUrl ?? (import.meta.env.DEV ? '' : 'http://127.0.0.1:8000');
 
-export const VISTAS = ['facturas', 'inventario', 'clientes', 'contenedores', 'despachos', 'usuarios'];
+export const VISTAS = ['facturas', 'inventario', 'clientes', 'contenedores', 'despachos', 'legacy', 'usuarios'];

@@ -12,6 +12,7 @@ const routes = [
   { path: '/clientes/:codigo?', name: 'clientes', component: EmptyView, meta: { vista: 'clientes', permiso: 'mod_clientes' } },
   { path: '/contenedores/:numero?', name: 'contenedores', component: EmptyView, meta: { vista: 'contenedores', permiso: 'mod_contenedores' } },
   { path: '/despachos', name: 'despachos', component: EmptyView, meta: { vista: 'despachos', permiso: 'mod_despachos' } },
+  { path: '/legacy', name: 'legacy', component: EmptyView, meta: { vista: 'legacy', permiso: 'mod_legacy' } },
   { path: '/usuarios', name: 'usuarios', component: EmptyView, meta: { vista: 'usuarios', permiso: 'mod_usuarios' } },
   { path: '/:pathMatch(.*)*', redirect: '/facturas' }
 ];

@@ -18,6 +18,7 @@ limiter = Limiter(key_func=get_remote_address)
 
 from app.database import get_db
 from app.models import Usuario, FacturaInventario, Cliente
+from app.services.legacy_db import obtener_firmas_visor_legacy
 from app.auth_cookies import (
     CSRF_COOKIE,
     REFRESH_COOKIE,
@@ -248,6 +249,7 @@ def obtener_firmas_factura(
 
     query = db.query(FacturaInventario).filter(FacturaInventario.numero_factura == factura.strip())
 
+    lista_codigos = None
     if current_user.rol == "cliente" or current_user.codigo_cliente_asignado:
         cod_asignado = (current_user.codigo_cliente_asignado or "").strip()
         if not cod_asignado:
@@ -271,7 +273,13 @@ def obtener_firmas_factura(
             query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
 
     facturas_db = query.order_by(FacturaInventario.id.asc()).all()
-    if not facturas_db:
+    datos_legacy = obtener_firmas_visor_legacy(
+        factura=factura.strip(),
+        cliente=cliente,
+        codigos_tenant=lista_codigos,
+    )
+
+    if not facturas_db and not datos_legacy:
         raise HTTPException(status_code=404, detail=f"No se encontró la factura {factura}.")
 
     firmas = []
@@ -316,12 +324,33 @@ def obtener_firmas_factura(
                     "url_firma": f"/archivos/{ruta_norm}",
                 })
 
-    primera = facturas_db[0]
+    if datos_legacy:
+        for f_leg in datos_legacy.get("firmas", []):
+            url_f = f_leg.get("url_firma", "")
+            ruta_norm = url_f.replace("/archivos/", "", 1).lstrip("/")
+            if ruta_norm not in rutas_vistas:
+                rutas_vistas.add(ruta_norm)
+                firmas.append(f_leg)
+
+    if facturas_db:
+        primera = facturas_db[0]
+        cliente_nombre = primera.cliente.nombre if primera.cliente else "Desconocido"
+        cliente_codigo = primera.cliente.codigo_cliente if primera.cliente else (cliente or "S/N")
+        contenedores = [f.contenedor.numero_interno if f.contenedor else "S/N" for f in facturas_db]
+        if datos_legacy:
+            for c_leg in datos_legacy.get("contenedores", []):
+                if c_leg not in contenedores:
+                    contenedores.append(c_leg)
+    else:
+        cliente_nombre = datos_legacy["cliente_nombre"]
+        cliente_codigo = datos_legacy["cliente_codigo"]
+        contenedores = datos_legacy["contenedores"]
+
     return {
         "numero_factura": factura.strip(),
-        "cliente_nombre": primera.cliente.nombre if primera.cliente else "Desconocido",
-        "cliente_codigo": primera.cliente.codigo_cliente if primera.cliente else (cliente or "S/N"),
-        "contenedores": [f.contenedor.numero_interno if f.contenedor else "S/N" for f in facturas_db],
+        "cliente_nombre": cliente_nombre,
+        "cliente_codigo": cliente_codigo,
+        "contenedores": contenedores,
         "usuario_autenticado": current_user.username,
         "rol": current_user.rol,
         "firmas": firmas,

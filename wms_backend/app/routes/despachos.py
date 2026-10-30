@@ -21,6 +21,7 @@ from app.models import DespachoCamion, DetalleDespacho, FacturaInventario, Chofe
 from app.pagination import normalizar_limit, patron_like
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
+from app.services.legacy_db import poblar_datos_excel_global_legacy
 from app.services.recalcular import recalcular_estado_factura
 
 router = APIRouter(
@@ -625,11 +626,12 @@ def exportar_firmas_jefe_global(
 ):
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
     despachos = query.order_by(DespachoCamion.fecha.asc()).all()
-    if not despachos:
-        raise HTTPException(status_code=404, detail="No hay despachos registrados.")
 
     base_url = str(request.base_url).rstrip("/")
     datos_por_cliente = {}
+
+    codigos_tenant = obtener_codigos_tenant(current_user) if es_usuario_tenant(current_user) else None
+    poblar_datos_excel_global_legacy(datos_por_cliente, codigos_tenant=codigos_tenant)
 
     for despacho in despachos:
         fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
@@ -673,6 +675,9 @@ def exportar_firmas_jefe_global(
                 'fecha': fecha_str,
                 'cantidad': detalle.cajas_enviadas
             })
+
+    if not datos_por_cliente:
+        raise HTTPException(status_code=404, detail="No hay despachos registrados.")
 
     output = io.BytesIO()
 

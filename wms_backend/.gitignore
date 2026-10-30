@@ -16,3 +16,6 @@ htmlcov/
 piptmp*/
 static/images/*
 !static/images/.gitkeep
+static/Facturas_Firmadas/*
+!static/Facturas_Firmadas/.gitkeep
+static/gestor_despachos.db*
