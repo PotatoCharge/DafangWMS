@@ -10,6 +10,7 @@ WMS para inventario, contenedores, despachos, clientes y cobranzas.
 ```text
 wms_backend/   API, migraciones, tests y visor de firmas
 wms_frontend/  SPA de Vue
+docs/          Guías operativas y documentos de referencia
 DEPLOY.md      Guía de despliegue desde cero
 ```
 
@@ -44,6 +45,8 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/auth/setup-inicia
 ```
 
 Queda `admin / admin`; cámbialo después del primer ingreso.
+
+`alembic upgrade head` es para una base nueva o vacía. Si la base ya tiene las tablas del esquema actual, usa `alembic stamp --purge head` en su lugar. Para reiniciar la base desde cero, sigue [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 ### Frontend
 
@@ -80,4 +83,4 @@ Los tests usan SQLite en memoria y no tocan la base real. También son compatibl
 
 ## Despliegue
 
-Ver [DEPLOY.md](DEPLOY.md) para montar el proyecto desde cero en un servidor Linux con systemd y Caddy.
+Ver [DEPLOY.md](DEPLOY.md) para montar el proyecto desde cero en un servidor Linux con systemd y Caddy. Para vaciar una base y regenerar el baseline de Alembic, ver [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).

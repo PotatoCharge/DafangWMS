@@ -129,7 +129,10 @@ sudo -u wms .venv/bin/python -m alembic current
 sudo -u wms .venv/bin/python -m alembic check
 ```
 
-El head esperado de este bloque es `bffe5fc35d96`.
+- Base nueva o vacía: `upgrade head` crea todo el esquema desde el baseline.
+- Base existente que ya tiene las tablas: `stamp --purge head` registra el baseline sin crear nada. Úsalo solo si el esquema real coincide con los modelos.
+- No hay un ID de head fijo en esta guía: consulta el valor real con `alembic heads` o `alembic current`.
+- Si vas a reiniciar la base desde cero, sigue [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 ### 3.5 Servicio systemd
 
@@ -306,6 +309,8 @@ sudo rsync -a --delete dist/ /var/www/dafang/
 sudo chown -R caddy:caddy /var/www/dafang
 sudo systemctl reload caddy
 ```
+
+Si la actualización introduce un baseline nuevo y la base ya existía, ejecuta una vez `alembic stamp --purge head` antes de `upgrade head`. Para una base nueva o vacía, `upgrade head` es suficiente. El procedimiento completo está en [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 No borres `wms_backend/static/images` al actualizar: contiene las fotos y firmas. Git la ignora.
 

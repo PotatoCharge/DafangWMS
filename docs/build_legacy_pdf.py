@@ -170,8 +170,8 @@ def generar_pdf():
     # SECCION 2
     pdf.seccion_titulo("2", "Migracion de Alembic y Volcado de Datos (SQLite -> PostgreSQL)")
     pdf.parrafo(
-        "Se creo la migracion de Alembic 'e4a1b9c8d701_add_legacy_tables.py' y la funcion "
-        "migrar_sqlite_a_bd_principal() en app/services/legacy_db.py, que vuelca los 2,905 registros "
+        "Las tablas legacy_* forman parte del baseline de Alembic y de los modelos SQLAlchemy. La funcion "
+        "migrar_sqlite_a_bd_principal() en app/services/legacy_db.py vuelca los 2,905 registros "
         "de gestor_despachos.db a PostgreSQL, vincula las 1,070 fotos existentes y sincroniza las secuencias."
     )
     pdf.bullet(
@@ -240,7 +240,7 @@ def generar_pdf():
     pdf.seccion_titulo("5", "Resumen de Archivos Creados y Modificados")
     pdf.bloque_codigo(
         "wms_backend/app/models.py                                 # Modelos LegacyCliente, LegacyFactura, LegacyDespacho\n"
-        "wms_backend/alembic/versions/e4a1b9c8d701_add_legacy_tables.py  # Migracion Alembic para PostgreSQL\n"
+        "wms_backend/alembic/versions/                             # Baseline de Alembic (incluye legacy_*)\n"
         "wms_backend/app/services/legacy_db.py                     # Servicio ORM, migracion y gestion de firmas\n"
         "wms_backend/app/routes/legacy.py                          # Endpoints /api/legacy/*\n"
         "wms_backend/scripts/migrar_legacy_sqlite.py               # Script CLI de migracion\n"

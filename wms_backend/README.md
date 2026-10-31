@@ -68,24 +68,25 @@ Antes de arrancar, aplicar las migraciones:
 
 ## Migraciones
 
-El esquema se versiona con Alembic.
+El esquema se versiona con Alembic y se mantiene como un **baseline único** generado desde `app/models.py`. No dependas de IDs históricos: consulta el head real con `alembic heads`.
 
 ```powershell
-# Base nueva
+# Base nueva o vacía: crea todo el esquema
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
-# Base existente creada antes de Alembic (ya tiene las tablas)
-.\.venv\Scripts\python.exe -m alembic stamp 0e41d3d24f96
-.\.venv\Scripts\python.exe -m alembic upgrade head
+# Base existente que ya tiene las tablas: solo registra el baseline
+.\.venv\Scripts\python.exe -m alembic stamp --purge head
 
-# Si la constraint vieja ya fue eliminada, alcanza con:
-.\.venv\Scripts\python.exe -m alembic stamp head
+# Estado y diferencias con los modelos
+.\.venv\Scripts\python.exe -m alembic current
+.\.venv\Scripts\python.exe -m alembic check
 ```
 
-- `0e41d3d24f96` es la revisión inicial: crea todas las tablas.
-- `db86dd4e6425` elimina `uq_import_hash_contenedor` en PostgreSQL.
-- `alembic current` muestra la revisión aplicada.
-- `alembic check` compara los modelos con la base.
+- `upgrade head` es para bases vacías. Si la base ya tiene tablas, falla con `relation already exists`.
+- `stamp --purge head` no crea tablas: reemplaza la etiqueta de versión. Úsalo solo cuando el esquema real ya coincide con los modelos.
+- `alembic current` muestra la revisión aplicada y `alembic check` compara los modelos con la base.
+- Si `alembic history` muestra varias revisiones, todavía está el historial antiguo; reinícialo con la guía enlazada.
+- Para reiniciar el historial y empezar desde una base vacía, sigue [docs/REINICIO_BASE_DATOS.md](../docs/REINICIO_BASE_DATOS.md).
 
 ## Crear el admin inicial
 
@@ -126,7 +127,7 @@ Los tests usan SQLite en memoria y no tocan la base real. Cubren:
 
 ```text
 app/
-  main.py              # FastAPI, CORS, migraciones de arranque, /archivos
+  main.py              # FastAPI, CORS, /archivos (el esquema lo gestiona Alembic)
   database.py          # engine y sesión SQLAlchemy
   models.py            # tablas
   schemas.py

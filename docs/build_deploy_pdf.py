@@ -452,7 +452,12 @@ sudo -u wms .venv/bin/python -m alembic upgrade head
 sudo -u wms .venv/bin/python -m alembic current
 sudo -u wms .venv/bin/python -m alembic check
 """)
-    doc.add_paragraph("El head esperado de este bloque es bffe5fc35d96.")
+    agregar_bullets(doc, [
+        "Base nueva o vacía: upgrade head crea todo el esquema desde el baseline.",
+        "Base existente con las tablas: stamp --purge head registra el baseline sin crear nada.",
+        "No hay un ID de head fijo: consulta el valor real con alembic heads o alembic current.",
+        "Para reiniciar la base desde cero, sigue docs/REINICIO_BASE_DATOS.md.",
+    ])
 
     doc.add_heading("5.5 Servicio systemd", level=2)
     agregar_codigo(doc, """
@@ -618,6 +623,10 @@ sudo systemctl reload caddy
 """)
     doc.add_paragraph(
         "No borres wms_backend/static/images al actualizar: contiene las fotos y firmas. Git la ignora."
+    )
+    doc.add_paragraph(
+        "Si la actualización introduce un baseline nuevo y la base ya existía, ejecuta una vez "
+        "alembic stamp --purge head antes de alembic upgrade head."
     )
 
     # 11
