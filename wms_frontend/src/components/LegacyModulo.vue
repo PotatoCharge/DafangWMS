@@ -341,47 +341,75 @@ const hayFiltrosActivos = computed(() => Boolean(
 
 const getDescargaUrl = (rutaRelativa) => `${props.backendUrl}${rutaRelativa}`;
 
-const cargarResumenYFiltros = async () => {
-  try {
-    const [resResumen, resFiltros] = await Promise.all([
-      axios.get(`${props.backendUrl}/api/legacy/resumen`),
-      axios.get(`${props.backendUrl}/api/legacy/filtros`)
-    ]);
-    resumen.value = resResumen.data;
-    opcionesClientes.value = resFiltros.data.clientes || [];
-    opcionesContenedores.value = resFiltros.data.contenedores || [];
-  } catch (err) {
-    console.error('Error cargando resumen legacy:', err);
-  }
+const aplicarResumen = (datos) => {
+  if (datos) resumen.value = datos;
 };
 
+const aplicarFiltros = (datos) => {
+  if (!datos) return;
+  opcionesClientes.value = datos.clientes || [];
+  opcionesContenedores.value = datos.contenedores || [];
+};
+
+const construirParams = (nuevaPagina) => {
+  const params = {
+    offset: (nuevaPagina - 1) * porPagina.value,
+    limit: porPagina.value
+  };
+  if (filtroBusqueda.value.trim()) params.q = filtroBusqueda.value.trim();
+  if (filtroCliente.value) params.cliente = filtroCliente.value;
+  if (filtroContenedor.value) params.container = filtroContenedor.value;
+  if (filtroFirma.value) params.estado_firma = filtroFirma.value;
+  return params;
+};
+
+// Evita que una respuesta lenta pise los resultados de una búsqueda más reciente.
+let solicitudSeq = 0;
+
 const cargarPagina = async (nuevaPagina = 1) => {
+  const seq = ++solicitudSeq;
   cargando.value = true;
   pagina.value = nuevaPagina;
-  const offset = (nuevaPagina - 1) * porPagina.value;
 
   try {
-    const params = {
-      offset,
-      limit: porPagina.value
-    };
-    if (filtroBusqueda.value.trim()) params.q = filtroBusqueda.value.trim();
-    if (filtroCliente.value) params.cliente = filtroCliente.value;
-    if (filtroContenedor.value) params.container = filtroContenedor.value;
-    if (filtroFirma.value) params.estado_firma = filtroFirma.value;
-
-    const { data } = await axios.get(`${props.backendUrl}/api/legacy/facturas`, { params });
+    const { data } = await axios.get(`${props.backendUrl}/api/legacy/facturas`, {
+      params: construirParams(nuevaPagina)
+    });
+    if (seq !== solicitudSeq) return;
     facturas.value = data.items || [];
     total.value = data.total || 0;
   } catch (err) {
-    console.error('Error cargando facturas legacy:', err);
+    if (seq === solicitudSeq) console.error('Error cargando facturas legacy:', err);
   } finally {
-    cargando.value = false;
+    if (seq === solicitudSeq) cargando.value = false;
+  }
+};
+
+const cargarPanel = async (nuevaPagina = 1) => {
+  const seq = ++solicitudSeq;
+  cargando.value = true;
+  pagina.value = nuevaPagina;
+
+  try {
+    const { data } = await axios.get(`${props.backendUrl}/api/legacy/panel`, {
+      params: construirParams(nuevaPagina)
+    });
+    // Resumen y filtros son globales: se aplican aunque otra petición más
+    // reciente haya ganado la carrera por la tabla.
+    aplicarResumen(data.resumen);
+    aplicarFiltros(data.filtros);
+    if (seq !== solicitudSeq) return;
+    facturas.value = data.facturas?.items || [];
+    total.value = data.facturas?.total || 0;
+  } catch (err) {
+    if (seq === solicitudSeq) console.error('Error cargando panel legacy:', err);
+  } finally {
+    if (seq === solicitudSeq) cargando.value = false;
   }
 };
 
 const recargarTodo = async () => {
-  await Promise.all([cargarResumenYFiltros(), cargarPagina(pagina.value)]);
+  await cargarPanel(pagina.value);
 };
 
 const sincronizarDesdeSqlite = async () => {
@@ -453,7 +481,8 @@ const procesarArchivoFirma = async (event) => {
       }
     }
     mensajeExito.value = `Firma de ${factura.numero_factura} (Cliente ${factura.cliente_codigo}) guardada correctamente.`;
-    await cargarResumenYFiltros();
+    // Refresca resumen, filtros y la página actual con una sola petición.
+    await recargarTodo();
   } catch (err) {
     mensajeError.value = err.response?.data?.detail || 'No se pudo subir la foto de firma.';
   } finally {

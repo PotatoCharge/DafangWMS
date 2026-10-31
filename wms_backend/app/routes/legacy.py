@@ -12,6 +12,7 @@ from app.services.legacy_db import (
     listar_facturas_legacy,
     migrar_sqlite_a_bd_principal,
     obtener_filtros_legacy,
+    obtener_panel_legacy,
     obtener_resumen_legacy,
 )
 
@@ -44,6 +45,34 @@ def filtros_legacy(
 ):
     codigos = _codigos_tenant_opcional(current_user)
     return obtener_filtros_legacy(db=db, codigos_tenant=codigos)
+
+
+@router.get("/panel")
+def panel_legacy(
+    q: Optional[str] = Query(None, description="Buscar por N° factura, cliente, contenedor o fecha"),
+    cliente: Optional[str] = Query(None, description="Filtrar por código de cliente"),
+    container: Optional[str] = Query(None, description="Filtrar por número de contenedor"),
+    fecha_despacho: Optional[str] = Query(None, description="Filtrar por fecha de despacho (YYYY-MM-DD)"),
+    estado_firma: Optional[str] = Query(None, description="con_firma | sin_firma"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=0),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Resumen, filtros y página de facturas en una sola llamada."""
+    codigos = _codigos_tenant_opcional(current_user)
+    eff_limit = normalizar_limit(limit) if limit > 0 else 50
+    return obtener_panel_legacy(
+        db=db,
+        q=q,
+        cliente=cliente,
+        container=container,
+        fecha_despacho=fecha_despacho,
+        estado_firma=estado_firma,
+        offset=offset,
+        limit=eff_limit,
+        codigos_tenant=codigos,
+    )
 
 
 @router.get("/facturas")

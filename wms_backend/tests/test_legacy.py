@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import openpyxl
 from fastapi import UploadFile
@@ -20,7 +20,13 @@ from app.routes.legacy import (
     sincronizar_sqlite_legacy,
     subir_firma_factura_legacy,
 )
-from app.services.legacy_db import obtener_firmas_visor_legacy
+from app.services.legacy_db import (
+    listar_facturas_legacy,
+    obtener_filtros_legacy,
+    obtener_firmas_visor_legacy,
+    obtener_panel_legacy,
+    obtener_resumen_legacy,
+)
 from tests.helpers import cerrar_sesion, nueva_sesion
 
 JPEG_MINIMO = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
@@ -222,6 +228,78 @@ class TestLegacyModulo(unittest.TestCase):
         self.assertIsNotNone(datos_visor)
         self.assertEqual(datos_visor["cliente_codigo"], "13598")
         self.assertEqual(len(datos_visor["firmas"]), 1)
+
+    def test_panel_paginacion_y_filtros_en_sql(self):
+        sincronizar_sqlite_legacy(forzar=True, db=self.db, current_user=self.admin)
+
+        panel = obtener_panel_legacy(db=self.db, offset=0, limit=1, codigos_tenant=None)
+        self.assertEqual(panel["resumen"]["total_facturas"], 2)
+        self.assertEqual(panel["resumen"]["total_despachos"], 2)
+        self.assertEqual(panel["resumen"]["total_contenedores"], 2)
+        self.assertEqual(panel["filtros"], {"clientes": ["13598", "82715"], "contenedores": ["239", "243"]})
+        self.assertEqual(panel["facturas"]["total"], 2)
+        self.assertEqual(len(panel["facturas"]["items"]), 1)
+        self.assertEqual(panel["facturas"]["items"][0]["numero_factura"], "NO.1266")
+
+        segunda_pagina = listar_facturas_legacy(
+            db=self.db, offset=1, limit=1, codigos_tenant=None
+        )
+        self.assertEqual(segunda_pagina["total"], 2)
+        self.assertEqual(len(segunda_pagina["items"]), 1)
+        self.assertEqual(segunda_pagina["items"][0]["numero_factura"], "NO.8270")
+
+        por_factura = listar_facturas_legacy(
+            db=self.db, q="8270", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(por_factura["total"], 1)
+        self.assertEqual(por_factura["items"][0]["cliente_codigo"], "13598")
+
+        por_cliente = listar_facturas_legacy(
+            db=self.db, cliente="82715", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(por_cliente["total"], 1)
+        self.assertEqual(por_cliente["items"][0]["numero_factura"], "NO.1266")
+
+        por_contenedor = listar_facturas_legacy(
+            db=self.db, container="243", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(por_contenedor["total"], 1)
+        self.assertEqual(por_contenedor["items"][0]["numero_factura"], "NO.8270")
+
+        por_fecha = listar_facturas_legacy(
+            db=self.db, fecha_despacho="2026-09-26", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(por_fecha["total"], 1)
+        self.assertEqual(por_fecha["items"][0]["numero_factura"], "NO.8270")
+
+        con_firma = listar_facturas_legacy(
+            db=self.db, estado_firma="con_firma", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(con_firma["total"], 1)
+        self.assertTrue(con_firma["items"][0]["tiene_firma"])
+
+        sin_firma = listar_facturas_legacy(
+            db=self.db, estado_firma="sin_firma", offset=0, limit=50, codigos_tenant=None
+        )
+        self.assertEqual(sin_firma["total"], 1)
+        self.assertFalse(sin_firma["items"][0]["tiene_firma"])
+
+    def test_resumen_filtros_y_panel_no_cargan_todo_el_historico(self):
+        sincronizar_sqlite_legacy(forzar=True, db=self.db, current_user=self.admin)
+
+        with patch(
+            "app.services.legacy_db._cargar_todas_facturas_enriquecidas_bd",
+            side_effect=AssertionError("La pestaña no debe cargar todo el histórico"),
+        ):
+            resumen = obtener_resumen_legacy(db=self.db)
+            filtros = obtener_filtros_legacy(db=self.db)
+            listado = listar_facturas_legacy(db=self.db, offset=0, limit=50)
+            panel = obtener_panel_legacy(db=self.db, offset=0, limit=50)
+
+        self.assertEqual(resumen["total_facturas"], 2)
+        self.assertEqual(filtros["clientes"], ["13598", "82715"])
+        self.assertEqual(listado["total"], 2)
+        self.assertEqual(panel["facturas"]["total"], 2)
 
     def test_aislamiento_tenant_en_legacy(self):
         res_fac = obtener_facturas_legacy(

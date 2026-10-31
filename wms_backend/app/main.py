@@ -1,22 +1,56 @@
 import os
+import sys
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from app.database import SessionLocal
 from app.routes.auth import limiter
 from app.auth_cookies import verificar_csrf
 from app.models import Usuario
 from app.security import requerir_admin, requerir_permiso, get_current_user, obtener_permisos_usuario
 from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy
 from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
-from app.services.legacy_db import CARPETA_FOTOS_ELIMINADAS, obtener_dir_firmas_legacy
+from app.services.legacy_db import (
+    CARPETA_FOTOS_ELIMINADAS,
+    asegurar_legacy_en_bd,
+    legacy_sqlite_disponible,
+    obtener_dir_firmas_legacy,
+)
 
 load_dotenv()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Deja Legacy listo antes de atender peticiones.
+
+    Si las tablas legacy están vacías y existe gestor_despachos.db, la migración
+    ocurre aquí (una sola vez) en lugar de bloquear la primera visita a la pestaña.
+    Si no hay SQLite, no se abre conexión ni se hace trabajo adicional.
+    """
+    if legacy_sqlite_disponible():
+        db = SessionLocal()
+        try:
+            asegurar_legacy_en_bd(db)
+        except Exception as exc:  # No impedir el arranque si el histórico no está disponible.
+            db.rollback()
+            print(f"AVISO: no se pudo preparar el módulo Legacy al iniciar: {exc}", file=sys.stderr)
+        finally:
+            db.close()
+    yield
+
+
 # El esquema se gestiona con Alembic: ejecutar `alembic upgrade head` antes de arrancar.
-app = FastAPI(title="WMS Logística API", dependencies=[Depends(verificar_csrf)])
+app = FastAPI(
+    title="WMS Logística API",
+    dependencies=[Depends(verificar_csrf)],
+    lifespan=lifespan,
+)
 
 # Integración de SlowAPI para Rate Limiting
 app.state.limiter = limiter

@@ -168,6 +168,8 @@ Los listados principales filtran y paginan en SQL; el frontend ya no descarga la
 | `GET /api/inventario/contenedores` | `q` por número interno o serial |
 | `GET /api/inventario/contenedores/opciones` | Lista liviana para selectores |
 | `GET /api/despachos/historial` | `q` por código, fecha, ruta, responsable, factura o cliente |
+| `GET /api/legacy/panel` | `q`, `cliente`, `container`, `fecha_despacho`, `estado_firma`; devuelve resumen, filtros y página en una sola llamada |
+| `GET /api/legacy/facturas` | Mismos filtros que `/panel`; solo la página de facturas |
 
 - `skip`/`limit` siguen funcionando. Con `limit > 0` se devuelve `{items,total,skip,limit}`; con `limit=0` se mantiene el array por compatibilidad.
 - `limit` se acota a 100.
@@ -187,5 +189,6 @@ Un pago se registra contra la **factura comercial** (`cliente_id + numero_factur
 - `excel_processor.py` y `excel_processor_local.py` son intocables: cualquier cambio en sus contratos rompe la importación.
 - Las facturas pueden crearse sin ítems; no agregar validaciones que lo impidan.
 - El esquema se gestiona con Alembic (`alembic upgrade head`); `main.py` ya no crea tablas.
+- Al arrancar, si las tablas Legacy están vacías y existe `gestor_despachos.db`, se migra automáticamente (serializado) para que la pestaña Legacy no bloquee la primera visita.
 - `SameSite=Lax` exige frontend y API en el mismo site. Si se cambia de dominio, revisar el diseño de cookies antes de desplegar.
 - Rotar `SECRET_KEY`, `SETUP_TOKEN` y la contraseña de la base antes de desplegar.

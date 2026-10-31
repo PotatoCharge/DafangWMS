@@ -1,15 +1,17 @@
 import os
 import shutil
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import func, text
+from sqlalchemy import String, and_, cast, func, or_, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import LegacyCliente, LegacyDespacho, LegacyFactura
+from app.pagination import patron_like
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
@@ -17,6 +19,11 @@ REPO_DIR = BACKEND_DIR.parent
 CARPETA_FOTOS_ELIMINADAS = "_Eliminadas"
 EXTENSIONES_IMAGEN = (".jpg", ".jpeg", ".png", ".webp")
 MAX_FOTO_BYTES = 15 * 1024 * 1024
+
+# Evita que dos peticiones migren el SQLite a la vez (p. ej. al entrar por primera
+# vez al módulo con tres llamadas concurrentes). Es reentrante porque la ruta de
+# sincronización y la preparación automática comparten el mismo camino.
+_migracion_lock = threading.RLock()
 
 
 def obtener_ruta_legacy_db() -> Path:
@@ -186,6 +193,12 @@ class IndiceFotosClienteCache:
 
 
 def migrar_sqlite_a_bd_principal(db: Session, forzar: bool = False) -> dict:
+    """Punto de entrada serializado para migrar/sincronizar el SQLite legacy."""
+    with _migracion_lock:
+        return _migrar_sqlite_a_bd_principal(db, forzar=forzar)
+
+
+def _migrar_sqlite_a_bd_principal(db: Session, forzar: bool = False) -> dict:
     """
     Migra los registros de gestor_despachos.db hacia las tablas legacy_clientes,
     legacy_facturas y legacy_despachos de la base de datos principal (PostgreSQL/SQLite),
@@ -349,10 +362,159 @@ def migrar_sqlite_a_bd_principal(db: Session, forzar: bool = False) -> dict:
 
 
 def asegurar_legacy_en_bd(db: Session) -> None:
-    """Si las tablas legacy están vacías en la BD principal y existe el SQLite, migra automáticamente."""
+    """Si las tablas legacy están vacías y existe el SQLite, migra automáticamente.
+
+    La migración está serializada: si varias peticiones llegan a la vez con las
+    tablas vacías, solo una migra y las demás esperan y reutilizan el resultado.
+    """
     cuenta = db.query(func.count(LegacyFactura.id)).scalar() or 0
     if cuenta == 0 and legacy_sqlite_disponible():
         migrar_sqlite_a_bd_principal(db, forzar=False)
+
+
+def _normalizar_codigos_tenant(codigos_tenant: Optional[List[str]]) -> Optional[List[str]]:
+    if codigos_tenant is None:
+        return None
+    return [str(codigo).strip().upper() for codigo in codigos_tenant if str(codigo).strip()]
+
+
+def _filtrar_tenant_cliente(query, codigos_up: Optional[List[str]]):
+    """Aplica el filtro de tenants a una query que ya une ``LegacyCliente``."""
+    if codigos_up is None:
+        return query
+    if not codigos_up:
+        return query.filter(LegacyCliente.id == -1)
+    return query.filter(func.upper(LegacyCliente.nombre).in_(codigos_up))
+
+
+def _query_facturas_base(db: Session, codigos_tenant: Optional[List[str]] = None):
+    query = (
+        db.query(LegacyFactura)
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+    )
+    return _filtrar_tenant_cliente(query, _normalizar_codigos_tenant(codigos_tenant))
+
+
+def _tiene_firma_expr():
+    """Condición SQL para ``tiene_firma`` usando las rutas persistidas en la BD.
+
+    La migración y las subidas mantienen ``foto_firma_url`` actualizada, por lo que
+    el resumen y los filtros no necesitan recorrer ``Facturas_Firmadas`` al completo
+    en cada petición.
+    """
+    return or_(
+        and_(
+            LegacyFactura.foto_firma_url.isnot(None),
+            func.trim(LegacyFactura.foto_firma_url) != "",
+        ),
+        LegacyFactura.despachos.any(
+            and_(
+                LegacyDespacho.foto_firma_url.isnot(None),
+                func.trim(LegacyDespacho.foto_firma_url) != "",
+            )
+        ),
+    )
+
+
+def _contenedores_legacy(
+    db: Session, codigos_tenant: Optional[List[str]] = None
+) -> List[str]:
+    codigos_up = _normalizar_codigos_tenant(codigos_tenant)
+    q_facturas = (
+        db.query(LegacyFactura.container.label("container"))
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+        .filter(LegacyFactura.container.isnot(None))
+    )
+    q_despachos = (
+        db.query(LegacyDespacho.container.label("container"))
+        .join(LegacyFactura, LegacyDespacho.factura_id == LegacyFactura.id)
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+        .filter(LegacyDespacho.container.isnot(None))
+    )
+    q_facturas = _filtrar_tenant_cliente(q_facturas, codigos_up)
+    q_despachos = _filtrar_tenant_cliente(q_despachos, codigos_up)
+
+    filas = q_facturas.union(q_despachos).all()
+    unicos = {
+        str(fila[0])
+        for fila in filas
+        if fila[0] is not None and str(fila[0]).strip()
+    }
+    return sorted(unicos, key=lambda x: (0, int(x)) if x.isdigit() else (1, x))
+
+
+def _parse_container(valor) -> Optional[int]:
+    try:
+        return int(str(valor).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _aplicar_filtros_facturas(
+    query,
+    q: Optional[str] = None,
+    cliente: Optional[str] = None,
+    container: Optional[str] = None,
+    fecha_despacho: Optional[str] = None,
+    estado_firma: Optional[str] = None,
+):
+    if cliente and cliente.strip():
+        query = query.filter(func.upper(LegacyCliente.nombre) == cliente.strip().upper())
+
+    if container and str(container).strip():
+        contenedor_num = _parse_container(container)
+        if contenedor_num is None:
+            return query.filter(LegacyFactura.id == -1)
+        query = query.filter(
+            or_(
+                LegacyFactura.container == contenedor_num,
+                LegacyFactura.despachos.any(LegacyDespacho.container == contenedor_num),
+            )
+        )
+
+    if fecha_despacho and fecha_despacho.strip():
+        patron_fecha = patron_like(fecha_despacho)
+        query = query.filter(
+            LegacyFactura.despachos.any(
+                LegacyDespacho.fecha_despacho.ilike(patron_fecha, escape="\\")
+            )
+        )
+
+    if estado_firma == "con_firma":
+        query = query.filter(_tiene_firma_expr())
+    elif estado_firma == "sin_firma":
+        query = query.filter(~_tiene_firma_expr())
+
+    if q and q.strip():
+        termino = q.strip()
+        patron = patron_like(termino)
+        condiciones = [
+            LegacyFactura.numero_factura.ilike(patron, escape="\\"),
+            LegacyCliente.nombre.ilike(patron, escape="\\"),
+            cast(LegacyFactura.container, String).ilike(patron, escape="\\"),
+            LegacyFactura.despachos.any(
+                or_(
+                    cast(LegacyDespacho.container, String).ilike(patron, escape="\\"),
+                    LegacyDespacho.fecha_despacho.ilike(patron, escape="\\"),
+                )
+            ),
+        ]
+
+        termino_sin_prefijo = (
+            termino[3:].strip()
+            if termino.upper().startswith("NO.")
+            else termino
+        )
+        if termino_sin_prefijo and termino_sin_prefijo.upper() != termino.upper():
+            condiciones.append(
+                LegacyFactura.numero_factura.ilike(
+                    patron_like(termino_sin_prefijo), escape="\\"
+                )
+            )
+
+        query = query.filter(or_(*condiciones))
+
+    return query
 
 
 def enriquecer_factura_orm(
@@ -440,23 +602,13 @@ def _cargar_todas_facturas_enriquecidas_bd(
     db: Session,
     codigos_tenant: Optional[List[str]] = None,
 ) -> List[dict]:
+    """Carga completa usada por exportaciones (Excel); no se usa para la pestaña."""
     asegurar_legacy_en_bd(db)
 
-    query = (
-        db.query(LegacyFactura)
-        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
-        .options(
-            selectinload(LegacyFactura.cliente),
-            selectinload(LegacyFactura.despachos),
-        )
+    query = _query_facturas_base(db, codigos_tenant).options(
+        selectinload(LegacyFactura.cliente),
+        selectinload(LegacyFactura.despachos),
     )
-
-    if codigos_tenant is not None:
-        if not codigos_tenant:
-            return []
-        codigos_up = [c.strip().upper() for c in codigos_tenant if c.strip()]
-        query = query.filter(func.upper(LegacyCliente.nombre).in_(codigos_up))
-
     facturas_orm = query.order_by(LegacyFactura.id.desc()).all()
     if not facturas_orm:
         return []
@@ -468,39 +620,65 @@ def _cargar_todas_facturas_enriquecidas_bd(
 def obtener_resumen_legacy(
     db: Session,
     codigos_tenant: Optional[List[str]] = None,
+    verificar: bool = True,
 ) -> dict:
-    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
-    clientes_set = {it["cliente_codigo"] for it in items}
-    contenedores_set = {c for it in items for c in it["contenedores"] if c}
-    total_despachos = sum(len(it["despachos"]) for it in items)
-    con_firma = sum(1 for it in items if it["tiene_firma"])
-    sin_firma = len(items) - con_firma
+    if verificar:
+        asegurar_legacy_en_bd(db)
+    codigos_up = _normalizar_codigos_tenant(codigos_tenant)
+
+    base = _query_facturas_base(db, codigos_tenant)
+    total_facturas, total_clientes = base.with_entities(
+        func.count(LegacyFactura.id),
+        func.count(func.distinct(LegacyFactura.cliente_id)),
+    ).one()
+    total_facturas = int(total_facturas or 0)
+    total_clientes = int(total_clientes or 0)
+
+    con_firma = int(base.filter(_tiene_firma_expr()).count() or 0)
+
+    query_despachos = (
+        db.query(func.count(LegacyDespacho.id))
+        .join(LegacyFactura, LegacyDespacho.factura_id == LegacyFactura.id)
+        .join(LegacyCliente, LegacyFactura.cliente_id == LegacyCliente.id)
+    )
+    total_despachos = int(
+        _filtrar_tenant_cliente(query_despachos, codigos_up).scalar() or 0
+    )
 
     return {
-        "disponible": len(items) > 0 or legacy_sqlite_disponible(),
+        "disponible": total_facturas > 0 or legacy_sqlite_disponible(),
         "fuente": "postgresql_principal",
-        "total_clientes": len(clientes_set),
-        "total_facturas": len(items),
+        "total_clientes": total_clientes,
+        "total_facturas": total_facturas,
         "total_despachos": total_despachos,
-        "total_contenedores": len(contenedores_set),
+        "total_contenedores": len(_contenedores_legacy(db, codigos_tenant)),
         "facturas_con_firma": con_firma,
-        "facturas_sin_firma": sin_firma,
+        "facturas_sin_firma": max(total_facturas - con_firma, 0),
     }
 
 
 def obtener_filtros_legacy(
     db: Session,
     codigos_tenant: Optional[List[str]] = None,
+    verificar: bool = True,
 ) -> dict:
-    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
-    clientes = sorted({it["cliente_codigo"] for it in items})
-    contenedores = sorted(
-        {str(c) for it in items for c in it["contenedores"] if str(c).strip()},
-        key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+    if verificar:
+        asegurar_legacy_en_bd(db)
+    codigos_up = _normalizar_codigos_tenant(codigos_tenant)
+
+    query_clientes = (
+        db.query(LegacyCliente.nombre)
+        .join(LegacyFactura, LegacyFactura.cliente_id == LegacyCliente.id)
+        .distinct()
     )
+    query_clientes = _filtrar_tenant_cliente(query_clientes, codigos_up)
+    clientes = sorted(
+        {str(fila[0]) for fila in query_clientes.all() if fila[0] is not None}
+    )
+
     return {
         "clientes": clientes,
-        "contenedores": contenedores,
+        "contenedores": _contenedores_legacy(db, codigos_tenant),
     }
 
 
@@ -514,64 +692,80 @@ def listar_facturas_legacy(
     offset: int = 0,
     limit: int = 50,
     codigos_tenant: Optional[List[str]] = None,
+    verificar: bool = True,
 ) -> dict:
-    items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
+    if verificar:
+        asegurar_legacy_en_bd(db)
 
-    if cliente and cliente.strip():
-        cli_norm = cliente.strip().upper()
-        items = [it for it in items if it["cliente_codigo"].upper() == cli_norm]
+    offset = max(int(offset or 0), 0)
+    query = _query_facturas_base(db, codigos_tenant)
+    query = _aplicar_filtros_facturas(
+        query,
+        q=q,
+        cliente=cliente,
+        container=container,
+        fecha_despacho=fecha_despacho,
+        estado_firma=estado_firma,
+    )
 
-    if container and str(container).strip():
-        cont_norm = str(container).strip().upper()
-        items = [
-            it
-            for it in items
-            if any(str(c).upper() == cont_norm for c in it["contenedores"])
-        ]
+    total = int(query.count() or 0)
+    if total == 0:
+        return {"items": [], "total": 0, "offset": offset, "limit": limit}
 
-    if fecha_despacho and fecha_despacho.strip():
-        fecha_norm = fecha_despacho.strip()
-        items = [
-            it
-            for it in items
-            if any(fecha_norm in (d["fecha_despacho"] or "") for d in it["despachos"])
-        ]
-
-    if estado_firma == "con_firma":
-        items = [it for it in items if it["tiene_firma"]]
-    elif estado_firma == "sin_firma":
-        items = [it for it in items if not it["tiene_firma"]]
-
-    if q and q.strip():
-        termino = q.strip().upper()
-        termino_sin_no = termino[3:].strip() if termino.startswith("NO.") else termino
-        filtrados = []
-        for it in items:
-            fac_up = it["numero_factura"].upper()
-            cli_up = it["cliente_codigo"].upper()
-            conts_up = " ".join(str(c).upper() for c in it["contenedores"])
-            fechas_up = " ".join((d["fecha_despacho"] or "").upper() for d in it["despachos"])
-            if (
-                termino in fac_up
-                or (termino_sin_no and termino_sin_no in fac_up)
-                or termino in cli_up
-                or termino in conts_up
-                or termino in fechas_up
-            ):
-                filtrados.append(it)
-        items = filtrados
-
-    total = len(items)
+    query = query.order_by(LegacyFactura.id.desc()).options(
+        selectinload(LegacyFactura.cliente),
+        selectinload(LegacyFactura.despachos),
+    )
     if limit and limit > 0:
-        paginados = items[offset : offset + limit]
+        facturas_orm = query.offset(offset).limit(limit).all()
+    elif offset:
+        facturas_orm = query.offset(offset).all()
     else:
-        paginados = items[offset:] if offset else items
+        facturas_orm = query.all()
+
+    cache_fotos = IndiceFotosClienteCache()
+    items = [enriquecer_factura_orm(f, cache_fotos) for f in facturas_orm]
 
     return {
-        "items": paginados,
+        "items": items,
         "total": total,
         "offset": offset,
         "limit": limit,
+    }
+
+
+def obtener_panel_legacy(
+    db: Session,
+    q: Optional[str] = None,
+    cliente: Optional[str] = None,
+    container: Optional[str] = None,
+    fecha_despacho: Optional[str] = None,
+    estado_firma: Optional[str] = None,
+    offset: int = 0,
+    limit: int = 50,
+    codigos_tenant: Optional[List[str]] = None,
+) -> dict:
+    """Devuelve resumen, filtros y la página de facturas en una sola petición."""
+    asegurar_legacy_en_bd(db)
+    return {
+        "resumen": obtener_resumen_legacy(
+            db=db, codigos_tenant=codigos_tenant, verificar=False
+        ),
+        "filtros": obtener_filtros_legacy(
+            db=db, codigos_tenant=codigos_tenant, verificar=False
+        ),
+        "facturas": listar_facturas_legacy(
+            db=db,
+            q=q,
+            cliente=cliente,
+            container=container,
+            fecha_despacho=fecha_despacho,
+            estado_firma=estado_firma,
+            offset=offset,
+            limit=limit,
+            codigos_tenant=codigos_tenant,
+            verificar=False,
+        ),
     }
 
 
