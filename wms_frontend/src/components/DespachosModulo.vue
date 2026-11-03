@@ -535,7 +535,7 @@ watch(buscarNuevoDebounced, async (texto) => {
     return;
   }
   try {
-    const facturas = await data.buscarFacturasDisponibles(q, 8);
+    const facturas = await data.buscarFacturasDisponibles(q, 20);
     if (seq === seqNuevoDespacho) resultadosNuevoDespacho.value = facturas;
   } catch (error) {
     if (seq === seqNuevoDespacho) resultadosNuevoDespacho.value = [];
@@ -551,7 +551,7 @@ watch(buscarAgregarDebounced, async (texto) => {
     return;
   }
   try {
-    const facturas = await data.buscarFacturasDisponibles(q, 8);
+    const facturas = await data.buscarFacturasDisponibles(q, 20);
     if (seq === seqAgregarDetalle) resultadosAgregarDetalle.value = facturas;
   } catch (error) {
     if (seq === seqAgregarDetalle) resultadosAgregarDetalle.value = [];

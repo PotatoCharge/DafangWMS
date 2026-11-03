@@ -1,9 +1,10 @@
 import os
+import re
 import shutil
 from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
 from app.models import Usuario
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
@@ -31,6 +32,62 @@ class RecepcionMasivaRequest(BaseModel):
     factura_ids: List[int]
 
 ESTADOS_DISPONIBLES_DESPACHO = ("Recibida", "Despacho Parcial", "Llegada Parcial", "En Carga")
+
+_PREFIJO_NUMERO_FACTURA = re.compile(r"^(?:NO\.?|N[°º]\.?)\s*", re.IGNORECASE)
+
+
+def _normalizar_numero_factura(q: Optional[str]) -> str:
+    """Normaliza '487', '0487', 'NO.487' y 'N° 0487' a '487'."""
+    texto = " ".join(str(q or "").strip().split())
+    if not texto:
+        return ""
+    sin_prefijo = _PREFIJO_NUMERO_FACTURA.sub("", texto, count=1).strip()
+    if sin_prefijo.isdigit():
+        return sin_prefijo.lstrip("0") or "0"
+    return sin_prefijo.upper()
+
+
+def _variantes_numero_factura(q_norm: str) -> tuple[str, ...]:
+    """Variantes exactas para números guardados con prefijo textual."""
+    if not q_norm.isdigit():
+        return ()
+    return (
+        q_norm,
+        f"NO.{q_norm}",
+        f"NO {q_norm}",
+        f"N°.{q_norm}",
+        f"N° {q_norm}",
+        f"Nº.{q_norm}",
+        f"Nº {q_norm}",
+    )
+
+
+def _orden_busqueda_facturas(q: Optional[str]):
+    """Prioriza número exacto, luego prefijo, luego 'contiene' y al final el resto.
+
+    Sin esto, buscar '487' devuelve primero todas las facturas del cliente 48793
+    (su código contiene '487') y la factura 487 queda fuera del límite del modal.
+    """
+    q_norm = _normalizar_numero_factura(q)
+    if not q_norm.isdigit():
+        return (FacturaInventario.id.desc(),)
+
+    numero_limpio = func.trim(FacturaInventario.numero_factura)
+    numero_norm = func.ltrim(numero_limpio, "0")
+    prioridad = case(
+        (
+            or_(
+                numero_norm == q_norm,
+                func.upper(numero_limpio).in_(_variantes_numero_factura(q_norm)),
+            ),
+            0,
+        ),
+        (numero_limpio.ilike(f"{q_norm}%", escape="\\"), 1),
+        (numero_limpio.ilike(f"%{q_norm}%", escape="\\"), 2),
+        else_=3,
+    )
+    return (prioridad, FacturaInventario.id.desc())
+
 
 
 def _carga_factura_completa():
@@ -82,7 +139,7 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
 def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
     patron = patron_like(q)
     if patron:
-        query = query.filter(or_(
+        condiciones = [
             FacturaInventario.numero_factura.ilike(patron, escape="\\"),
             FacturaInventario.cliente.has(or_(
                 Cliente.nombre.ilike(patron, escape="\\"),
@@ -90,13 +147,26 @@ def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
             )),
             FacturaInventario.contenedor.has(
                 Contenedor.numero_interno.ilike(patron, escape="\\")
-            ), 
+            ),
             # NUEVA CONDICIÓN: Buscar dentro de la lista de ítems de la factura
             FacturaInventario.items.any(or_(
                 ItemFactura.descripcion_traducida.ilike(patron, escape="\\"),
                 ItemFactura.descripcion_original.ilike(patron, escape="\\")
-            ))
-        ))
+            )),
+        ]
+
+        # '0487', 'NO.487' y '487' deben encontrar la misma factura. No se
+        # reemplaza la búsqueda amplia: solo se añade la variante normalizada.
+        q_norm = _normalizar_numero_factura(q)
+        if q_norm.isdigit():
+            numero_limpio = func.trim(FacturaInventario.numero_factura)
+            condiciones.append(FacturaInventario.numero_factura == q_norm)
+            condiciones.append(func.ltrim(numero_limpio, "0") == q_norm)
+            condiciones.append(
+                func.upper(numero_limpio).in_(_variantes_numero_factura(q_norm))
+            )
+
+        query = query.filter(or_(*condiciones))
     if estado and estado.strip():
         query = query.filter(FacturaInventario.estado_llegada == estado.strip())
     if contenedor and contenedor.strip():
@@ -132,7 +202,7 @@ def obtener_todas_las_facturas(
     total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)
     skip = max(skip, 0)
-    query = query.order_by(FacturaInventario.id.desc()).options(*_carga_factura_completa())
+    query = query.order_by(*_orden_busqueda_facturas(q)).options(*_carga_factura_completa())
     if limite > 0:
         facturas = query.offset(skip).limit(limite).all()
     else:

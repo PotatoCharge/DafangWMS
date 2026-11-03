@@ -274,7 +274,7 @@ export const useDataStore = defineStore('data', {
       return items;
     },
 
-    async buscarFacturasDisponibles(q, limit = 8) {
+    async buscarFacturasDisponibles(q, limit = 20) {
       const { data } = await axios.get(`${API_URL}/api/inventario/facturas`, {
         params: { q: (q || '').trim() || undefined, skip: 0, limit, solo_disponibles: true }
       });
