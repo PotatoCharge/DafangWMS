@@ -32,6 +32,10 @@ class TestAuthCookies(unittest.TestCase):
 
     def setUp(self):
         limiter.reset()
+        # El valor real depende de COOKIE_SAMESITE/.env; el test fija el esperado
+        # para no depender de la configuración local del entorno.
+        self._samesite_original = auth_cookies.COOKIE_SAMESITE
+        auth_cookies.COOKIE_SAMESITE = "lax"
         self.db = nueva_sesion()
         self.db.add(Usuario(
             username="admin",
@@ -52,6 +56,7 @@ class TestAuthCookies(unittest.TestCase):
         app.dependency_overrides.clear()
         self.client.close()
         limiter.reset()
+        auth_cookies.COOKIE_SAMESITE = self._samesite_original
         cerrar_sesion(self.db)
 
     def _set_cookie(self, nombre):

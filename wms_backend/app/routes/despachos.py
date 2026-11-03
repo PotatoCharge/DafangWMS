@@ -3,7 +3,7 @@ import shutil
 import io
 from urllib.parse import quote
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from typing import List, Optional
 import pandas as pd
 import openpyxl
@@ -174,12 +174,26 @@ def historial_despachos(
     skip: int = 0,
     limit: int = 0,
     q: Optional[str] = None,
+    fecha: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
     _sanear_huerfanos_despacho(db)
 
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+
+    if fecha:
+        try:
+            dia = datetime.strptime(fecha.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(400, "Formato de fecha inválido. Use YYYY-MM-DD.")
+
+        inicio = datetime.combine(dia, time.min)
+        query = query.filter(
+            DespachoCamion.fecha >= inicio,
+            DespachoCamion.fecha < inicio + timedelta(days=1),
+        )
+
     patron = patron_like(q)
     if patron:
         DetalleBusqueda = aliased(DetalleDespacho)

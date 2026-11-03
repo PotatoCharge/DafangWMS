@@ -16,13 +16,23 @@
 
     <!-- SUB-VISTA: HISTORIAL -->
     <div v-if="subVistaDespachos === 'historial'" class="fade-in">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 10px;">
-        <p class="text-slate" style="margin: 0;">Lista de todos los camiones y retiros procesados.</p>
-        <div style="flex: 1; max-width: 400px; position: relative;">
-          <input type="text" v-model="filtroHistorialDespachos" placeholder="🔍 Buscar N° Factura, Código o Fecha..." class="text-input" style="width: 100%; border-color: #0ea5e9; font-weight: 500;" />
+      <div class="historial-filtros">
+        <div class="filtros-fecha">
+          <button class="btn-outline" title="Día anterior" @click="moverDia(-1)">◀</button>
+          <CalendarioSelector v-model="fechaHistorial" />
+          <button class="btn-outline" title="Día siguiente" @click="moverDia(1)">▶</button>
+          <button class="btn-outline" @click="fechaHistorial = obtenerFechaLocalHoy()">Hoy</button>
+          <button v-if="fechaHistorial" class="btn-outline" @click="fechaHistorial = ''">Ver todos</button>
+        </div>
+        <div class="filtros-busqueda">
+          <input type="text" v-model="filtroHistorialDespachos" placeholder="🔍 Buscar N° Factura, Código o Cliente..." class="text-input" style="width: 100%; border-color: #0ea5e9; font-weight: 500;" />
           <button v-if="filtroHistorialDespachos" @click="filtroHistorialDespachos = ''" class="btn-link" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: #ef4444; font-size: 18px;">✖</button>
         </div>
       </div>
+      <p class="resumen-historial">
+        {{ fechaHistorial ? `Mostrando despachos del ${fechaHistorialTexto}` : 'Mostrando todos los despachos' }}
+        <span v-if="historialTotal" class="text-muted">· {{ historialTotal }} registro(s)</span>
+      </p>
       
       <div class="table-responsive">
         <table class="items-table mobile-card-table">
@@ -42,7 +52,7 @@
                   </span>
                 </div>
               </td>
-              <td data-label="Fecha">{{ despacho.fecha }} <span class="text-muted">{{ despacho.hora }}</span></td>
+              <td data-label="Fecha">{{ formatearFecha(despacho.fecha) }} <span class="text-muted">{{ despacho.hora }}</span></td>
               <td data-label="Responsable"><span class="badge badge-info">{{ despacho.responsable }}</span></td>
               <td data-label="Cajas Movidas" class="font-bold text-center text-emerald text-lg">{{ despacho.total_cajas }}</td>
               <td data-label="Estado">
@@ -58,7 +68,9 @@
               </td>
             </tr>
             <tr v-if="historialDespachosFiltrado.length === 0">
-              <td colspan="6" class="text-center text-muted" style="padding: 20px;">No hay despachos registrados o que coincidan con la búsqueda.</td>
+              <td colspan="6" class="text-center text-muted" style="padding: 20px;">
+                {{ fechaHistorial ? `No hay despachos para el ${fechaHistorialTexto}.` : 'No hay despachos registrados o que coincidan con la búsqueda.' }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -138,7 +150,7 @@
               </button>
             </div>
             <p style="margin: 6px 0 0 0; color: #0c4a6e;">
-              Resp: <strong>{{ detalleDespachoActual.responsable }}</strong> | Ruta: <strong>{{ detalleDespachoActual.ruta || 'N/A' }}</strong> | Fecha: <strong>{{ detalleDespachoActual.fecha }}</strong> ({{ detalleDespachoActual.hora }})
+              Resp: <strong>{{ detalleDespachoActual.responsable }}</strong> | Ruta: <strong>{{ detalleDespachoActual.ruta || 'N/A' }}</strong> | Fecha: <strong>{{ formatearFecha(detalleDespachoActual.fecha) }}</strong> ({{ detalleDespachoActual.hora }})
             </p>
           </div>
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
@@ -281,7 +293,9 @@
     <div v-if="subVistaDespachos === 'balance'" class="fade-in">
       <div style="background: #f8fafc; border: 1px dashed #cbd5e1; padding: 30px; border-radius: 12px; text-align: center; max-width: 600px; margin: 0 auto;">
         <h3 style="margin-top: 0; color: #0f172a;">Generar Cierre y Balance del Día</h3>
-        <input type="date" v-model="fechaBalance" class="text-input" style="max-width: 200px; padding: 12px; font-size: 16px; margin-bottom: 15px;" />
+        <div style="margin-bottom: 15px;">
+          <CalendarioSelector v-model="fechaBalance" texto-vacio="Elegir fecha" />
+        </div>
         <a v-if="fechaBalance" :href="getDescargaUrl(`/api/despachos/balance/${fechaBalance}/excel`)" target="_blank" class="btn-success w-full" style="padding: 12px 20px; text-decoration: none; display: inline-block;">📊 Exportar Excel de Cierre</a>
       </div>
     </div>
@@ -335,6 +349,7 @@ import { useDebouncedValue } from '../composables/useDebouncedValue';
 import axios from 'axios';
 import TarjetaFactura from './TarjetaFactura.vue'; 
 import Paginador from './Paginador.vue';
+import CalendarioSelector from './CalendarioSelector.vue';
 
 const data = useDataStore();
 const {
@@ -365,17 +380,51 @@ const obtenerFechaLocalHoy = () => {
 const subVistaDespachos = ref('historial'); 
 const filtroHistorialDespachos = ref(data.historialFiltros.q || '');
 const filtroHistorialDespachosDebounced = useDebouncedValue(filtroHistorialDespachos, 250);
+const fechaHistorial = ref(data.historialFiltros.fecha || '');
+
+const formatearFecha = (fechaISO) => {
+  if (!fechaISO || fechaISO === 'N/A') return fechaISO || 'N/A';
+  const [anio, mes, dia] = fechaISO.split('-');
+  return `${dia}/${mes}/${anio}`;
+};
+
+const fechaHistorialTexto = computed(() => formatearFecha(fechaHistorial.value));
+
+const fijarFechaHistorial = (fecha) => {
+  if (!fecha) return;
+  // Sincroniza el store antes de que el padre recargue para evitar que una
+  // petición con el filtro anterior sobrescriba la lista.
+  data.actualizarFechaHistorial(fecha);
+  fechaHistorial.value = fecha;
+};
+
+const moverDia = (delta) => {
+  const base = fechaHistorial.value
+    ? (() => {
+        const [anio, mes, dia] = fechaHistorial.value.split('-').map(Number);
+        return new Date(anio, mes - 1, dia);
+      })()
+    : new Date();
+
+  base.setDate(base.getDate() + delta);
+  fechaHistorial.value = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+};
 
 const recargarHistorial = (page = historialPagina.value) => {
   return data.cargarHistorial({
     page,
-    q: filtroHistorialDespachos.value
+    q: filtroHistorialDespachos.value,
+    fecha: fechaHistorial.value
   }).catch((error) => {
     console.error('Error cargando historial de despachos:', error);
   });
 };
 
 watch(filtroHistorialDespachosDebounced, () => {
+  recargarHistorial(1);
+});
+
+watch(fechaHistorial, () => {
   recargarHistorial(1);
 });
 
@@ -599,6 +648,8 @@ const procesarCrearDespacho = async () => {
     }
 
     cajasADespachar.value = [];
+    // Al volver al historial, mostrar el día del viaje recién creado.
+    fijarFechaHistorial(formDespacho.value.fecha);
     await irADetalleDespacho(codigo, false);
     emit('recargar');
   } catch (err) {
@@ -677,6 +728,8 @@ const guardarEdicionDespacho = async () => {
       chofer_id: esRetiro ? null : formEditarDespacho.value.chofer_id
     });
     editandoDatosDespacho.value = false;
+    // Si cambió la fecha, el historial debe quedar en el nuevo día.
+    fijarFechaHistorial(formEditarDespacho.value.fecha);
     await irADetalleDespacho(detalleDespachoActual.value.codigo_despacho, false);
     emit('recargar');
   } catch (err) { alert(err.response?.data?.detail || "Error al actualizar los datos del despacho."); } 
@@ -780,3 +833,42 @@ const subirFirma = async (event) => {
   }
 };
 </script>
+
+<style scoped>
+.historial-filtros {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.filtros-fecha {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filtros-busqueda {
+  flex: 1;
+  min-width: 260px;
+  max-width: 420px;
+  position: relative;
+}
+
+.resumen-historial {
+  margin: 0 0 12px 0;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .filtros-busqueda {
+    max-width: none;
+    width: 100%;
+  }
+}
+</style>

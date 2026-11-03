@@ -4,6 +4,11 @@ import { API_URL } from '../config';
 
 const POR_PAGINA = 20;
 
+const fechaHoyISO = () => {
+  const hoy = new Date();
+  return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+};
+
 const respuestaPaginada = (data, limite) => {
   if (Array.isArray(data)) {
     return { items: data, total: data.length, skip: 0, limit: data.length || limite };
@@ -57,7 +62,7 @@ export const useDataStore = defineStore('data', {
     historialTotal: 0,
     historialPagina: 1,
     historialPorPagina: POR_PAGINA,
-    historialFiltros: { q: '' },
+    historialFiltros: { q: '', fecha: fechaHoyISO() },
     cargandoHistorial: false,
     historialCargado: false,
     historialSeq: 0,
@@ -184,15 +189,31 @@ export const useDataStore = defineStore('data', {
       }
     },
 
-    async cargarHistorial({ page, limit, q } = {}) {
+    actualizarFechaHistorial(fecha) {
+      this.historialFiltros = { ...this.historialFiltros, fecha };
+    },
+
+    async cargarHistorial({ page, limit, q, fecha } = {}) {
       const pagina = page ?? this.historialPagina;
       const tamano = limit ?? this.historialPorPagina;
-      const filtros = { q: q ?? this.historialFiltros.q };
+      const filtros = {
+        q: q ?? this.historialFiltros.q,
+        fecha: fecha ?? this.historialFiltros.fecha
+      };
       const seq = ++this.historialSeq;
+      // Sincroniza los filtros antes de la petición: si otro consumidor
+      // recarga el historial sin parámetros mientras esta carga está en
+      // vuelo, debe usar el filtro nuevo y no el anterior.
+      this.historialFiltros = filtros;
       this.cargandoHistorial = true;
       try {
         const { data } = await axios.get(`${API_URL}/api/despachos/historial`, {
-          params: { skip: (pagina - 1) * tamano, limit: tamano, q: filtros.q || undefined }
+          params: {
+            skip: (pagina - 1) * tamano,
+            limit: tamano,
+            q: filtros.q || undefined,
+            fecha: filtros.fecha || undefined
+          }
         });
         if (seq !== this.historialSeq) return null;
 
@@ -201,7 +222,6 @@ export const useDataStore = defineStore('data', {
         this.historialTotal = total;
         this.historialPagina = pagina;
         this.historialPorPagina = limite;
-        this.historialFiltros = filtros;
         this.historialCargado = true;
 
         if (items.length === 0 && total > 0 && pagina > 1) {

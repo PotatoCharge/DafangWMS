@@ -181,6 +181,25 @@ class TestPaginacionBusqueda(unittest.TestCase):
         self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="2026-01")["total"], 1)
         self.assertEqual(historial_despachos(db=self.db, current_user=self.admin, limit=20, q="B1")["total"], 2)
 
+        # Filtro exacto por día (selector de calendario del frontend).
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.admin, limit=20, fecha="2026-01-15")["total"],
+            1,
+        )
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.admin, limit=20, fecha="2026-01-16")["total"],
+            0,
+        )
+        self.assertEqual(
+            historial_despachos(
+                db=self.db, current_user=self.admin, limit=20, fecha="2026-01-15", q="D-A1"
+            )["total"],
+            1,
+        )
+        with self.assertRaises(HTTPException) as ctx:
+            historial_despachos(db=self.db, current_user=self.admin, fecha="15/01/2026")
+        self.assertEqual(ctx.exception.status_code, 400)
+
     def test_despachos_busqueda_no_filtra_facturas_ajenas_al_tenant(self):
         resultado = historial_despachos(db=self.db, current_user=self.tenant_a, limit=20)
         self.assertEqual(resultado["total"], 2)
@@ -195,6 +214,15 @@ class TestPaginacionBusqueda(unittest.TestCase):
         )
         self.assertEqual(
             historial_despachos(db=self.db, current_user=self.tenant_a, limit=20, q="D-B1")["total"],
+            0,
+        )
+        # El filtro por fecha no debe saltarse el aislamiento multi-tenant.
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.tenant_a, limit=20, fecha="2026-01-15")["total"],
+            1,
+        )
+        self.assertEqual(
+            historial_despachos(db=self.db, current_user=self.tenant_a, limit=20, fecha="2026-02-20")["total"],
             0,
         )
 

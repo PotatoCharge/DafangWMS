@@ -99,6 +99,7 @@ SECRET_KEY="cadena_aleatoria_larga_y_estable"
 SETUP_TOKEN="otra_cadena_aleatoria_larga"
 CORS_ORIGINS="https://dafang.felgve.com"
 COOKIE_SECURE="true"
+COOKIE_SAMESITE="lax"
 ```
 
 Generar secretos:
@@ -108,6 +109,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 - `COOKIE_SECURE="true"` es obligatorio en producción (HTTPS).
+- `COOKIE_SAMESITE="lax"` funciona cuando Caddy sirve frontend y API en el mismo dominio. Si frontend y backend están en dominios distintos, usa `none` (siempre con `COOKIE_SECURE=true`).
 - No cambies `SECRET_KEY` entre reinicios: invalida todas las sesiones.
 - No agregues `http://localhost:5173` a `CORS_ORIGINS` en producción.
 
