@@ -1,5 +1,4 @@
 import os
-import shutil
 import io
 from urllib.parse import quote
 from uuid import uuid4
@@ -29,6 +28,10 @@ router = APIRouter(
     prefix="/api/despachos",
     tags=["Despachos y Salidas"]
 )
+
+# Fotografías de guía firmada que llegan desde el celular.
+MAX_FIRMA_BYTES = 15 * 1024 * 1024  # 15 MB
+EXTENSIONES_FIRMA = {"jpg", "jpeg", "png", "webp"}
 
 
 class ChoferBase(BaseModel):
@@ -326,6 +329,9 @@ def obtener_detalle_despacho(
                 "cajas_enviadas": det.cajas_enviadas,
                 "max_disponible": det.factura.cantidad_recibida - (det.factura.cantidad_despachada or 0) + det.cajas_enviadas,
                 "estado_factura": det.factura.estado_llegada,
+                # Estado de la firma sin revelar la ruta del archivo: permite a
+                # cualquier operador ver qué falta firmar aunque no tenga ver_firmas.
+                "tiene_firma": bool(getattr(det, 'foto_firma_url', None)),
                 "foto_firma": getattr(det, 'foto_firma_url', None) if ver_firmas else None,
                 "notas_faltante": getattr(det.factura, 'notas_faltante', None)
             } for det in detalles_visibles
@@ -579,18 +585,56 @@ async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Se
     cliente_limpio = "".join(c for c in str(cod_cli) if c.isalnum() or c in " -_").strip() or "cliente"
     factura_limpia = "".join(c for c in str(factura.numero_factura) if c.isalnum() or c in " -_").strip() or "factura"
 
+    # Validación de la foto que llega del celular. Se hace antes de crear
+    # carpetas o tocar el archivo anterior: un envío rechazado no deja rastro.
+    ext = file.filename.split(".")[-1].lower() if (file.filename and "." in file.filename) else "jpg"
+    if ext not in EXTENSIONES_FIRMA:
+        raise HTTPException(
+            status_code=415,
+            detail="Formato no admitido: sube una foto JPG, PNG o WEBP.",
+        )
+
+    tamano = getattr(file, "size", None)
+    if tamano is not None and tamano <= 0:
+        raise HTTPException(status_code=400, detail="El archivo está vacío.")
+    if tamano is not None and tamano > MAX_FIRMA_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"El archivo supera el máximo de {MAX_FIRMA_BYTES // (1024 * 1024)} MB.",
+        )
+
     base_path = os.path.join("static", "images", cliente_limpio, factura_limpia, "firmas")
     os.makedirs(base_path, exist_ok=True)
 
-    if getattr(detalle, "foto_firma_url", None):
-        borrar_foto_segura(detalle.foto_firma_url)
-
-    ext = file.filename.split(".")[-1].lower() if (file.filename and "." in file.filename) else "jpg"
+    ruta_anterior = getattr(detalle, "foto_firma_url", None)
     nombre_archivo = f"FIRMA_CAMION_{detalle_id}_{uuid4().hex[:8]}.{ext}"
     ruta_fisica = os.path.join(base_path, nombre_archivo)
 
-    with open(ruta_fisica, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    # Copia por bloques con contador: si el navegador no informa el tamaño,
+    # el límite se sigue aplicando y no se deja un archivo a medias en disco.
+    copiados = 0
+    try:
+        with open(ruta_fisica, "wb") as buffer:
+            while True:
+                trozo = file.file.read(1024 * 1024)
+                if not trozo:
+                    break
+                copiados += len(trozo)
+                if copiados > MAX_FIRMA_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"El archivo supera el máximo de {MAX_FIRMA_BYTES // (1024 * 1024)} MB.",
+                    )
+                buffer.write(trozo)
+        if copiados == 0:
+            raise HTTPException(status_code=400, detail="El archivo está vacío.")
+    except Exception:
+        if os.path.exists(ruta_fisica):
+            os.remove(ruta_fisica)
+        raise
+
+    if ruta_anterior:
+        borrar_foto_segura(ruta_anterior)
 
     ruta_web = ruta_fisica.replace("\\", "/")
     detalle.foto_firma_url = ruta_web

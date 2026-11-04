@@ -201,13 +201,19 @@
       </div>
 
       <!-- TABLA DE FACTURAS EN EL VIAJE -->
-      <h3 style="margin-top:0; color:#0f172a;">Facturas en este viaje ({{ detalleDespachoActual.detalles.length }})</h3>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;">
+        <h3 style="margin: 0; color:#0f172a;">Facturas en este viaje ({{ detalleDespachoActual.detalles.length }})</h3>
+        <span class="badge" :class="firmasPendientes === 0 ? 'badge-success' : 'badge-warning'">
+          ✍️ Firmas: {{ firmasFirmadas }}/{{ detalleDespachoActual.detalles.length }}
+        </span>
+      </div>
+      <div v-if="mensajeFirma" class="firma-msg" :class="mensajeFirmaError ? 'err' : 'ok'">{{ mensajeFirma }}</div>
       <div class="table-responsive">
         <table class="items-table mobile-card-table">
           <thead><tr><th>Cliente</th><th>Factura</th><th>Contenedor</th><th>Cajas Enviadas</th><th>Acciones de Viaje</th><th v-if="detalleDespachoActual.estado === 'En Carga'">Eliminar</th></tr></thead>
           <tbody>
             <template v-for="det in detalleDespachoActual.detalles" :key="det.detalle_id">
-              <tr>
+              <tr :class="{ 'fila-firmada': Boolean(det.tiene_firma || det.foto_firma) }">
                 <td data-label="Cliente" class="font-bold highlight-blue clickable-text" @click="$emit('ir-cliente', det.codigo_cliente || det.cliente)">
                   {{ det.cliente }} <span v-if="det.codigo_cliente" style="font-size: 12px; color: #0284c7;">(Cód: {{ det.codigo_cliente }})</span>
                 </td>
@@ -226,7 +232,27 @@
                   <strong v-else class="text-lg text-emerald">{{ det.cajas_enviadas }}</strong>
                 </td>
                 <td data-label="Acciones de Viaje">
-                  <button v-if="permisos.editar" class="btn-outline btn-sm" style="background:#fef08a; border-color:#eab308; margin-right: 5px;" @click="abrirModalFirma(det.detalle_id, det.numero_factura, det.contenedor)">✍️ Firma</button>
+                  <span class="badge firma-chip" :class="(det.tiene_firma || det.foto_firma) ? 'badge-success' : 'badge-warning'">
+                    {{ subiendoFirmaId === det.detalle_id ? '⏳ Subiendo…' : ((det.tiene_firma || det.foto_firma) ? '✅ Firmada' : '⏳ Pendiente') }}
+                  </span>
+                  <button
+                    v-if="permisos.editar"
+                    class="btn-firmar-camara"
+                    :disabled="subiendoFirmaId !== null"
+                    title="Abrir la cámara y tomar la foto de la firma"
+                    @click="firmarConCamara(det)"
+                  >
+                    {{ subiendoFirmaId === det.detalle_id ? '⏳ Subiendo…' : ((det.tiene_firma || det.foto_firma) ? '🔄 Reemplazar' : '📸 Firmar') }}
+                  </button>
+                  <button
+                    v-if="permisos.editar"
+                    class="btn-firmar-galeria"
+                    :disabled="subiendoFirmaId !== null"
+                    title="Elegir una foto de la galería"
+                    @click="firmarConGaleria(det)"
+                  >
+                    🖼️
+                  </button>
                   <button v-if="permisos.editar" class="btn-outline btn-sm" style="background:#f1f5f9; border-color:#cbd5e1; margin-right: 5px;" @click="abrirModalNota(det.factura_id, det.numero_factura, det.notas_faltante)">📝 Nota</button>
                   <button v-if="det.foto_firma && permisos.ver_firmas" class="btn-outline btn-sm" @click="$emit('abrir-modal', det.foto_firma)">📷 Ver Firma</button>
                 </td>
@@ -313,20 +339,12 @@
       </div>
     </div>
 
-    <div v-if="modalFirmaAbierto" class="modal-overlay" @click="cerrarModalFirma">
-      <div class="modal-content form-modal" @click.stop style="width: 400px; max-width: 95%;">
-        <button class="modal-close" @click="cerrarModalFirma">✖</button>
-        <h3 style="margin-top: 0;">✍️ Adjuntar Guía Firmada</h3>
-        <p class="text-slate">
-          Factura: <strong>{{ facturaFirmaActual_Numero }}</strong>
-          <span v-if="facturaFirmaActual_Contenedor" style="display:block; font-size:12px; color:#64748b;">
-            Contenedor: <strong>{{ facturaFirmaActual_Contenedor }}</strong>
-          </span>
-        </p>
-        <input type="file" @change="subirFirma" accept="image/*, application/pdf" class="text-input mt-10" />
-        <div v-if="cargandoFirma" style="text-align:center; color:#0ea5e9; font-weight:bold; margin-top:10px;">Subiendo archivo...</div>
-      </div>
-    </div>
+    <!-- Inputs reales para la firma: uno abre la cámara y otro la galería.
+         Van ocultos visualmente (no con display:none, porque iOS no abre la
+         cámara desde un input que no se renderiza). El destino se fija al
+         pulsar el botón de cada factura. -->
+    <input ref="inputCamara" class="input-oculto" type="file" accept="image/*" capture="environment" @change="onArchivoElegido">
+    <input ref="inputGaleria" class="input-oculto" type="file" accept="image/*" @change="onArchivoElegido">
 
     <div v-if="modalNotaAbierto" class="modal-overlay" @click="cerrarModalNota">
       <div class="modal-content form-modal" @click.stop style="width: 400px; max-width: 95%;">
@@ -482,11 +500,20 @@ const codigoDespachoGenerado = ref('');
 const cargandoDespacho = ref(false);
 const formDespacho = ref({ chofer_id: '', ruta: '', retiro_cliente: false, fecha: obtenerFechaLocalHoy() });
 
-const modalFirmaAbierto = ref(false);
-const facturaFirmaActual_Numero = ref('');
-const facturaFirmaActual_DetalleId = ref(null); 
-const facturaFirmaActual_Contenedor = ref('');
-const cargandoFirma = ref(false);
+const mensajeFirma = ref('');
+const mensajeFirmaError = ref(false);
+const subiendoFirmaId = ref(null);          // detalle_id que se está subiendo
+const firmaObjetivoDetalleId = ref(null);   // factura a la que apunta la foto elegida
+const inputCamara = ref(null);
+const inputGaleria = ref(null);
+let temporizadorMensajeFirma = null;
+
+const firmasFirmadas = computed(() =>
+  (detalleDespachoActual.value?.detalles || []).filter(d => d.tiene_firma || d.foto_firma).length
+);
+const firmasPendientes = computed(() =>
+  (detalleDespachoActual.value?.detalles || []).length - firmasFirmadas.value
+);
 
 const modalNotaAbierto = ref(false);
 const notaActualId = ref(null);
@@ -794,42 +821,68 @@ const eliminarDespachoCompleto = async (codigo) => {
   }
 };
 
-const abrirModalFirma = (detalle_id, numero_factura, contenedor) => {
-  facturaFirmaActual_DetalleId.value = detalle_id;
-  facturaFirmaActual_Numero.value = numero_factura;
-  facturaFirmaActual_Contenedor.value = contenedor || '';
-  modalFirmaAbierto.value = true;
-};
-const cerrarModalFirma = () => {
-  modalFirmaAbierto.value = false;
-  facturaFirmaActual_DetalleId.value = null;
-  facturaFirmaActual_Numero.value = '';
-  facturaFirmaActual_Contenedor.value = '';
+// La firma se sube desde la propia fila: un toque abre la cámara y el botón
+// de la galería queda al lado, sin pantallas intermedias.
+const mostrarMensajeFirma = (texto, esError) => {
+  clearTimeout(temporizadorMensajeFirma);
+  mensajeFirma.value = texto;
+  mensajeFirmaError.value = Boolean(esError);
+  temporizadorMensajeFirma = setTimeout(() => {
+    mensajeFirma.value = '';
+    mensajeFirmaError.value = false;
+  }, esError ? 9000 : 5000);
 };
 
-const subirFirma = async (event) => {
-  const file = event.target.files[0];
-  if (!file || !facturaFirmaActual_DetalleId.value) return; 
-  
-  cargandoFirma.value = true;
+const iniciarFirma = (det, entrada) => {
+  if (!det || subiendoFirmaId.value !== null) return;
+  firmaObjetivoDetalleId.value = det.detalle_id;
+  // Abrir el selector dentro del mismo gesto del usuario: obligatorio en iOS.
+  entrada.value?.click();
+};
+
+const firmarConCamara = (det) => iniciarFirma(det, inputCamara);
+const firmarConGaleria = (det) => iniciarFirma(det, inputGaleria);
+
+const onArchivoElegido = (event) => {
+  const archivo = event.target.files?.[0];
+  // Se limpia siempre: sin esto, reintentar con la misma foto no dispara @change.
+  event.target.value = '';
+  const detalleId = firmaObjetivoDetalleId.value;
+  firmaObjetivoDetalleId.value = null;
+  if (!archivo || !detalleId) return;
+  subirFirma(detalleId, archivo);
+};
+
+const subirFirma = async (detalleId, archivo) => {
+  if (!archivo || !detalleId || subiendoFirmaId.value !== null) return;
+
+  subiendoFirmaId.value = detalleId;
   const formData = new FormData();
-  formData.append('file', file);
+  formData.append('file', archivo);
   try {
-    await axios.post(
-      `${props.backendUrl}/api/despachos/subir-firma-detalle/${facturaFirmaActual_DetalleId.value}`,
+    const res = await axios.post(
+      `${props.backendUrl}/api/despachos/subir-firma-detalle/${detalleId}`,
       formData,
       { headers: { 'Content-Type': 'multipart/form-data' } }
     );
-    cerrarModalFirma();
-    alert("¡Firma guardada correctamente!");
-    emit('recargar');
-    if (subVistaDespachos.value === 'detalle_despacho') {
-      await irADetalleDespacho(detalleDespachoActual.value.codigo_despacho, false);
+
+    // Actualización en sitio: la fila se pinta verde sin recargar el despacho.
+    const detalle = (detalleDespachoActual.value?.detalles || []).find(d => d.detalle_id === detalleId);
+    if (detalle) {
+      detalle.tiene_firma = true;
+      detalle.foto_firma = res.data?.ruta_foto || detalle.foto_firma;
+      mostrarMensajeFirma(`✅ Firma guardada en la factura ${detalle.numero_factura}.`, false);
+    } else {
+      mostrarMensajeFirma('✅ Firma guardada.', false);
     }
+    emit('recargar');
   } catch (err) {
-    alert(err.response?.data?.detail || "Error al subir la firma.");
+    mostrarMensajeFirma(
+      err.response?.data?.detail || 'No se pudo subir la firma. Revisa la conexión e inténtalo otra vez.',
+      true
+    );
   } finally {
-    cargandoFirma.value = false;
+    subiendoFirmaId.value = null;
   }
 };
 </script>
@@ -863,6 +916,102 @@ const subirFirma = async (event) => {
   color: #475569;
   font-size: 13px;
   font-weight: 600;
+}
+
+/* --- Firma desde el celular, directamente en la fila --- */
+.btn-firmar-camara {
+  background: #fef08a;
+  border: 1px solid #eab308;
+  color: #0f172a;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-right: 5px;
+  white-space: nowrap;
+}
+.btn-firmar-camara:hover:not(:disabled) { background: #fde047; }
+.btn-firmar-camara:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.btn-firmar-galeria {
+  background: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  color: #075985;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-right: 5px;
+  white-space: nowrap;
+}
+.btn-firmar-galeria:hover:not(:disabled) { background: #bae6fd; }
+.btn-firmar-galeria:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Factura ya firmada: solo contorno verde, sin rellenar la fila.
+   Escritorio: línea superior e inferior + barra verde a la izquierda.
+   Móvil: borde completo cuando la tabla se vuelve tarjeta. */
+.fila-firmada td {
+  border-top: 1px solid #10b981;
+  border-bottom: 1px solid #10b981;
+}
+.fila-firmada td:first-child {
+  box-shadow: inset 4px 0 0 #10b981;
+}
+.fila-firmada td:last-child {
+  border-right: 1px solid #10b981;
+}
+
+.input-oculto {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.firma-msg {
+  margin: 0 0 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.firma-msg.ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.firma-msg.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+
+.firma-chip {
+  font-size: 11px;
+  font-weight: 700;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  /* Cada fila es una tarjeta: solo el borde verde, el interior queda blanco. */
+  .mobile-card-table tr.fila-firmada {
+    border: 2px solid #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12);
+  }
+  .mobile-card-table tr.fila-firmada td {
+    border-top: none;
+    border-right: none;
+    border-left: none;
+    border-bottom: 1px dashed #e2e8f0;
+    box-shadow: none;
+  }
+  .mobile-card-table tr.fila-firmada td:last-child {
+    border-bottom: none;
+    border-right: none;
+  }
+
+  .btn-firmar-camara,
+  .btn-firmar-galeria {
+    min-height: 42px;
+    font-size: 15px;
+  }
 }
 
 @media (max-width: 768px) {

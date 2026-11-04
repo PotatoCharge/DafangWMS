@@ -27,6 +27,8 @@ wms_backend/static/images/*
 wms_backend/static/Facturas_Firmadas/*
 !wms_backend/static/Facturas_Firmadas/.gitkeep
 wms_backend/static/gestor_despachos.db*
+# Base SQLite local usada por la demo de subida de firma
+wms_backend/demo.db*
 DAFAN PROGRAMA/
 
 # Logs y temporales
