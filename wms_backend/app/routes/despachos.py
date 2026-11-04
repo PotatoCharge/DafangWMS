@@ -75,6 +75,100 @@ def _texto_pdf(valor):
     return str(valor or "").encode("latin-1", "replace").decode("latin-1")
 
 
+# --- PDF: fuentes con chino y reparto de la tabla en la hoja ---
+PDF_MARGEN_INFERIOR = 12.0      # mm
+PDF_ALTO_FILA_MAX = 10.0        # mm, fila cómoda
+PDF_ALTO_FILA_MIN = 5.0         # mm, fila compacta pero legible
+PDF_ALTO_TOTAL_FIRMAS = 87.0    # fila de total + bloque de firmas
+
+_FUENTE_CJK_CACHE = None
+
+
+def _es_latin1(valor):
+    try:
+        str(valor or "").encode("latin-1")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _alto_fila_pdf(espacio_disponible, total_filas):
+    """Reparte el alto de la hoja entre las filas de la tabla del PDF.
+
+    Devuelve una altura entre PDF_ALTO_FILA_MIN y PDF_ALTO_FILA_MAX para que
+    quepa la mayor cantidad de filas posible en la primera página.
+    """
+    if total_filas <= 0:
+        return PDF_ALTO_FILA_MAX
+    proporcion = espacio_disponible / total_filas
+    return round(max(PDF_ALTO_FILA_MIN, min(PDF_ALTO_FILA_MAX, proporcion)), 1)
+
+
+def _codigo_cliente_detalle(detalle):
+    if detalle and detalle.factura and detalle.factura.cliente:
+        return detalle.factura.cliente.codigo_cliente or "N/A"
+    return "N/A"
+
+
+def _variante_negrita(ruta):
+    candidata = ruta.replace("Regular", "Bold")
+    return candidata if candidata != ruta and os.path.isfile(candidata) else None
+
+
+def _indice_cara_china(ruta):
+    """En un TTC (varias caras) elige la variante de chino simplificado."""
+    if not ruta.lower().endswith(".ttc"):
+        return 0
+    try:
+        from fontTools.ttLib import TTCollection
+
+        coleccion = TTCollection(ruta, lazy=True)
+        for indice, fuente in enumerate(coleccion.fonts):
+            nombres = " ".join(
+                registro.toUnicode()
+                for registro in fuente["name"].names
+                if registro.nameID in (1, 4)
+            )
+            if " SC" in nombres or "Simplified" in nombres:
+                return indice
+    except Exception:
+        pass
+    return 0
+
+
+def _buscar_fuente_cjk():
+    """Busca una fuente con ideogramas chinos para el PDF.
+
+    Las fuentes core de fpdf2 solo cubren latin-1, por eso los nombres chinos
+    se imprimían como "???". Se usa una fuente del sistema si está instalada
+    (paquete fonts-noto-cjk) o la indicada en PDF_FUENTE_CJK.
+    Devuelve (ruta, índice_de_cara, ruta_negrita|None) o None.
+    """
+    global _FUENTE_CJK_CACHE
+    if _FUENTE_CJK_CACHE is not None:
+        return _FUENTE_CJK_CACHE or None
+
+    candidatos = []
+    configurada = (os.getenv("PDF_FUENTE_CJK") or "").strip()
+    if configurada:
+        candidatos.append(configurada)
+    candidatos.extend([
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+    ])
+
+    for ruta in candidatos:
+        if not os.path.isfile(ruta):
+            continue
+        _FUENTE_CJK_CACHE = (ruta, _indice_cara_china(ruta), _variante_negrita(ruta))
+        return _FUENTE_CJK_CACHE
+
+    _FUENTE_CJK_CACHE = ()
+    return None
+
+
 class ChoferBase(BaseModel):
     nombre: str
     cedula_placa: Optional[str] = None
@@ -867,6 +961,7 @@ def exportar_pdf(
 
     pdf = FPDF()
     pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=PDF_MARGEN_INFERIOR)
 
     pdf.set_font("helvetica", 'B', 16)
     pdf.cell(0, 10, "CONTROL DE SALIDA DE MERCANCÍA", align='C', **NL)
@@ -884,43 +979,90 @@ def exportar_pdf(
     pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
     pdf.ln(5)
 
-    pdf.set_fill_color(211, 211, 211)
-    pdf.cell(50, 10, "Cliente", border=1, align='C', fill=True, **SAME)
-    pdf.cell(50, 10, "Nº Factura", border=1, align='C', fill=True, **SAME)
-    pdf.cell(50, 10, "Container", border=1, align='C', fill=True, **SAME)
-    pdf.cell(40, 10, "Cantidad", border=1, align='C', fill=True, **NL)
+    # --- Tabla de facturas: se reparte el alto de la hoja y se repite la
+    # cabecera si el listado pasa a la siguiente página ---
+    def _cabecera_tabla():
+        pdf.set_font("helvetica", 'B', 10)
+        pdf.set_fill_color(211, 211, 211)
+        pdf.cell(50, 9, "Cliente", border=1, align='C', fill=True, **SAME)
+        pdf.cell(50, 9, "Nº Factura", border=1, align='C', fill=True, **SAME)
+        pdf.cell(50, 9, "Container", border=1, align='C', fill=True, **SAME)
+        pdf.cell(40, 9, "Cantidad", border=1, align='C', fill=True, **NL)
 
-    pdf.set_font("helvetica", size=11)
-    total_cajas = 0
     detalles_pdf = _detalles_agrupados_por_cliente([
         det for det in (despacho.detalles or [])
         if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
     ])
+    total_grupos = len({_codigo_cliente_detalle(det) for det in detalles_pdf})
 
+    _cabecera_tabla()
+
+    # Altura de fila: el espacio libre (ya descontada la cabecera) se reparte
+    # entre todas las filas para meter la mayor cantidad posible antes de
+    # saltar de página.
+    espacio_disponible = pdf.h - pdf.b_margin - pdf.get_y() - PDF_ALTO_TOTAL_FIRMAS
+    total_filas = len(detalles_pdf) + total_grupos
+    alto_fila = _alto_fila_pdf(espacio_disponible, total_filas)
+    tam_fuente_fila = 11 if alto_fila >= 8 else 9
+
+    pdf.set_font("helvetica", size=tam_fuente_fila)
+
+    total_cajas = 0
     cliente_actual = None
+    fuente_cjk = None  # se resuelve solo si aparece un nombre no latino
+
     for detalle in detalles_pdf:
-        cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
-        # Separador de grupo: cada cliente arranca con su propia fila.
-        if cliente_val != cliente_actual:
+        cliente_val = _codigo_cliente_detalle(detalle)
+        es_nuevo_grupo = cliente_val != cliente_actual
+
+        # Un cambio de cliente necesita dos filas: el separador y al menos una factura.
+        alto_necesario = alto_fila * (2 if es_nuevo_grupo else 1)
+        if pdf.get_y() + alto_necesario > pdf.h - pdf.b_margin:
+            pdf.add_page()
+            _cabecera_tabla()
+            pdf.set_font("helvetica", size=tam_fuente_fila)
+
+        if es_nuevo_grupo:
             cliente_actual = cliente_val
-            nombre_cli = detalle.factura.cliente.nombre if detalle.factura.cliente else ""
-            pdf.set_font("helvetica", 'B', 10)
+            nombre_cli = (detalle.factura.cliente.nombre if detalle.factura.cliente else "") or ""
+            usa_cjk = bool(nombre_cli) and not _es_latin1(nombre_cli)
+
+            if usa_cjk and fuente_cjk is None:
+                fuente_cjk = _buscar_fuente_cjk() or False
+                if fuente_cjk:
+                    pdf.add_font("CJK", "", fuente_cjk[0], collection_font_number=fuente_cjk[1])
+                    if fuente_cjk[2]:
+                        pdf.add_font("CJK", "B", fuente_cjk[2], collection_font_number=fuente_cjk[1])
+
+            texto_grupo = f"CLIENTE {cliente_val}"
+            if nombre_cli and (fuente_cjk or not usa_cjk):
+                texto_grupo = f"CLIENTE {cliente_val} - {nombre_cli}"
+            texto_grupo = texto_grupo.strip(" -")
+
+            if usa_cjk and fuente_cjk:
+                pdf.set_font("CJK", 'B' if fuente_cjk[2] else '', 10)
+                texto_grupo_render = texto_grupo
+            else:
+                pdf.set_font("helvetica", 'B', 10)
+                texto_grupo_render = _texto_pdf(texto_grupo)
+
             pdf.set_fill_color(226, 240, 250)
-            pdf.cell(
-                190, 9,
-                _texto_pdf(f"CLIENTE {cliente_val} - {nombre_cli}".strip(" -")),
-                border=1, align='L', fill=True, **NL,
-            )
-            pdf.set_font("helvetica", size=11)
-        pdf.cell(50, 10, _texto_pdf(cliente_val), border=1, align='C', **SAME)
-        pdf.cell(50, 10, _texto_pdf(detalle.factura.numero_factura), border=1, align='C', **SAME)
-        pdf.cell(50, 10, _texto_pdf(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
-        pdf.cell(40, 10, str(detalle.cajas_enviadas), border=1, align='C', **NL)
+            pdf.cell(190, alto_fila, texto_grupo_render, border=1, align='L', fill=True, **NL)
+            pdf.set_font("helvetica", size=tam_fuente_fila)
+
+        pdf.cell(50, alto_fila, _texto_pdf(cliente_val), border=1, align='C', **SAME)
+        pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.numero_factura), border=1, align='C', **SAME)
+        pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
+        pdf.cell(40, alto_fila, str(detalle.cajas_enviadas), border=1, align='C', **NL)
         total_cajas += detalle.cajas_enviadas
 
     pdf.set_font("helvetica", 'B', 11)
     pdf.cell(150, 10, "TOTAL CAJAS:", border=0, align='R', **SAME)
     pdf.cell(40, 10, str(total_cajas), border=1, align='C', **NL)
+
+    # Si las firmas ya no caben, pasan a una hoja nueva en lugar de cortarse.
+    if pdf.get_y() + (PDF_ALTO_TOTAL_FIRMAS - 10) > pdf.h - pdf.b_margin:
+        pdf.add_page()
     pdf.ln(15)
 
     pdf.cell(95, 8, "CONDUCTOR / CLIENTE", align='C', **SAME)
