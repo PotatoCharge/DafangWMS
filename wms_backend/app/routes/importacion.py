@@ -2,6 +2,7 @@ import io
 import json
 import os
 import zipfile
+from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
 from starlette.concurrency import run_in_threadpool
@@ -9,10 +10,103 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import FacturaInventario, Contenedor, ItemFactura, Cliente, FotoComprobanteHuerfana, PaqueteImportado
+from app.rutas_seguras import RutaNoPermitida, ruta_bajo, ruta_bajo_prefijo, ruta_de_huerfana
 from app.services.excel_processor import procesar_excel_china, _huella_items, _huella_items_db
 from app.utils import guardar_uploadfile
 
 router = APIRouter(prefix="/api/inventario", tags=["Importación y Excel"])
+
+BASE_IMAGENES = Path("static", "images")
+PREFIJO_IMAGENES = "static/images"
+
+_PREFIJOS_FOTO_FACTURA = ("INV_", "PDF_INV_")
+_PREFIJOS_FOTO_ITEM = ("ITEM_",)
+_PREFIJOS_HUERFANA = ("HUERFANA_", "PDF_HUERFANA_PAG_")
+
+
+def _nombre_archivo(ruta: str) -> str:
+    return str(ruta or "").replace("\\", "/").rsplit("/", 1)[-1].upper()
+
+
+def _exigir_nombre_generado(ruta: str, prefijos) -> None:
+    if not _nombre_archivo(ruta).startswith(tuple(prefijos)):
+        raise HTTPException(
+            status_code=400,
+            detail="El paquete contiene nombres de archivo no generados por el servidor.",
+        )
+
+
+def _validar_rutas_manifest(manifest) -> None:
+    """Rechaza rutas del manifiesto que no estén bajo las raíces permitidas.
+
+    El manifiesto es contenido no confiable: no debe poder apuntar a ``.env``,
+    ``/etc/passwd`` ni a ninguna ruta fuera de ``static/images``. Se valida
+    antes de extraer o insertar nada.
+    """
+    if not isinstance(manifest, dict):
+        raise HTTPException(status_code=400, detail="El manifiesto no es un objeto JSON válido.")
+
+    facturas = manifest.get("facturas") or []
+    huerfanas = manifest.get("huerfanas") or []
+    if not isinstance(facturas, list) or not isinstance(huerfanas, list):
+        raise HTTPException(status_code=400, detail="El manifiesto tiene una estructura no válida.")
+
+    for fac in facturas:
+        if not isinstance(fac, dict):
+            raise HTTPException(status_code=400, detail="El manifiesto tiene una factura no válida.")
+
+        foto_factura = fac.get("foto_factura_url")
+        if foto_factura:
+            if not isinstance(foto_factura, str):
+                raise HTTPException(status_code=400, detail="El paquete contiene rutas de archivo no permitidas.")
+            try:
+                ruta_bajo_prefijo(BASE_IMAGENES, foto_factura, PREFIJO_IMAGENES)
+            except RutaNoPermitida as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El paquete contiene rutas de archivo no permitidas.",
+                ) from exc
+            _exigir_nombre_generado(foto_factura, _PREFIJOS_FOTO_FACTURA)
+
+        items = fac.get("items") or []
+        if not isinstance(items, list):
+            raise HTTPException(status_code=400, detail="El manifiesto tiene una lista de ítems no válida.")
+        for item in items:
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail="El manifiesto tiene un ítem no válido.")
+            foto_item = item.get("foto_articulo_url")
+            if foto_item:
+                if not isinstance(foto_item, str):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El paquete contiene rutas de archivo no permitidas.",
+                    )
+                try:
+                    ruta_bajo_prefijo(BASE_IMAGENES, foto_item, PREFIJO_IMAGENES)
+                except RutaNoPermitida as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El paquete contiene rutas de archivo no permitidas.",
+                    ) from exc
+                _exigir_nombre_generado(foto_item, _PREFIJOS_FOTO_ITEM)
+
+    for huerfana in huerfanas:
+        if not isinstance(huerfana, dict):
+            raise HTTPException(status_code=400, detail="El manifiesto tiene una huérfana no válida.")
+        ruta = huerfana.get("ruta_foto")
+        if not isinstance(ruta, str) or not ruta.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Cada foto huérfana del manifiesto debe indicar una 'ruta_foto' válida.",
+            )
+        try:
+            ruta_de_huerfana(ruta)
+        except RutaNoPermitida as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="El paquete contiene rutas de archivo no permitidas.",
+            ) from exc
+        _exigir_nombre_generado(ruta, _PREFIJOS_HUERFANA)
 
 
 @router.post("/upload-paquete/")
@@ -30,6 +124,7 @@ async def upload_paquete_preprocesado(
                 raise HTTPException(status_code=400, detail="El archivo ZIP no contiene un 'manifest.json' válido.")
 
             manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+            _validar_rutas_manifest(manifest)
             file_hash = manifest.get("import_hash")
             cont_data = manifest.get("contenedor", {})
             numero_interno = str(cont_data.get("numero_interno", "")).strip().upper()
@@ -64,17 +159,18 @@ async def upload_paquete_preprocesado(
                     }
 
             # 2. Extraer físicamente todas las imágenes a static/images/...
-            base_dir = os.path.realpath("static/images")
             for member in z.namelist():
                 if member.startswith("static/images/") and not member.endswith("/"):
-                    ruta_destino = os.path.realpath(member)
-                    
-                    # Prevenir path traversal asegurando que el destino final 
-                    # siga estando dentro de la carpeta permitida
-                    if os.path.commonpath([base_dir, ruta_destino]) != base_dir:
-                        raise HTTPException(status_code=400, detail="Path traversal detectado en el archivo ZIP.")
-                        
-                    os.makedirs(os.path.dirname(ruta_destino), exist_ok=True)
+                    relativo = member[len("static/images/"):]
+                    try:
+                        ruta_destino = ruta_bajo(BASE_IMAGENES, relativo)
+                    except RutaNoPermitida:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Path traversal detectado en el archivo ZIP.",
+                        )
+
+                    os.makedirs(ruta_destino.parent, exist_ok=True)
                     with open(ruta_destino, "wb") as img_out:
                         img_out.write(z.read(member))
 

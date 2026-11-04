@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models import LegacyCliente, LegacyDespacho, LegacyFactura
 from app.pagination import patron_like
+from app.rutas_seguras import RutaNoPermitida, ruta_bajo
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
@@ -120,7 +121,10 @@ class IndiceFotosClienteCache:
         if cliente_str in self._cache:
             return self._cache[cliente_str]
 
-        carpeta = self.base_dir / cliente_str
+        try:
+            carpeta = ruta_bajo(self.base_dir, cliente_str)
+        except RutaNoPermitida:
+            return {}
         mapa: Dict[str, List[Tuple[float, str]]] = {}
         if carpeta.is_dir():
             try:
@@ -772,7 +776,10 @@ def obtener_panel_legacy(
 def _archivar_foto_existente(ruta_archivo: Path, cliente: str, dir_firmas: Path) -> None:
     if not ruta_archivo.is_file():
         return
-    destino_dir = dir_firmas / CARPETA_FOTOS_ELIMINADAS / cliente
+    try:
+        destino_dir = ruta_bajo(dir_firmas, f"{CARPETA_FOTOS_ELIMINADAS}/{cliente}")
+    except RutaNoPermitida:
+        return
     destino_dir.mkdir(parents=True, exist_ok=True)
     nombre, ext = os.path.splitext(ruta_archivo.name)
     sello = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -781,6 +788,10 @@ def _archivar_foto_existente(ruta_archivo: Path, cliente: str, dir_firmas: Path)
     while destino.exists():
         n += 1
         destino = destino_dir / f"{nombre}_{sello}_{n}{ext}"
+    try:
+        destino = ruta_bajo(destino_dir, destino.name)
+    except RutaNoPermitida:
+        return
     shutil.move(str(ruta_archivo), str(destino))
 
 
@@ -835,7 +846,10 @@ def guardar_firma_legacy(
     variantes = variantes_numero_factura(factura_norm)
 
     dir_firmas = obtener_dir_firmas_legacy()
-    carpeta_cliente = dir_firmas / cliente
+    try:
+        carpeta_cliente = ruta_bajo(dir_firmas, cliente)
+    except RutaNoPermitida as exc:
+        raise ValueError("El nombre del cliente no es válido para la carpeta de firmas.") from exc
     carpeta_cliente.mkdir(parents=True, exist_ok=True)
 
     usar_sufijo_despacho = False
@@ -883,7 +897,12 @@ def guardar_firma_legacy(
         pass
 
     nombre_archivo = f"{base_foto}{ext}"
-    ruta_destino = carpeta_cliente / nombre_archivo
+    if "/" in nombre_archivo or "\\" in nombre_archivo:
+        raise ValueError("El número de factura no es válido para el nombre de archivo.")
+    try:
+        ruta_destino = ruta_bajo(carpeta_cliente, nombre_archivo)
+    except RutaNoPermitida as exc:
+        raise ValueError("La ruta de destino de la firma no es válida.") from exc
     with open(ruta_destino, "wb") as f_out:
         f_out.write(file_bytes)
 

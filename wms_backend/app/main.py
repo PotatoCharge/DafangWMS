@@ -1,9 +1,10 @@
 import os
 import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from slowapi import _rate_limit_exceeded_handler
@@ -12,6 +13,7 @@ from app.database import SessionLocal
 from app.routes.auth import limiter
 from app.auth_cookies import verificar_csrf
 from app.models import Usuario
+from app.rutas_seguras import RutaNoPermitida, ruta_bajo, validar_ruta_relativa
 from app.security import requerir_admin, requerir_permiso, get_current_user, obtener_permisos_usuario
 from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy
 from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
@@ -74,55 +76,91 @@ os.makedirs(os.path.join("static", "Facturas_Firmadas"), exist_ok=True)
 
 @app.get("/archivos/{path:path}")
 def obtener_archivo_protegido(
+    request: Request,
     path: str,
     current_user: Usuario = Depends(get_current_user)
 ):
-    ruta_limpia = path.lstrip("/").replace("\\", "/")
-    es_legacy_firma = ruta_limpia.startswith("static/Facturas_Firmadas/") or ruta_limpia.startswith("static/facturas_firmadas/")
+    """Sirve un archivo de ``static/images`` o de las firmas legacy.
 
-    if not ruta_limpia.startswith("static/images/") and not es_legacy_firma:
-        raise HTTPException(status_code=403, detail="Acceso denegado: ruta fuera de static/images/.")
-
-    if es_legacy_firma:
-        dir_firmas = str(obtener_dir_firmas_legacy())
-        base_dir = os.path.realpath(dir_firmas)
-        rel_subpath = "/".join(ruta_limpia.split("/")[2:])
-        ruta_fisica = os.path.realpath(os.path.join(dir_firmas, rel_subpath))
-    else:
-        base_dir = os.path.realpath(os.path.join("static", "images"))
-        ruta_fisica = os.path.realpath(ruta_limpia)
-
-    if os.path.commonpath([base_dir, ruta_fisica]) != base_dir:
+    La autorización se decide sobre la **ruta ya resuelta** (realpath), no sobre
+    el segmento crudo de la URL. Así un ``..`` (o su forma codificada ``%2e%2e``)
+    no puede hacer que el control de tenant vea una carpeta y el sistema abra
+    otra.
+    """
+    raw_path = request.scope.get("raw_path") or b""
+    if isinstance(raw_path, bytes):
+        raw_path = raw_path.decode("latin-1", errors="ignore")
+    raw_path = str(raw_path).lower()
+    if any(marca in raw_path for marca in ("%2f", "%5c", "%00")):
         raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
 
-    partes = ruta_limpia.split("/")
-    # Estructura esperada:
-    # - static/images/<codigo_cliente>/<numero_factura>/...
-    # - static/Facturas_Firmadas/<codigo_cliente>/<archivo>
-    if len(partes) < 4:
+    ruta_solicitada = path.lstrip("/")
+    try:
+        relativo = validar_ruta_relativa(ruta_solicitada)
+    except RutaNoPermitida:
+        raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
+
+    partes = relativo.split("/")
+    if len(partes) < 4 or partes[0] != "static":
+        raise HTTPException(status_code=403, detail="Acceso denegado: ruta fuera de static/images/.")
+
+    tipo = partes[1].casefold()
+    if tipo == "images":
+        base = Path("static", "images")
+        es_legacy_firma = False
+    elif tipo == "facturas_firmadas":
+        base = Path(obtener_dir_firmas_legacy())
+        es_legacy_firma = True
+    else:
+        raise HTTPException(status_code=403, detail="Acceso denegado: ruta fuera de static/images/.")
+
+    # Estructura mínima: <cliente>/<archivo>. Para imágenes suele ser
+    # <cliente>/<factura>/<archivo>, pero se mantiene la compatibilidad.
+    relativo_base = "/".join(partes[2:])
+    if len(relativo_base.split("/")) < 2:
         raise HTTPException(status_code=403, detail="Estructura de archivo no autorizada.")
 
-    carpeta_cliente = partes[2]
-    nombre_archivo = partes[-1].upper()
+    try:
+        base_resuelta = base.resolve()
+        ruta_fisica = ruta_bajo(base_resuelta, relativo_base)
+    except (RutaNoPermitida, OSError, RuntimeError):
+        raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
+
+    try:
+        relativo_resuelto = ruta_fisica.relative_to(base_resuelta)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Ruta de archivo inválida.")
+
+    if len(relativo_resuelto.parts) < 2:
+        raise HTTPException(status_code=403, detail="Estructura de archivo no autorizada.")
+
+    # La carpeta del cliente sale del path RESUELTO, nunca del segmento crudo.
+    carpeta_cliente = relativo_resuelto.parts[0]
+    carpeta_cliente_norm = carpeta_cliente.casefold()
+    nombre_archivo = ruta_fisica.name.upper()
     permisos = obtener_permisos_usuario(current_user)
 
-    if es_legacy_firma and carpeta_cliente == CARPETA_FOTOS_ELIMINADAS:
+    if es_legacy_firma and carpeta_cliente_norm == CARPETA_FOTOS_ELIMINADAS.casefold():
         raise HTTPException(status_code=403, detail="No tienes acceso a fotos archivadas.")
 
-    if carpeta_cliente == "_huerfanas":
+    if carpeta_cliente_norm == "_huerfanas":
         if es_usuario_tenant(current_user):
             raise HTTPException(status_code=403, detail="No tienes acceso a fotos huérfanas.")
-    else:
-        if es_usuario_tenant(current_user):
-            codigos_permitidos = obtener_codigos_tenant(current_user)
-            codigos_sanitizados = {
-                "".join(c for c in str(cod) if c.isalnum() or c in " -_").strip()
-                for cod in codigos_permitidos
-            } | set(codigos_permitidos)
-            if carpeta_cliente not in codigos_sanitizados:
-                raise HTTPException(status_code=403, detail="No tienes permiso para ver archivos de este cliente.")
+    elif es_usuario_tenant(current_user):
+        codigos_permitidos = obtener_codigos_tenant(current_user)
+        codigos_sanitizados = {
+            "".join(c for c in str(cod) if c.isalnum() or c in " -_").strip()
+            for cod in codigos_permitidos
+        } | set(codigos_permitidos)
+        if carpeta_cliente not in codigos_sanitizados:
+            raise HTTPException(status_code=403, detail="No tienes permiso para ver archivos de este cliente.")
 
-    if es_legacy_firma or "/firmas/" in ruta_limpia or nombre_archivo.startswith("FIRMA_"):
+    es_firma = (
+        es_legacy_firma
+        or nombre_archivo.startswith("FIRMA_")
+        or any(parte.casefold() == "firmas" for parte in relativo_resuelto.parts[:-1])
+    )
+    if es_firma:
         if not permisos.get("ver_firmas", False):
             raise HTTPException(status_code=403, detail="No tienes permiso para visualizar firmas.")
     elif nombre_archivo.startswith("ITEM_"):
@@ -132,10 +170,16 @@ def obtener_archivo_protegido(
         if not permisos.get("ver_foto_factura", False):
             raise HTTPException(status_code=403, detail="No tienes permiso para ver fotos de facturas.")
 
-    if not os.path.isfile(ruta_fisica):
+    if not ruta_fisica.is_file():
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
 
-    return FileResponse(ruta_fisica)
+    return FileResponse(
+        ruta_fisica,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 app.include_router(auth.router)
 app.include_router(facturas.router)

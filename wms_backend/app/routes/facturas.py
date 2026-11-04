@@ -18,6 +18,15 @@ try:
     from app.models import FotoComprobanteHuerfana
 except ImportError:
     FotoComprobanteHuerfana = None
+from app.rutas_seguras import (
+    RutaNoPermitida,
+    borrar_foto_segura,
+    borrar_huerfana_segura,
+    borrar_imagen_segura,
+    ruta_bajo_prefijo,
+    ruta_de_huerfana,
+    ruta_de_imagen,
+)
 from app.utils import guardar_uploadfile
 
 router = APIRouter(prefix="/api/inventario", tags=["Facturas e Ítems"])
@@ -327,29 +336,14 @@ def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Factura no encontrada")
     
     if factura.foto_factura_url:
-        ruta_fisica = factura.foto_factura_url.replace("/", os.sep)
-        if os.path.exists(ruta_fisica):
-            try:
-                os.remove(ruta_fisica)
-            except OSError:
-                pass
+        borrar_imagen_segura(factura.foto_factura_url)
 
     if getattr(factura, "foto_guia_firmada_url", None):
-        ruta_guia = factura.foto_guia_firmada_url.replace("/", os.sep)
-        if os.path.exists(ruta_guia):
-            try:
-                os.remove(ruta_guia)
-            except OSError:
-                pass
-        
+        borrar_foto_segura(factura.foto_guia_firmada_url)
+
     for item in factura.items:
         if item.foto_articulo_url:
-            ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
-            if os.path.exists(ruta_fisica):
-                try:
-                    os.remove(ruta_fisica)
-                except OSError:
-                    pass
+            borrar_imagen_segura(item.foto_articulo_url)
             
     db.delete(factura)
     db.commit()
@@ -404,12 +398,7 @@ def eliminar_item(item_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Artículo no encontrado")
 
     if item.foto_articulo_url:
-        ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
-        if os.path.exists(ruta_fisica):
-            try:
-                os.remove(ruta_fisica)
-            except OSError:
-                pass
+        borrar_imagen_segura(item.foto_articulo_url)
 
     db.delete(item)
     db.commit()
@@ -420,9 +409,9 @@ def eliminar_foto_factura(factura_id: int, db: Session = Depends(get_db)):
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura: raise HTTPException(404, "Factura no encontrada")
     if factura.foto_factura_url:
-        ruta_fisica = factura.foto_factura_url.replace("/", os.sep)
-        if os.path.exists(ruta_fisica): os.remove(ruta_fisica) 
-        factura.foto_factura_url = None; db.commit()
+        borrar_imagen_segura(factura.foto_factura_url)
+        factura.foto_factura_url = None
+        db.commit()
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
 
@@ -431,8 +420,7 @@ def eliminar_foto_item(item_id: int, db: Session = Depends(get_db)):
     item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
     if not item: raise HTTPException(404, "Item no encontrado")
     if item.foto_articulo_url:
-        ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
-        if os.path.exists(ruta_fisica): os.remove(ruta_fisica) 
+        borrar_imagen_segura(item.foto_articulo_url)
         item.foto_articulo_url = None; db.commit()
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
@@ -561,7 +549,12 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
     Devuelve la nueva ruta relativa (con `/`). Si el archivo origen no existe,
     devuelve la ruta original sin tocar nada.
     """
-    if not ruta_origen or not os.path.exists(ruta_origen):
+    if not ruta_origen:
+        return ruta_origen
+
+    # La ruta viene de la base de datos: no se mueve nada fuera de _huerfanas.
+    origen = ruta_de_huerfana(ruta_origen)
+    if not origen.is_file():
         return ruta_origen  # nada que mover
 
     base_dst = os.path.join(
@@ -569,13 +562,17 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
         _slug(codigo_cliente, "cliente"),
         _slug(numero_factura, "factura"),
     )
+    try:
+        ruta_bajo_prefijo("static/images", base_dst, "static/images")
+    except RutaNoPermitida as exc:
+        raise RutaNoPermitida("La carpeta de destino no es segura.") from exc
     os.makedirs(base_dst, exist_ok=True)
 
-    nombre = os.path.basename(ruta_origen)
+    nombre = origen.name
     ruta_dst = os.path.join(base_dst, nombre)
 
     # Evita colisión si por casualidad ya existe un archivo con ese nombre
-    if os.path.exists(ruta_dst) and os.path.abspath(ruta_dst) != os.path.abspath(ruta_origen):
+    if os.path.exists(ruta_dst) and os.path.realpath(ruta_dst) != str(origen):
         raiz, ext = os.path.splitext(nombre)
         i = 1
         while os.path.exists(ruta_dst):
@@ -583,12 +580,17 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
             i += 1
 
     try:
-        shutil.move(ruta_origen, ruta_dst)
+        destino = ruta_bajo_prefijo("static/images", ruta_dst, "static/images")
+    except RutaNoPermitida as exc:
+        raise RutaNoPermitida("La ruta de destino no es segura.") from exc
+
+    try:
+        shutil.move(str(origen), str(destino))
     except OSError:
         # Si el mover falla (permisos, mismo inode), intenta copiar+borrar
         try:
-            shutil.copy2(ruta_origen, ruta_dst)
-            os.remove(ruta_origen)
+            shutil.copy2(str(origen), str(destino))
+            origen.unlink()
         except OSError:
             return ruta_origen  # no se pudo mover, devuelve la original
 
@@ -623,6 +625,22 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
 
     ruta_origen_huerfana = huerfana_nueva.ruta_foto
 
+    # La ruta viene de la base de datos (o de un manifiesto): solo se acepta una
+    # huérfana real dentro de static/images/_huerfanas y con nombre del servidor.
+    try:
+        ruta_de_huerfana(ruta_origen_huerfana)
+    except RutaNoPermitida as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="La foto huérfana tiene una ruta no permitida.",
+        ) from exc
+    nombre_huerfana = str(ruta_origen_huerfana).replace("\\", "/").rsplit("/", 1)[-1].upper()
+    if not nombre_huerfana.startswith(("HUERFANA_", "PDF_HUERFANA_PAG_")):
+        raise HTTPException(
+            status_code=400,
+            detail="La foto huérfana no tiene un nombre generado por el servidor.",
+        )
+
     # Datos para la carpeta destino
     codigo_cliente = factura.cliente.codigo_cliente if factura.cliente else "sin_cliente"
     numero_factura = factura.numero_factura or f"factura_{factura.id}"
@@ -633,45 +651,63 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
     foto_previa = factura.foto_factura_url
     swap_realizado = bool(foto_previa and foto_previa != ruta_origen_huerfana)
     nueva_ruta_previa = None
+    if foto_previa:
+        try:
+            origen_previa = ruta_de_imagen(foto_previa)
+        except RutaNoPermitida as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="La foto actual de la factura tiene una ruta no permitida.",
+            ) from exc
+    else:
+        origen_previa = None
+
     if swap_realizado:
         base_huerf = os.path.join("static", "images", "_huerfanas", _slug(numero_interno_cont, "cont"))
         os.makedirs(base_huerf, exist_ok=True)
 
-        if foto_previa and os.path.exists(foto_previa):
-            nombre = os.path.basename(foto_previa)
+        if origen_previa is not None and origen_previa.is_file():
+            nombre = origen_previa.name
             dst = os.path.join(base_huerf, nombre)
-            if os.path.exists(dst) and os.path.abspath(dst) != os.path.abspath(foto_previa):
+            if os.path.exists(dst) and os.path.realpath(dst) != str(origen_previa):
                 raiz, ext = os.path.splitext(nombre)
                 i = 1
                 while os.path.exists(dst):
                     dst = os.path.join(base_huerf, f"{raiz}_{i}{ext}")
                     i += 1
             try:
-                shutil.move(foto_previa, dst)
+                destino = ruta_de_huerfana(dst)
+                shutil.move(str(origen_previa), str(destino))
                 nueva_ruta_previa = dst.replace("\\", "/")
-            except OSError:
-                nueva_ruta_previa = foto_previa  # no se pudo mover
-        else:
-            # El archivo físico ya no existe (borrado antes) — igual guardamos la
-            # referencia por si el frontend la muestra desde caché.
-            nueva_ruta_previa = foto_previa
+            except (OSError, RutaNoPermitida):
+                # Si no se pudo mover, no se crea una huérfana con una ruta que
+                # no está bajo _huerfanas (quedaría inmanejable).
+                nueva_ruta_previa = None
 
-        # Limpia por si ya existía un registro huérfano con esa ruta (evitar duplicado)
-        db.query(FotoComprobanteHuerfana).filter(
-            FotoComprobanteHuerfana.contenedor_id == factura.contenedor_id,
-            FotoComprobanteHuerfana.ruta_foto == nueva_ruta_previa,
-        ).delete(synchronize_session=False)
+        if nueva_ruta_previa:
+            # Limpia por si ya existía un registro huérfano con esa ruta (evitar duplicado)
+            db.query(FotoComprobanteHuerfana).filter(
+                FotoComprobanteHuerfana.contenedor_id == factura.contenedor_id,
+                FotoComprobanteHuerfana.ruta_foto == nueva_ruta_previa,
+            ).delete(synchronize_session=False)
 
-        db.add(FotoComprobanteHuerfana(
-            contenedor_id=factura.contenedor_id,
-            ruta_foto=nueva_ruta_previa,
-            numero_ocr=None,
-            fila_excel=None,
-            factura_asignada_id=None,
-        ))
+            db.add(FotoComprobanteHuerfana(
+                contenedor_id=factura.contenedor_id,
+                ruta_foto=nueva_ruta_previa,
+                numero_ocr=None,
+                fila_excel=None,
+                factura_asignada_id=None,
+            ))
 
     # ── MOVER el archivo huérfano a la carpeta del cliente/factura ──
-    ruta_final = _mover_a_carpeta_cliente(ruta_origen_huerfana, codigo_cliente, numero_factura)
+    try:
+        ruta_final = _mover_a_carpeta_cliente(ruta_origen_huerfana, codigo_cliente, numero_factura)
+    except RutaNoPermitida as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="No se pudo mover la foto: ruta no segura.",
+        ) from exc
 
     # ── Asignar a la factura y eliminar registro de huérfana ──
     factura.foto_factura_url = ruta_final
@@ -697,9 +733,8 @@ def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
     h = db.query(FotoComprobanteHuerfana).filter(FotoComprobanteHuerfana.id == huerfana_id).first()
     if not h:
         raise HTTPException(404, "Huérfana no encontrada")
-    if h.ruta_foto and os.path.exists(h.ruta_foto):
-        try: os.remove(h.ruta_foto)
-        except: pass
+    if h.ruta_foto:
+        borrar_huerfana_segura(h.ruta_foto)
     db.delete(h)
     db.commit()
     return {"mensaje": "Foto huérfana eliminada"}

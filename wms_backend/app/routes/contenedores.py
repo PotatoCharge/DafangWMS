@@ -1,5 +1,3 @@
-import os
-import shutil
 import io
 import openpyxl
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -12,6 +10,7 @@ from typing import Optional
 from app.database import get_db
 from app.models import Contenedor, FacturaInventario, FotoComprobanteHuerfana, Usuario
 from app.pagination import normalizar_limit, patron_like
+from app.rutas_seguras import borrar_foto_segura, borrar_huerfana_segura, borrar_imagen_segura
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant
 
@@ -198,12 +197,7 @@ def eliminar_contenedor(contenedor_id: int, db: Session = Depends(get_db)):
     huerfanas = db.query(FotoComprobanteHuerfana).filter(FotoComprobanteHuerfana.contenedor_id == c.id).all()
     for h in huerfanas:
         if h.ruta_foto:
-            ruta_fisica = h.ruta_foto.replace("/", os.sep)
-            if os.path.exists(ruta_fisica):
-                try:
-                    os.remove(ruta_fisica)
-                except OSError:
-                    pass
+            borrar_huerfana_segura(h.ruta_foto)
         db.delete(h)
     db.flush()
     
@@ -213,40 +207,20 @@ def eliminar_contenedor(contenedor_id: int, db: Session = Depends(get_db)):
         detalles_a_borrar = list(factura.detalles_despacho)
         for detalle in detalles_a_borrar:
             if getattr(detalle, "foto_firma_url", None):
-                ruta_firma = detalle.foto_firma_url.replace("/", os.sep)
-                if os.path.exists(ruta_firma):
-                    try:
-                        os.remove(ruta_firma)
-                    except OSError:
-                        pass
+                borrar_foto_segura(detalle.foto_firma_url)
             db.delete(detalle)
         db.flush()
 
         if factura.foto_factura_url:
-            ruta_fisica = factura.foto_factura_url.replace("/", os.sep)
-            if os.path.exists(ruta_fisica):
-                try:
-                    os.remove(ruta_fisica)
-                except OSError:
-                    pass
-            
+            borrar_imagen_segura(factura.foto_factura_url)
+
         if getattr(factura, "foto_guia_firmada_url", None):
-            ruta_fisica = factura.foto_guia_firmada_url.replace("/", os.sep)
-            if os.path.exists(ruta_fisica):
-                try:
-                    os.remove(ruta_fisica)
-                except OSError:
-                    pass
-            
+            borrar_foto_segura(factura.foto_guia_firmada_url)
+
         for item in factura.items:
             if item.foto_articulo_url:
-                ruta_fisica = item.foto_articulo_url.replace("/", os.sep)
-                if os.path.exists(ruta_fisica):
-                    try:
-                        os.remove(ruta_fisica)
-                    except OSError:
-                        pass
-                
+                borrar_imagen_segura(item.foto_articulo_url)
+
         db.delete(factura)
     db.flush()
         

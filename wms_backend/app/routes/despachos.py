@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 from app.database import get_db
 from app.models import DespachoCamion, DetalleDespacho, FacturaInventario, Chofer, Contenedor, Cliente, Usuario
 from app.pagination import normalizar_limit, patron_like
+from app.rutas_seguras import RutaNoPermitida, borrar_foto_segura, ruta_de_foto
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
 from app.services.legacy_db import poblar_datos_excel_global_legacy
@@ -400,12 +401,7 @@ def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_d
                 fac.foto_guia_firmada_url = None
 
         if getattr(det, 'foto_firma_url', None):
-            ruta_firma = det.foto_firma_url.replace("/", os.sep)
-            if os.path.exists(ruta_firma):
-                try:
-                    os.remove(ruta_firma)
-                except OSError:
-                    pass
+            borrar_foto_segura(det.foto_firma_url)
 
     # 1. Borrar detalles vía ORM (mantiene Session en sync)
     for det in detalles_a_borrar:
@@ -425,8 +421,11 @@ def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_d
     # 4. Recalcular facturas afectadas y limpiar foto_guia_firmada_url si el archivo ya no existe
     for fac in {id(f): f for f in facturas_afectadas}.values():
         if getattr(fac, "foto_guia_firmada_url", None):
-            ruta_guia = fac.foto_guia_firmada_url.replace("/", os.sep)
-            if not os.path.exists(ruta_guia):
+            try:
+                existe_guia = ruta_de_foto(fac.foto_guia_firmada_url).is_file()
+            except RutaNoPermitida:
+                existe_guia = False
+            if not existe_guia:
                 fac.foto_guia_firmada_url = None
         recalcular_estado_factura(fac, db)
 
@@ -551,12 +550,7 @@ def eliminar_detalle_despacho(detalle_id: int, db: Session = Depends(get_db)):
             factura.foto_guia_firmada_url = None
 
     if getattr(detalle, 'foto_firma_url', None):
-        ruta_fisica = detalle.foto_firma_url.replace("/", os.sep)
-        if os.path.exists(ruta_fisica):
-            try:
-                os.remove(ruta_fisica)
-            except OSError:
-                pass
+        borrar_foto_segura(detalle.foto_firma_url)
 
     db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).delete(synchronize_session=False)
     db.flush()
@@ -589,12 +583,7 @@ async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Se
     os.makedirs(base_path, exist_ok=True)
 
     if getattr(detalle, "foto_firma_url", None):
-        ruta_previa = detalle.foto_firma_url.replace("/", os.sep)
-        if os.path.exists(ruta_previa):
-            try:
-                os.remove(ruta_previa)
-            except OSError:
-                pass
+        borrar_foto_segura(detalle.foto_firma_url)
 
     ext = file.filename.split(".")[-1].lower() if (file.filename and "." in file.filename) else "jpg"
     nombre_archivo = f"FIRMA_CAMION_{detalle_id}_{uuid4().hex[:8]}.{ext}"
