@@ -1,4 +1,5 @@
 import os
+import re
 import io
 from urllib.parse import quote
 from uuid import uuid4
@@ -32,6 +33,46 @@ router = APIRouter(
 # Fotografías de guía firmada que llegan desde el celular.
 MAX_FIRMA_BYTES = 15 * 1024 * 1024  # 15 MB
 EXTENSIONES_FIRMA = {"jpg", "jpeg", "png", "webp"}
+
+
+def _clave_orden_natural(valor):
+    """Clave para ordenar "de menor a mayor" números de factura y códigos.
+
+    Usa el primer bloque numérico del texto, así "1002" va antes que "10010" y
+    "NO.1002" se ordena junto a "1002". Lo que no tiene números queda al final,
+    en orden alfabético.
+    """
+    texto = str(valor or "").strip()
+    coincidencia = re.search(r"\d+", texto)
+    if coincidencia:
+        return (0, int(coincidencia.group()), texto.lower())
+    return (1, 0, texto.lower())
+
+
+def _detalles_ordenados_por_factura(detalles):
+    """Detalles de un despacho con las facturas de menor a mayor."""
+    return sorted(
+        detalles or [],
+        key=lambda det: _clave_orden_natural(det.factura.numero_factura if det.factura else ""),
+    )
+
+
+def _detalles_agrupados_por_cliente(detalles):
+    """Ordena por cliente y, dentro de cada cliente, las facturas de menor a mayor."""
+    return sorted(
+        detalles or [],
+        key=lambda det: (
+            _clave_orden_natural(
+                det.factura.cliente.codigo_cliente if (det.factura and det.factura.cliente) else ""
+            ),
+            _clave_orden_natural(det.factura.numero_factura if det.factura else ""),
+        ),
+    )
+
+
+def _texto_pdf(valor):
+    """Normaliza texto para las fuentes core de PDF (latin-1)."""
+    return str(valor or "").encode("latin-1", "replace").decode("latin-1")
 
 
 class ChoferBase(BaseModel):
@@ -258,8 +299,8 @@ def historial_despachos(
                 clientes_list.append(str(det.factura.cliente.codigo_cliente or ""))
                 clientes_list.append(str(det.factura.cliente.nombre or ""))
 
-        facturas_unicas = list(set(facturas_list))
-        clientes_unicos = list(set(filter(None, clientes_list)))
+        facturas_unicas = sorted(set(facturas_list), key=_clave_orden_natural)
+        clientes_unicos = sorted(set(filter(None, clientes_list)), key=_clave_orden_natural)
 
         resultado.append({
             "id": d.id,
@@ -303,10 +344,10 @@ def obtener_detalle_despacho(
         raise HTTPException(404, "Despacho no encontrado")
 
     ver_firmas = obtener_permisos_usuario(current_user).get("ver_firmas", False)
-    detalles_visibles = [
+    detalles_visibles = _detalles_ordenados_por_factura([
         det for det in d.detalles
         if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
-    ]
+    ])
 
     return {
         "id": d.id,
@@ -851,13 +892,29 @@ def exportar_pdf(
 
     pdf.set_font("helvetica", size=11)
     total_cajas = 0
-    for detalle in despacho.detalles:
-        if not detalle.factura or not factura_pertenece_a_tenant(detalle.factura, current_user):
-            continue
+    detalles_pdf = _detalles_agrupados_por_cliente([
+        det for det in (despacho.detalles or [])
+        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+    ])
+
+    cliente_actual = None
+    for detalle in detalles_pdf:
         cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
-        pdf.cell(50, 10, str(cliente_val), border=1, align='C', **SAME)
-        pdf.cell(50, 10, str(detalle.factura.numero_factura), border=1, align='C', **SAME)
-        pdf.cell(50, 10, str(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
+        # Separador de grupo: cada cliente arranca con su propia fila.
+        if cliente_val != cliente_actual:
+            cliente_actual = cliente_val
+            nombre_cli = detalle.factura.cliente.nombre if detalle.factura.cliente else ""
+            pdf.set_font("helvetica", 'B', 10)
+            pdf.set_fill_color(226, 240, 250)
+            pdf.cell(
+                190, 9,
+                _texto_pdf(f"CLIENTE {cliente_val} - {nombre_cli}".strip(" -")),
+                border=1, align='L', fill=True, **NL,
+            )
+            pdf.set_font("helvetica", size=11)
+        pdf.cell(50, 10, _texto_pdf(cliente_val), border=1, align='C', **SAME)
+        pdf.cell(50, 10, _texto_pdf(detalle.factura.numero_factura), border=1, align='C', **SAME)
+        pdf.cell(50, 10, _texto_pdf(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
         pdf.cell(40, 10, str(detalle.cajas_enviadas), border=1, align='C', **NL)
         total_cajas += detalle.cajas_enviadas
 
@@ -939,10 +996,33 @@ def exportar_excel(
 
     row_idx = 9
     total_qty = 0
-    for detalle in despacho.detalles:
-        if not detalle.factura or not factura_pertenece_a_tenant(detalle.factura, current_user):
-            continue
+    detalles_excel = _detalles_agrupados_por_cliente([
+        det for det in (despacho.detalles or [])
+        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+    ])
+
+    relleno_grupo = PatternFill(start_color="E2F0FA", end_color="E2F0FA", fill_type="solid")
+    cliente_actual = None
+    for detalle in detalles_excel:
         cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
+
+        # Fila separadora por cliente: agrupa visualmente sus facturas.
+        if cliente_val != cliente_actual:
+            cliente_actual = cliente_val
+            nombre_cli = detalle.factura.cliente.nombre if detalle.factura.cliente else ""
+            ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=4)
+            c_grupo = ws.cell(
+                row=row_idx, column=1,
+                value=f"CLIENTE {cliente_val} - {nombre_cli}".strip(" -"),
+            )
+            c_grupo.font = Font(bold=True)
+            c_grupo.fill = relleno_grupo
+            c_grupo.alignment = Alignment(horizontal='left', vertical='center')
+            for col in range(1, 5):
+                celda_grupo = ws.cell(row=row_idx, column=col)
+                celda_grupo.border = BORDE_FINO
+                celda_grupo.fill = relleno_grupo
+            row_idx += 1
 
         c_cliente = ws.cell(row=row_idx, column=1, value=str(cliente_val))
         c_factura = ws.cell(row=row_idx, column=2, value=detalle.factura.numero_factura)
