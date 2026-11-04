@@ -80,6 +80,9 @@ PDF_MARGEN_INFERIOR = 12.0      # mm
 PDF_ALTO_FILA_MAX = 10.0        # mm, fila cómoda
 PDF_ALTO_FILA_MIN = 5.0         # mm, fila compacta pero legible
 PDF_ALTO_TOTAL_FIRMAS = 87.0    # fila de total + bloque de firmas
+PDF_ALTO_ETIQUETA_COPIA = 7.0   # línea extra de la copia del chofer
+
+ETIQUETA_COPIA_DESPACHO = "COPIA PARA EL CHOFER Y LOS CALETEROS (SIN FIRMAS)"
 
 _FUENTE_CJK_CACHE = None
 
@@ -167,6 +170,32 @@ def _buscar_fuente_cjk():
 
     _FUENTE_CJK_CACHE = ()
     return None
+
+
+def _preparar_fuente_cjk_pdf(pdf, detalles):
+    """Registra en el PDF la fuente con ideogramas si algún cliente la necesita.
+
+    Devuelve la tupla de la fuente, False si no hay ninguna instalada, o None
+    si todos los nombres son latin-1 (no hace falta fuente especial).
+    """
+    necesita = any(
+        det.factura
+        and det.factura.cliente
+        and det.factura.cliente.nombre
+        and not _es_latin1(det.factura.cliente.nombre)
+        for det in detalles
+    )
+    if not necesita:
+        return None
+
+    fuente = _buscar_fuente_cjk()
+    if not fuente:
+        return False
+
+    pdf.add_font("CJK", "", fuente[0], collection_font_number=fuente[1])
+    if fuente[2]:
+        pdf.add_font("CJK", "B", fuente[2], collection_font_number=fuente[1])
+    return fuente
 
 
 class ChoferBase(BaseModel):
@@ -960,27 +989,18 @@ def exportar_pdf(
     SAME = {"new_x": XPos.RIGHT, "new_y": YPos.TOP}
 
     pdf = FPDF()
-    pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=PDF_MARGEN_INFERIOR)
 
-    pdf.set_font("helvetica", 'B', 16)
-    pdf.cell(0, 10, "CONTROL DE SALIDA DE MERCANCÍA", align='C', **NL)
-    pdf.ln(5)
+    detalles_pdf = _detalles_agrupados_por_cliente([
+        det for det in (despacho.detalles or [])
+        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+    ])
+    total_grupos = len({_codigo_cliente_detalle(det) for det in detalles_pdf})
+    total_filas = len(detalles_pdf) + total_grupos
+    total_cajas = sum(det.cajas_enviadas for det in detalles_pdf)
+    fuente_cjk = _preparar_fuente_cjk_pdf(pdf, detalles_pdf)
+    alto_fila = None
 
-    pdf.set_font("helvetica", 'B', 11)
-    fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-    pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}", **NL)
-
-    texto_cond, texto_placa = _datos_chofer(despacho)
-    texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
-
-    pdf.cell(95, 8, f"Conductor/Cliente: {texto_cond}", **SAME)
-    pdf.cell(95, 8, f"Placa: {texto_placa}", **NL)
-    pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
-    pdf.ln(5)
-
-    # --- Tabla de facturas: se reparte el alto de la hoja y se repite la
-    # cabecera si el listado pasa a la siguiente página ---
     def _cabecera_tabla():
         pdf.set_font("helvetica", 'B', 10)
         pdf.set_fill_color(211, 211, 211)
@@ -989,127 +1009,141 @@ def exportar_pdf(
         pdf.cell(50, 9, "Container", border=1, align='C', fill=True, **SAME)
         pdf.cell(40, 9, "Cantidad", border=1, align='C', fill=True, **NL)
 
-    detalles_pdf = _detalles_agrupados_por_cliente([
-        det for det in (despacho.detalles or [])
-        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
-    ])
-    total_grupos = len({_codigo_cliente_detalle(det) for det in detalles_pdf})
+    def _dibujar_hoja(con_firmas, es_copia):
+        """Dibuja una hoja completa; la copia del chofer va sin firmas."""
+        nonlocal alto_fila
 
-    _cabecera_tabla()
-
-    # Altura de fila: el espacio libre (ya descontada la cabecera) se reparte
-    # entre todas las filas para meter la mayor cantidad posible antes de
-    # saltar de página.
-    espacio_disponible = pdf.h - pdf.b_margin - pdf.get_y() - PDF_ALTO_TOTAL_FIRMAS
-    total_filas = len(detalles_pdf) + total_grupos
-    alto_fila = _alto_fila_pdf(espacio_disponible, total_filas)
-    tam_fuente_fila = 11 if alto_fila >= 8 else 9
-
-    pdf.set_font("helvetica", size=tam_fuente_fila)
-
-    total_cajas = 0
-    cliente_actual = None
-    fuente_cjk = None  # se resuelve solo si aparece un nombre no latino
-
-    for detalle in detalles_pdf:
-        cliente_val = _codigo_cliente_detalle(detalle)
-        es_nuevo_grupo = cliente_val != cliente_actual
-
-        # Un cambio de cliente necesita dos filas: el separador y al menos una factura.
-        alto_necesario = alto_fila * (2 if es_nuevo_grupo else 1)
-        if pdf.get_y() + alto_necesario > pdf.h - pdf.b_margin:
-            pdf.add_page()
-            _cabecera_tabla()
-            pdf.set_font("helvetica", size=tam_fuente_fila)
-
-        if es_nuevo_grupo:
-            cliente_actual = cliente_val
-            nombre_cli = (detalle.factura.cliente.nombre if detalle.factura.cliente else "") or ""
-            usa_cjk = bool(nombre_cli) and not _es_latin1(nombre_cli)
-
-            if usa_cjk and fuente_cjk is None:
-                fuente_cjk = _buscar_fuente_cjk() or False
-                if fuente_cjk:
-                    pdf.add_font("CJK", "", fuente_cjk[0], collection_font_number=fuente_cjk[1])
-                    if fuente_cjk[2]:
-                        pdf.add_font("CJK", "B", fuente_cjk[2], collection_font_number=fuente_cjk[1])
-
-            texto_grupo = f"CLIENTE {cliente_val}"
-            if nombre_cli and (fuente_cjk or not usa_cjk):
-                texto_grupo = f"CLIENTE {cliente_val} - {nombre_cli}"
-            texto_grupo = texto_grupo.strip(" -")
-
-            if usa_cjk and fuente_cjk:
-                pdf.set_font("CJK", 'B' if fuente_cjk[2] else '', 10)
-                texto_grupo_render = texto_grupo
-            else:
-                pdf.set_font("helvetica", 'B', 10)
-                texto_grupo_render = _texto_pdf(texto_grupo)
-
-            pdf.set_fill_color(226, 240, 250)
-            pdf.cell(190, alto_fila, texto_grupo_render, border=1, align='L', fill=True, **NL)
-            pdf.set_font("helvetica", size=tam_fuente_fila)
-
-        pdf.cell(50, alto_fila, _texto_pdf(cliente_val), border=1, align='C', **SAME)
-        pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.numero_factura), border=1, align='C', **SAME)
-        pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
-        pdf.cell(40, alto_fila, str(detalle.cajas_enviadas), border=1, align='C', **NL)
-        total_cajas += detalle.cajas_enviadas
-
-    pdf.set_font("helvetica", 'B', 11)
-    pdf.cell(150, 10, "TOTAL CAJAS:", border=0, align='R', **SAME)
-    pdf.cell(40, 10, str(total_cajas), border=1, align='C', **NL)
-
-    # Si las firmas ya no caben, pasan a una hoja nueva en lugar de cortarse.
-    if pdf.get_y() + (PDF_ALTO_TOTAL_FIRMAS - 10) > pdf.h - pdf.b_margin:
         pdf.add_page()
-    pdf.ln(15)
 
-    pdf.cell(95, 8, "CONDUCTOR / CLIENTE", align='C', **SAME)
-    pdf.cell(95, 8, "EQUIPO DE CALETEROS", align='C', **NL)
-    pdf.ln(5)
+        pdf.set_font("helvetica", 'B', 16)
+        pdf.cell(0, 10, "CONTROL DE SALIDA DE MERCANCÍA", align='C', **NL)
+        if es_copia:
+            pdf.set_font("helvetica", 'B', 9)
+            pdf.cell(0, 6, ETIQUETA_COPIA_DESPACHO, align='C', **NL)
+        pdf.ln(5)
 
-    start_y = pdf.get_y()
+        pdf.set_font("helvetica", 'B', 11)
+        fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}", **NL)
 
-    pdf.set_y(start_y + 15)
-    pdf.cell(95, 8, "________________________________", align='C', **NL)
-    pdf.cell(95, 8, "Firma", align='C', **NL)
+        texto_cond, texto_placa = _datos_chofer(despacho)
+        texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
 
-    for i in range(4):
-        pdf.set_xy(105, start_y + 5 + (i * 12))
-        pdf.cell(95, 8, "- ", align='L')
+        pdf.cell(95, 8, f"Conductor/Cliente: {texto_cond}", **SAME)
+        pdf.cell(95, 8, f"Placa: {texto_placa}", **NL)
+        pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
+        pdf.ln(5)
+
+        _cabecera_tabla()
+
+        if alto_fila is None:
+            # La copia lleva una línea extra de etiqueta: se descuenta también
+            # en la primera hoja para que ambas usen la misma altura de fila.
+            espacio_disponible = (
+                pdf.h - pdf.b_margin - pdf.get_y()
+                - PDF_ALTO_TOTAL_FIRMAS - PDF_ALTO_ETIQUETA_COPIA
+            )
+            alto_fila = _alto_fila_pdf(espacio_disponible, total_filas)
+
+        tam_fuente_fila = 11 if alto_fila >= 8 else 9
+        pdf.set_font("helvetica", size=tam_fuente_fila)
+
+        cliente_actual = None
+        for detalle in detalles_pdf:
+            cliente_val = _codigo_cliente_detalle(detalle)
+            es_nuevo_grupo = cliente_val != cliente_actual
+
+            # Un cambio de cliente necesita dos filas: el separador y al menos una factura.
+            alto_necesario = alto_fila * (2 if es_nuevo_grupo else 1)
+            if pdf.get_y() + alto_necesario > pdf.h - pdf.b_margin:
+                pdf.add_page()
+                _cabecera_tabla()
+                pdf.set_font("helvetica", size=tam_fuente_fila)
+
+            if es_nuevo_grupo:
+                cliente_actual = cliente_val
+                nombre_cli = (detalle.factura.cliente.nombre if detalle.factura.cliente else "") or ""
+                usa_cjk = bool(nombre_cli) and not _es_latin1(nombre_cli)
+
+                texto_grupo = f"CLIENTE {cliente_val}"
+                if nombre_cli and (fuente_cjk or not usa_cjk):
+                    texto_grupo = f"CLIENTE {cliente_val} - {nombre_cli}"
+                texto_grupo = texto_grupo.strip(" -")
+
+                if usa_cjk and fuente_cjk:
+                    pdf.set_font("CJK", 'B' if fuente_cjk[2] else '', 10)
+                    texto_grupo_render = texto_grupo
+                else:
+                    pdf.set_font("helvetica", 'B', 10)
+                    texto_grupo_render = _texto_pdf(texto_grupo)
+
+                pdf.set_fill_color(226, 240, 250)
+                pdf.cell(190, alto_fila, texto_grupo_render, border=1, align='L', fill=True, **NL)
+                pdf.set_font("helvetica", size=tam_fuente_fila)
+
+            pdf.cell(50, alto_fila, _texto_pdf(cliente_val), border=1, align='C', **SAME)
+            pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.numero_factura), border=1, align='C', **SAME)
+            pdf.cell(50, alto_fila, _texto_pdf(detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N"), border=1, align='C', **SAME)
+            pdf.cell(40, alto_fila, str(detalle.cajas_enviadas), border=1, align='C', **NL)
+
+        pdf.set_font("helvetica", 'B', 11)
+        pdf.cell(150, 10, "TOTAL CAJAS:", border=0, align='R', **SAME)
+        pdf.cell(40, 10, str(total_cajas), border=1, align='C', **NL)
+
+        if not con_firmas:
+            return
+
+        # Si las firmas ya no caben, pasan a una hoja nueva en lugar de cortarse.
+        if pdf.get_y() + (PDF_ALTO_TOTAL_FIRMAS - 10) > pdf.h - pdf.b_margin:
+            pdf.add_page()
+        pdf.ln(15)
+
+        pdf.cell(95, 8, "CONDUCTOR / CLIENTE", align='C', **SAME)
+        pdf.cell(95, 8, "EQUIPO DE CALETEROS", align='C', **NL)
+        pdf.ln(5)
+
+        start_y = pdf.get_y()
+
+        pdf.set_y(start_y + 15)
+        pdf.cell(95, 8, "________________________________", align='C', **NL)
+        pdf.cell(95, 8, "Firma", align='C', **NL)
+
+        for i in range(4):
+            pdf.set_xy(105, start_y + 5 + (i * 12))
+            pdf.cell(95, 8, "- ", align='L')
+
+    # Primera hoja: la que se firma. Segunda: copia del chofer y caleteros.
+    _dibujar_hoja(con_firmas=True, es_copia=False)
+    _dibujar_hoja(con_firmas=False, es_copia=True)
 
     stream = io.BytesIO(bytes(pdf.output()))
     return StreamingResponse(stream, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename=Despacho_{codigo_despacho}.pdf"})
 
 
-@router.get("/{codigo_despacho}/excel")
-def exportar_excel(
-    codigo_despacho: str,
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user)
-):
-    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
-    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
-    if not despacho:
-        if es_usuario_tenant(current_user):
-            raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")
-        raise HTTPException(status_code=404, detail="Despacho no encontrado.")
+def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=None):
+    """Dibuja la hoja de control del despacho en una worksheet.
 
-    if getattr(despacho, 'estado', 'En Carga') == 'En Carga':
-        raise HTTPException(status_code=400, detail="Debes CONFIRMAR Y CERRAR el camión antes de generar el Excel.")
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Hoja de Control"
-
+    Con ``con_firmas=False`` se omite el bloque de firmas: es la copia que se
+    llevan el chofer y los caleteros para saber qué cargan.
+    """
     ALINEACION_CENTRO = Alignment(horizontal='center', vertical='center')
-    BORDE_FINO = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
+    BORDE_FINO = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin'),
+    )
 
     ws.merge_cells('A1:D1')
     ws['A1'] = "CONTROL DE SALIDA DE MERCANCÍA"
     ws['A1'].font = Font(size=16, bold=True)
     ws['A1'].alignment = Alignment(horizontal='center')
+
+    if etiqueta_copia:
+        ws.merge_cells('A2:D2')
+        ws['A2'] = etiqueta_copia
+        ws['A2'].font = Font(size=10, bold=True, italic=True)
+        ws['A2'].alignment = Alignment(horizontal='center')
 
     fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
     ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}"
@@ -1138,15 +1172,10 @@ def exportar_excel(
 
     row_idx = 9
     total_qty = 0
-    detalles_excel = _detalles_agrupados_por_cliente([
-        det for det in (despacho.detalles or [])
-        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
-    ])
-
     relleno_grupo = PatternFill(start_color="E2F0FA", end_color="E2F0FA", fill_type="solid")
     cliente_actual = None
-    for detalle in detalles_excel:
-        cliente_val = detalle.factura.cliente.codigo_cliente if detalle.factura.cliente else "N/A"
+    for detalle in detalles:
+        cliente_val = _codigo_cliente_detalle(detalle)
 
         # Fila separadora por cliente: agrupa visualmente sus facturas.
         if cliente_val != cliente_actual:
@@ -1187,34 +1216,70 @@ def exportar_excel(
     c_tot.border = BORDE_FINO
     c_tot.alignment = ALINEACION_CENTRO
 
-    row_idx += 4
+    if con_firmas:
+        row_idx += 4
 
-    ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
-    ws.cell(row=row_idx, column=1, value="CONDUCTOR / CLIENTE").font = Font(bold=True)
-    ws.cell(row=row_idx, column=1).alignment = Alignment(horizontal='center')
+        ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
+        ws.cell(row=row_idx, column=1, value="CONDUCTOR / CLIENTE").font = Font(bold=True)
+        ws.cell(row=row_idx, column=1).alignment = Alignment(horizontal='center')
 
-    ws.merge_cells(start_row=row_idx, start_column=3, end_row=row_idx, end_column=4)
-    ws.cell(row=row_idx, column=3, value="EQUIPO DE CALETEROS").font = Font(bold=True)
-    ws.cell(row=row_idx, column=3).alignment = Alignment(horizontal='center')
+        ws.merge_cells(start_row=row_idx, start_column=3, end_row=row_idx, end_column=4)
+        ws.cell(row=row_idx, column=3, value="EQUIPO DE CALETEROS").font = Font(bold=True)
+        ws.cell(row=row_idx, column=3).alignment = Alignment(horizontal='center')
 
-    ws.merge_cells(start_row=row_idx + 3, start_column=1, end_row=row_idx + 3, end_column=2)
-    ws.cell(row=row_idx + 3, column=1, value="________________________________")
-    ws.cell(row=row_idx + 3, column=1).alignment = Alignment(horizontal='center')
+        ws.merge_cells(start_row=row_idx + 3, start_column=1, end_row=row_idx + 3, end_column=2)
+        ws.cell(row=row_idx + 3, column=1, value="________________________________")
+        ws.cell(row=row_idx + 3, column=1).alignment = Alignment(horizontal='center')
 
-    ws.merge_cells(start_row=row_idx + 4, start_column=1, end_row=row_idx + 4, end_column=2)
-    ws.cell(row=row_idx + 4, column=1, value="Firma")
-    ws.cell(row=row_idx + 4, column=1).alignment = Alignment(horizontal='center')
+        ws.merge_cells(start_row=row_idx + 4, start_column=1, end_row=row_idx + 4, end_column=2)
+        ws.cell(row=row_idx + 4, column=1, value="Firma")
+        ws.cell(row=row_idx + 4, column=1).alignment = Alignment(horizontal='center')
 
-    for i in range(4):
-        f_actual = row_idx + 2 + (i * 3)
-        ws.merge_cells(start_row=f_actual, start_column=3, end_row=f_actual, end_column=4)
-        ws.cell(row=f_actual, column=3, value="• ")
-        ws.cell(row=f_actual, column=3).alignment = Alignment(horizontal='left')
+        for i in range(4):
+            f_actual = row_idx + 2 + (i * 3)
+            ws.merge_cells(start_row=f_actual, start_column=3, end_row=f_actual, end_column=4)
+            ws.cell(row=f_actual, column=3, value="• ")
+            ws.cell(row=f_actual, column=3).alignment = Alignment(horizontal='left')
 
     ws.column_dimensions['A'].width = 18
     ws.column_dimensions['B'].width = 20
     ws.column_dimensions['C'].width = 18
     ws.column_dimensions['D'].width = 15
+
+
+@router.get("/{codigo_despacho}/excel")
+def exportar_excel(
+    codigo_despacho: str,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    if not despacho:
+        if es_usuario_tenant(current_user):
+            raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")
+        raise HTTPException(status_code=404, detail="Despacho no encontrado.")
+
+    if getattr(despacho, 'estado', 'En Carga') == 'En Carga':
+        raise HTTPException(status_code=400, detail="Debes CONFIRMAR Y CERRAR el camión antes de generar el Excel.")
+
+    detalles_excel = _detalles_agrupados_por_cliente([
+        det for det in (despacho.detalles or [])
+        if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
+    ])
+
+    wb = openpyxl.Workbook()
+
+    hoja_control = wb.active
+    hoja_control.title = "Hoja de Control"
+    _escribir_hoja_despacho(hoja_control, despacho, detalles_excel, con_firmas=True)
+
+    # Copia sin firmas que se llevan el chofer y los caleteros.
+    hoja_copia = wb.create_sheet("Copia Chofer")
+    _escribir_hoja_despacho(
+        hoja_copia, despacho, detalles_excel,
+        con_firmas=False, etiqueta_copia=ETIQUETA_COPIA_DESPACHO,
+    )
 
     stream = io.BytesIO()
     wb.save(stream)
