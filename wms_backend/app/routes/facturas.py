@@ -145,7 +145,7 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
     }
 
 
-def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
+def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None):
     patron = patron_like(q)
     if patron:
         condiciones = [
@@ -182,6 +182,10 @@ def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles):
         query = query.filter(FacturaInventario.contenedor.has(
             Contenedor.numero_interno == contenedor.strip()
         ))
+    if cliente and cliente.strip():
+        query = query.filter(FacturaInventario.cliente.has(
+            Cliente.codigo_cliente == cliente.strip()
+        ))
     if solo_disponibles:
         query = query.filter(
             FacturaInventario.estado_llegada.in_(ESTADOS_DISPONIBLES_DESPACHO),
@@ -198,6 +202,7 @@ def obtener_todas_las_facturas(
     estado: Optional[str] = None,
     contenedor: Optional[str] = None,
     solo_disponibles: bool = False,
+    cliente: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
@@ -206,7 +211,9 @@ def obtener_todas_las_facturas(
         current_user,
         join_model=FacturaInventario
     )
-    query = _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles)
+    query = _aplicar_busqueda_facturas(
+        query, q, estado, contenedor, solo_disponibles, cliente=cliente
+    )
 
     total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)
@@ -230,19 +237,41 @@ def opciones_facturas(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    """Contenedores distintos con facturas visibles, para el filtro del listado."""
-    query = (
+    """Contenedores y clientes distintos con facturas visibles, para los filtros."""
+    query_contenedores = (
         db.query(Contenedor.numero_interno)
         .join(FacturaInventario, FacturaInventario.contenedor_id == Contenedor.id)
     )
-    query = aplicar_filtro_tenant(query, current_user, join_model=FacturaInventario)
+    query_contenedores = aplicar_filtro_tenant(
+        query_contenedores, current_user, join_model=FacturaInventario
+    )
     valores = (
-        query.filter(Contenedor.numero_interno.isnot(None))
+        query_contenedores.filter(Contenedor.numero_interno.isnot(None))
         .distinct()
         .order_by(Contenedor.numero_interno)
         .all()
     )
-    return {"contenedores": [v[0] for v in valores if v[0] and v[0] != "S/N"]}
+
+    query_clientes = (
+        db.query(Cliente.codigo_cliente, Cliente.nombre)
+        .join(FacturaInventario, FacturaInventario.cliente_id == Cliente.id)
+    )
+    query_clientes = aplicar_filtro_tenant(query_clientes, current_user, join_model=Cliente)
+    clientes = (
+        query_clientes
+        .distinct()
+        .order_by(Cliente.nombre, Cliente.codigo_cliente)
+        .all()
+    )
+
+    return {
+        "contenedores": [v[0] for v in valores if v[0] and v[0] != "S/N"],
+        "clientes": [
+            {"codigo": codigo, "nombre": nombre}
+            for codigo, nombre in clientes
+            if codigo
+        ],
+    }
 
 
 @router.get("/factura/{factura_id}")

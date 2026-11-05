@@ -164,8 +164,8 @@ Los listados principales filtran y paginan en SQL; el frontend ya no descarga la
 
 | Endpoint | Búsqueda / filtros |
 |---|---|
-| `GET /api/inventario/facturas` | `q` (N° factura, cliente, código o contenedor), `estado`, `contenedor`, `solo_disponibles` |
-| `GET /api/inventario/facturas/opciones` | Contenedores distintos con facturas visibles |
+| `GET /api/inventario/facturas` | `q` (N° factura, cliente, código o contenedor), `estado`, `contenedor`, `cliente` (código exacto), `solo_disponibles` |
+| `GET /api/inventario/facturas/opciones` | Contenedores y clientes distintos con facturas visibles |
 | `GET /api/inventario/factura/{id}` | Factura individual completa (detalle de Despachos) |
 | `GET /api/inventario/clientes` | `q` por código o nombre |
 | `GET /api/inventario/contenedores` | `q` por número interno o serial |

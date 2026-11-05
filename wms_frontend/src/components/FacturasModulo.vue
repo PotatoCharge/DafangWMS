@@ -16,6 +16,15 @@
           <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Búsqueda Global:</label>
           <input type="text" v-model="filtroBusqueda" placeholder="🔍 N° Factura, Cliente, Código, Descripción..." class="text-input" />
         </div>
+
+        <div style="width: 280px; max-width: 100%;">
+          <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Cliente:</label>
+          <ClienteFiltroSelect
+            v-model="filtroCliente"
+            :clientes="clientesDisponibles"
+            placeholder="🔍 Buscar cliente por código o nombre..."
+          />
+        </div>
         
         <div style="width: 150px;">
           <label style="font-size: 12px; color: #64748b; font-weight: bold; margin-bottom: 5px; display: block;">Contenedor:</label>
@@ -40,7 +49,7 @@
           </select>
         </div>
         
-        <button v-if="filtroBusqueda || filtroEstado || filtroContenedor" class="btn-outline" @click="limpiarFiltros" style="height: 42px;">🧹 Limpiar</button>
+        <button v-if="filtroBusqueda || filtroEstado || filtroContenedor || filtroCliente" class="btn-outline" @click="limpiarFiltros" style="height: 42px;">🧹 Limpiar</button>
       </div>
       
       <!-- CONTENEDOR DE TARJETAS PAGINADAS POR EL SERVIDOR -->
@@ -89,6 +98,7 @@ import { useDataStore } from '../stores/data';
 import { useDebouncedValue } from '../composables/useDebouncedValue';
 import TarjetaFactura from './TarjetaFactura.vue'; 
 import FormularioFacturaManual from './FormularioFacturaManual.vue';
+import ClienteFiltroSelect from './ClienteFiltroSelect.vue';
 import Paginador from './Paginador.vue';
 
 const data = useDataStore();
@@ -98,6 +108,7 @@ const {
   facturasPagina,
   facturasPorPagina,
   facturasOpciones,
+  facturasClientesOpciones,
   cargandoFacturas
 } = storeToRefs(data);
 
@@ -115,6 +126,7 @@ const subVistaFacturas = ref('lista');
 const filtroBusqueda = ref(data.facturasFiltros.q || '');
 const filtroEstado = ref(data.facturasFiltros.estado || '');
 const filtroContenedor = ref(data.facturasFiltros.contenedor || '');
+const filtroCliente = ref(data.facturasFiltros.cliente || '');
 const filtroBusquedaDebounced = useDebouncedValue(filtroBusqueda, 250);
 
 const contenedoresDisponibles = computed(() => {
@@ -124,18 +136,39 @@ const contenedoresDisponibles = computed(() => {
   )].sort();
 });
 
+const clientesDisponibles = computed(() => {
+  if (facturasClientesOpciones.value.length > 0) return facturasClientesOpciones.value;
+
+  // Si el endpoint de opciones no responde, al menos se puede filtrar por los
+  // clientes que aparecen en la página actual.
+  const mapa = new Map();
+  listaFacturas.value.forEach(fac => {
+    if (!fac.codigo_cliente || fac.codigo_cliente === 'N/A') return;
+    if (!mapa.has(fac.codigo_cliente)) {
+      mapa.set(fac.codigo_cliente, {
+        codigo: fac.codigo_cliente,
+        nombre: fac.cliente || ''
+      });
+    }
+  });
+  return [...mapa.values()].sort((a, b) =>
+    a.nombre.localeCompare(b.nombre) || a.codigo.localeCompare(b.codigo)
+  );
+});
+
 const recargar = (page = facturasPagina.value) => {
   return data.cargarFacturas({
     page,
     q: filtroBusqueda.value,
     estado: filtroEstado.value,
-    contenedor: filtroContenedor.value
+    contenedor: filtroContenedor.value,
+    cliente: filtroCliente.value
   }).catch((error) => {
     console.error('Error cargando facturas:', error);
   });
 };
 
-watch([filtroBusquedaDebounced, filtroEstado, filtroContenedor], () => {
+watch([filtroBusquedaDebounced, filtroEstado, filtroContenedor, filtroCliente], () => {
   recargar(1);
 });
 
@@ -143,6 +176,7 @@ const limpiarFiltros = () => {
   filtroBusqueda.value = '';
   filtroEstado.value = '';
   filtroContenedor.value = '';
+  filtroCliente.value = '';
 };
 
 // El módulo se encarga de su primera carga; App solo orquesta la navegación.

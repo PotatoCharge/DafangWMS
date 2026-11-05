@@ -27,7 +27,8 @@ const respuestaPaginada = (data, limite) => {
 const paramsBusqueda = (filtros) => ({
   q: filtros.q || undefined,
   estado: filtros.estado || undefined,
-  contenedor: filtros.contenedor || undefined
+  contenedor: filtros.contenedor || undefined,
+  cliente: filtros.cliente || undefined
 });
 
 export const useDataStore = defineStore('data', {
@@ -36,8 +37,9 @@ export const useDataStore = defineStore('data', {
     facturasTotal: 0,
     facturasPagina: 1,
     facturasPorPagina: POR_PAGINA,
-    facturasFiltros: { q: '', estado: '', contenedor: '' },
+    facturasFiltros: { q: '', estado: '', contenedor: '', cliente: '' },
     facturasOpciones: [],
+    facturasClientesOpciones: [],
     cargandoFacturas: false,
     facturasCargadas: false,
     facturasSeq: 0,
@@ -75,13 +77,14 @@ export const useDataStore = defineStore('data', {
   }),
 
   actions: {
-    async cargarFacturas({ page, limit, q, estado, contenedor } = {}) {
+    async cargarFacturas({ page, limit, q, estado, contenedor, cliente } = {}) {
       const pagina = page ?? this.facturasPagina;
       const tamano = limit ?? this.facturasPorPagina;
       const filtros = {
         q: q ?? this.facturasFiltros.q,
         estado: estado ?? this.facturasFiltros.estado,
-        contenedor: contenedor ?? this.facturasFiltros.contenedor
+        contenedor: contenedor ?? this.facturasFiltros.contenedor,
+        cliente: cliente ?? this.facturasFiltros.cliente
       };
       const seq = ++this.facturasSeq;
       this.cargandoFacturas = true;
@@ -278,6 +281,7 @@ export const useDataStore = defineStore('data', {
     async cargarOpcionesFacturas() {
       const { data } = await axios.get(`${API_URL}/api/inventario/facturas/opciones`);
       this.facturasOpciones = data.contenedores || [];
+      this.facturasClientesOpciones = data.clientes || [];
       return this.facturasOpciones;
     },
 

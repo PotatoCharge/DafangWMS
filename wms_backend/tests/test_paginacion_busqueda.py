@@ -3,7 +3,7 @@ from datetime import datetime
 
 from fastapi import HTTPException
 
-from app.models import DetalleDespacho, Usuario
+from app.models import Cliente, DetalleDespacho, FacturaInventario, Usuario
 from app.routes.clientes import obtener_todos_los_clientes
 from app.routes.contenedores import (
     obtener_contenedores,
@@ -96,6 +96,27 @@ class TestPaginacionBusqueda(unittest.TestCase):
         self.assertEqual(self._facturas(limit=20, q="A", estado="Recibida")["total"], 1)
         self.assertEqual(self._facturas(limit=20, q="NO-EXISTE")["total"], 0)
 
+    def test_facturas_filtro_cliente(self):
+        resultado = self._facturas(limit=20, cliente="CLI-A1")
+        self.assertEqual(resultado["total"], 1)
+        self.assertEqual(resultado["items"][0]["numero_factura"], "A1")
+        self.assertEqual(
+            self._facturas(limit=20, cliente="CLI-A1", estado="Recibida")["total"],
+            1,
+        )
+        self.assertEqual(
+            self._facturas(limit=20, cliente="CLI-A1", q="A2")["total"],
+            0,
+        )
+        self.assertEqual(
+            self._facturas(limit=20, current_user=self.tenant_a, cliente="CLI-B1")["total"],
+            0,
+        )
+        self.assertEqual(
+            self._facturas(limit=20, current_user=self.tenant_a, cliente="CLI-A1")["total"],
+            1,
+        )
+
     def test_facturas_solo_disponibles(self):
         resultado = self._facturas(limit=20, solo_disponibles=True)
         self.assertEqual(resultado["total"], 1)
@@ -113,14 +134,46 @@ class TestPaginacionBusqueda(unittest.TestCase):
         self.assertEqual(self._facturas(limit=20, current_user=self.tenant_a, q="B1")["total"], 0)
 
     def test_facturas_opciones_respetan_tenant(self):
+        opciones_admin = opciones_facturas(db=self.db, current_user=self.admin)
         self.assertEqual(
-            opciones_facturas(db=self.db, current_user=self.admin)["contenedores"],
+            opciones_admin["contenedores"],
             ["C-A1", "C-A2", "C-B1"],
         )
         self.assertEqual(
-            opciones_facturas(db=self.db, current_user=self.tenant_a)["contenedores"],
-            ["C-A1"],
+            opciones_admin["clientes"],
+            [
+                {"codigo": "CLI-A1", "nombre": "Cliente A1"},
+                {"codigo": "CLI-A2", "nombre": "Cliente A2"},
+                {"codigo": "CLI-B1", "nombre": "Cliente B1"},
+            ],
         )
+
+        opciones_tenant = opciones_facturas(db=self.db, current_user=self.tenant_a)
+        self.assertEqual(opciones_tenant["contenedores"], ["C-A1"])
+        self.assertEqual(
+            opciones_tenant["clientes"],
+            [{"codigo": "CLI-A1", "nombre": "Cliente A1"}],
+        )
+
+    def test_facturas_opciones_clientes_sin_duplicados(self):
+        self.db.add(FacturaInventario(
+            cliente_id=self.cli_a1.id,
+            contenedor_id=self.c_a1.id,
+            numero_factura="A1-BIS",
+            cantidad_esperada=1,
+        ))
+        self.db.add(Cliente(
+            codigo_cliente="CLI-SIN-FACTURA",
+            nombre="Cliente sin factura",
+        ))
+        self.db.commit()
+
+        clientes = opciones_facturas(
+            db=self.db, current_user=self.admin
+        )["clientes"]
+        codigos = [c["codigo"] for c in clientes]
+        self.assertEqual(codigos.count("CLI-A1"), 1)
+        self.assertNotIn("CLI-SIN-FACTURA", codigos)
 
     def test_factura_unica_respeta_tenant(self):
         propia = obtener_factura_por_id(self.f_a1.id, db=self.db, current_user=self.tenant_a)
