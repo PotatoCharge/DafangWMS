@@ -7,6 +7,8 @@
 
 > Este documento contiene hallazgos de seguridad accionables. No debe publicarse fuera del equipo ni subirse a un repositorio público mientras no se corrijan los puntos críticos.
 
+> **Actualización 2026-11-05:** se incorporó el baseline `5d2af1271821` y la migración `53b0721a17ad`; el hallazgo C-01 (baseline ausente) queda corregido. El resto del documento sigue siendo una foto del commit `1a9bd01`.
+
 ---
 
 ## 1. Resumen ejecutivo

@@ -1,10 +1,10 @@
 # Reinicio de base de datos y baseline de Alembic
 
-Guía para dejar el esquema en un **único baseline** y arrancar desde una base vacía.
+Guía para **reiniciar el historial de Alembic** y dejar un único baseline, partiendo de una base vacía. En una actualización normal no se usa: el repositorio ya tiene un baseline y migraciones posteriores, y basta `alembic upgrade head`.
 
 > **Procedimiento destructivo.** Elimina tablas y datos de la base que se vacíe. Haz un backup antes y confirma dos veces contra qué `DATABASE_URL` estás trabajando.
 >
-> Si la base ya tiene datos que quieres conservar, **no uses esta guía**. Usa `alembic upgrade head` para aplicar solo las migraciones pendientes, o `alembic stamp --purge head` si el esquema ya coincide con los modelos.
+> Si la base ya tiene datos que quieres conservar, **no uses esta guía**. Usa `alembic upgrade head` para aplicar solo las migraciones pendientes. Si la base tiene las tablas pero no historial de Alembic, marca el baseline `5d2af1271821` y después ejecuta `alembic upgrade head`; no uses `stamp --purge head` mientras haya migraciones pendientes.
 
 ## Cuándo usar esta guía
 
@@ -12,7 +12,7 @@ Guía para dejar el esquema en un **único baseline** y arrancar desde una base 
 - Necesitas reconstruir el esquema desde cero.
 - Se decidió reiniciar el historial de Alembic y conservar un solo baseline generado desde `app/models.py`.
 
-> **Si el repositorio ya tiene el baseline único**, no borres `alembic/versions/` ni generes otro. Comprueba con `alembic heads`: si devuelve una sola revisión, solo tienes que crear/vaciar la base, apuntar `DATABASE_URL`, ejecutar `alembic upgrade head` y verificar. Los pasos 3, 4 y 5 son únicamente para reiniciar el historial.
+> **Si el repositorio ya tiene migraciones**, no borres `alembic/versions/` ni generes otro baseline. Comprueba con `alembic heads`: si devuelve una revisión, solo tienes que crear/vaciar la base, apuntar `DATABASE_URL`, ejecutar `alembic upgrade head` y verificar. Los pasos 3, 4 y 5 son únicamente para reiniciar el historial.
 
 ## Requisitos
 
@@ -222,7 +222,7 @@ No dejes el baseline solo en el servidor.
 
 ### Checklist antes del commit
 
-- [ ] `alembic/versions/` contiene **un solo** archivo baseline.
+- [ ] `alembic/versions/` contiene el baseline (y, si no reiniciaste el historial, las migraciones posteriores).
 - [ ] El baseline incluye las 15 tablas y los índices/constraints revisados.
 - [ ] `alembic upgrade head` funcionó sobre una base vacía.
 - [ ] `alembic current` y `alembic check` pasan.
@@ -235,25 +235,28 @@ No dejes el baseline solo en el servidor.
 
 ## Adoptar el baseline en una base existente (sin borrar datos)
 
-Si la base ya tiene las tablas correctas pero `alembic_version` apunta a una revisión que borraste, no ejecutes `upgrade`. Marca el baseline:
+Si la base ya tiene las tablas correctas pero `alembic_version` apunta a una revisión que borraste, no ejecutes `upgrade` a ciegas. Marca el baseline (no el head) y después aplica las migraciones pendientes:
 
 ```bash
 cd /opt/wms/app/wms_backend
-sudo -u wms .venv/bin/python -m alembic stamp --purge head
+sudo -u wms .venv/bin/python -m alembic stamp --purge 5d2af1271821
+sudo -u wms .venv/bin/python -m alembic upgrade head
 sudo -u wms .venv/bin/python -m alembic current
 sudo -u wms .venv/bin/python -m alembic check
 ```
 
 - `stamp --purge` borra las etiquetas anteriores y escribe la nueva, sin tocar las tablas.
-- Úsalo solo si el esquema real ya coincide con los modelos.
-- Si `alembic check` detecta diferencias, no las ignores: genera una migración para corregirlas o vuelve a crear la base desde cero.
+- Úsalo solo si el esquema real ya coincide con el baseline `5d2af1271821`.
+- Si reiniciaste el historial y generaste otro baseline, usa el ID de ese archivo en lugar de `5d2af1271821`.
+- No marques `head` si hay migraciones pendientes: quedarían registradas como aplicadas sin ejecutarse.
+- Si `alembic check` detecta diferencias después de `upgrade head`, no las ignores: genera una migración para corregirlas o vuelve a crear la base desde cero.
 
 ## Errores frecuentes
 
 | Error | Causa | Solución |
 |---|---|---|
-| `Can't locate revision identified by '...'` | `alembic_version` apunta a una revisión borrada | `alembic stamp --purge head` en una base con tablas, o vaciar la base |
-| `relation "..." already exists` | Se ejecutó `upgrade head` sobre una base que ya tenía tablas | Usar `stamp --purge head` si el esquema coincide, o vaciar la base |
+| `Can't locate revision identified by '...'` | `alembic_version` apunta a una revisión borrada | `alembic stamp --purge 5d2af1271821` y luego `alembic upgrade head`, o vaciar la base |
+| `relation "..." already exists` | Se ejecutó `upgrade head` sobre una base que ya tenía tablas | Marcar el baseline y aplicar solo las migraciones pendientes, o vaciar la base |
 | `No changes detected` al generar | La base ya tiene las tablas o el `DATABASE_URL` es incorrecto | Vaciar la base correcta y regenerar |
 | `No such revision or branch 'head'` | No hay archivos en `alembic/versions/` | Generar el baseline |
 | `alembic check` muestra operaciones pendientes | Baseline incompleto o modelos cambiados | Revisar el diff y generar una migración |

@@ -132,8 +132,11 @@ sudo -u wms .venv/bin/python -m alembic check
 ```
 
 - Base nueva o vacía: `upgrade head` crea todo el esquema desde el baseline.
-- Base existente que ya tiene las tablas: `stamp --purge head` registra el baseline sin crear nada. Úsalo solo si el esquema real coincide con los modelos.
-- No hay un ID de head fijo en esta guía: consulta el valor real con `alembic heads` o `alembic current`.
+- Base existente que ya está en el baseline `5d2af1271821`: `upgrade head` aplica solo las migraciones nuevas.
+- Base existente con las tablas pero sin historial de Alembic: `stamp --purge 5d2af1271821` y después `upgrade head`. El `stamp` no crea tablas; úsalo solo si el esquema real coincide con el baseline. `--purge` también repara una base cuyo `alembic_version` apunta a una revisión desconocida.
+- **No uses `stamp --purge head` cuando hay migraciones pendientes**: marcaría la migración de dirección como aplicada sin crear la columna.
+- Si `alembic current` ya muestra `53b0721a17ad` pero la columna `clientes.direccion` no existe, ejecuta `alembic downgrade -1` y luego `alembic upgrade head`; la migración es idempotente y vuelve a crear la columna.
+- Consulta la revisión real con `alembic current` y las diferencias con `alembic check`.
 - Si vas a reiniciar la base desde cero, sigue [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 ### 3.5 Servicio systemd
@@ -312,7 +315,9 @@ sudo chown -R caddy:caddy /var/www/dafang
 sudo systemctl reload caddy
 ```
 
-Si la actualización introduce un baseline nuevo y la base ya existía, ejecuta una vez `alembic stamp --purge head` antes de `upgrade head`. Para una base nueva o vacía, `upgrade head` es suficiente. El procedimiento completo está en [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
+En una actualización normal, `alembic upgrade head` aplica solo las migraciones pendientes. Si la base existente no tiene historial de Alembic o `alembic current` apunta a una revisión desconocida, ejecuta una vez `alembic stamp --purge 5d2af1271821` y después `upgrade head`. No uses `stamp --purge head` mientras haya migraciones pendientes: marcaría la migración como aplicada sin ejecutarla.
+
+Si el baseline `5d2af1271821` fue generado directamente en el servidor y sigue como archivo no trackeado, muévelo a `/tmp` antes de `git pull` y compáralo con el archivo del repositorio; si son idénticos, continúa con la actualización. El procedimiento completo está en [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 No borres `wms_backend/static/images` al actualizar: contiene las fotos y firmas. Git la ignora.
 

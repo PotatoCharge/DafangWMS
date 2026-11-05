@@ -49,7 +49,10 @@
             </span>
             <span class="tag-phone">📞 {{ clienteActual.telefono || 'Sin teléfono' }}</span>
           </div>
+          <div v-if="clienteActual.direccion" class="profile-address">📍 {{ clienteActual.direccion }}</div>
+          <div v-else class="profile-address text-muted">📍 Sin dirección registrada</div>
         </div>
+        <button v-if="permisos.editar" class="btn-outline btn-sm" @click="abrirEditarCliente(clienteActual)">✏️ Editar cliente</button>
       </div>
       
       <div class="client-workspace">
@@ -127,6 +130,10 @@
           <div><label>Código del Cliente *</label><input type="text" v-model="formCliente.codigo_cliente" required class="text-input" :readonly="modoCliente === 'editar'" /></div>
           <div><label>Nombre del Cliente *</label><input type="text" v-model="formCliente.nombre" required class="text-input" /></div>
           <div><label>Teléfono</label><input type="text" v-model="formCliente.telefono" class="text-input" /></div>
+          <div>
+            <label>Dirección del negocio</label>
+            <textarea v-model="formCliente.direccion" class="text-input" rows="2" maxlength="500" placeholder="Calle, número, ciudad, referencia..."></textarea>
+          </div>
           <button type="submit" class="btn-primary w-full mt-10" style="padding: 12px;">💾 Guardar Cliente</button>
         </form>
       </div>
@@ -173,7 +180,7 @@ const subVistaCliente = ref('espera');
 
 const modalClienteAbierto = ref(false); 
 const modoCliente = ref('crear'); 
-const formCliente = ref({ id: null, codigo_cliente: '', nombre: '', telefono: '' });
+const formCliente = ref({ id: null, codigo_cliente: '', nombre: '', telefono: '', direccion: '' });
 
 const recargar = (page = clientesPagina.value) => {
   return data.cargarClientes({
@@ -210,13 +217,17 @@ const facturasClienteFiltradas = computed(() => {
 });
 
 // GESTIÓN DEL MODAL Y CRUD DE CLIENTES
-const abrirCrearCliente = () => { formCliente.value = { id: null, codigo_cliente: '', nombre: '', telefono: '' }; modoCliente.value = 'crear'; modalClienteAbierto.value = true; };
-const abrirEditarCliente = (clienteData) => { formCliente.value = { id: clienteData.id, codigo_cliente: clienteData.codigo || clienteData.codigo_cliente, nombre: clienteData.nombre, telefono: clienteData.telefono || '' }; modoCliente.value = 'editar'; modalClienteAbierto.value = true; };
+const abrirCrearCliente = () => { formCliente.value = { id: null, codigo_cliente: '', nombre: '', telefono: '', direccion: '' }; modoCliente.value = 'crear'; modalClienteAbierto.value = true; };
+const abrirEditarCliente = (clienteData) => { formCliente.value = { id: clienteData.id, codigo_cliente: clienteData.codigo || clienteData.codigo_cliente, nombre: clienteData.nombre, telefono: clienteData.telefono || '', direccion: clienteData.direccion || '' }; modoCliente.value = 'editar'; modalClienteAbierto.value = true; };
 const cerrarModalCliente = () => { modalClienteAbierto.value = false; };
 const guardarCliente = async () => { 
   try { 
-    if (modoCliente.value === 'crear') { await axios.post(`${props.backendUrl}/api/inventario/cliente/`, formCliente.value); } 
-    else { await axios.put(`${props.backendUrl}/api/inventario/cliente/${formCliente.value.id}`, formCliente.value); } 
+    const payload = {
+      ...formCliente.value,
+      direccion: (formCliente.value.direccion || '').trim() || null
+    };
+    if (modoCliente.value === 'crear') { await axios.post(`${props.backendUrl}/api/inventario/cliente/`, payload); } 
+    else { await axios.put(`${props.backendUrl}/api/inventario/cliente/${formCliente.value.id}`, payload); } 
     modalClienteAbierto.value = false; 
     emit('recargar'); 
     if (clienteActual.value && modoCliente.value === 'editar') irACliente(formCliente.value.codigo_cliente); 

@@ -46,7 +46,7 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/auth/setup-inicia
 
 Queda `admin / admin`; cámbialo después del primer ingreso.
 
-`alembic upgrade head` es para una base nueva o vacía. Si la base ya tiene las tablas del esquema actual, usa `alembic stamp --purge head` en su lugar. Para reiniciar la base desde cero, sigue [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
+`alembic upgrade head` aplica las migraciones pendientes. En una base existente con las tablas pero sin historial de Alembic, marca el baseline (`alembic stamp --purge 5d2af1271821`) y después ejecuta `alembic upgrade head`; no uses `stamp --purge head` si hay migraciones pendientes. Para reiniciar la base desde cero, sigue [docs/REINICIO_BASE_DATOS.md](docs/REINICIO_BASE_DATOS.md).
 
 ### Frontend
 

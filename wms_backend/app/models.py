@@ -16,6 +16,7 @@ class Cliente(Base):
     codigo_cliente = Column(String, unique=True, index=True, nullable=False)
     nombre = Column(String, nullable=False)
     telefono = Column(String, nullable=True) 
+    direccion = Column(Text, nullable=True)
     fecha_registro = Column(DateTime, default=utcnow)
     facturas = relationship("FacturaInventario", back_populates="cliente")
 

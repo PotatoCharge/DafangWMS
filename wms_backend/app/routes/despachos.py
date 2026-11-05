@@ -70,6 +70,22 @@ def _detalles_agrupados_por_cliente(detalles):
     )
 
 
+def _clientes_unicos_despacho(detalles):
+    """Clientes distintos que llevan carga en el camión, en el orden recibido."""
+    vistos = set()
+    clientes = []
+    for detalle in detalles or []:
+        cliente = detalle.factura.cliente if (detalle.factura and detalle.factura.cliente) else None
+        if not cliente:
+            continue
+        clave = cliente.id if cliente.id is not None else cliente.codigo_cliente
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        clientes.append(cliente)
+    return clientes
+
+
 def _texto_pdf(valor):
     """Normaliza texto para las fuentes core de PDF (latin-1)."""
     return str(valor or "").encode("latin-1", "replace").decode("latin-1")
@@ -216,16 +232,23 @@ def _buscar_fuente_cjk():
 def _preparar_fuente_cjk_pdf(pdf, detalles):
     """Registra en el PDF la fuente con ideogramas si algún cliente la necesita.
 
+    Revisa nombre y dirección: la hoja de direcciones también puede tener
+    caracteres que las fuentes core no cubren.
+
     Devuelve la tupla de la fuente, False si no hay ninguna instalada, o None
-    si todos los nombres son latin-1 (no hace falta fuente especial).
+    si todos los textos son latin-1 (no hace falta fuente especial).
     """
-    necesita = any(
-        det.factura
-        and det.factura.cliente
-        and det.factura.cliente.nombre
-        and not _es_latin1(det.factura.cliente.nombre)
-        for det in detalles
-    )
+    necesita = False
+    for det in detalles:
+        cliente = det.factura.cliente if (det.factura and det.factura.cliente) else None
+        if not cliente:
+            continue
+        for texto in (cliente.nombre, cliente.direccion):
+            if texto and not _es_latin1(texto):
+                necesita = True
+                break
+        if necesita:
+            break
     if not necesita:
         return None
 
@@ -1040,6 +1063,60 @@ def exportar_firmas_jefe_global(
     )
 
 
+def _dibujar_hoja_direcciones_pdf(pdf, despacho, clientes, fuente_cjk):
+    """Agrega una hoja con la dirección de cada cliente que va en el camión."""
+    NL = {"new_x": XPos.LMARGIN, "new_y": YPos.NEXT}
+
+    pdf.add_page()
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_font("helvetica", 'B', 16)
+    pdf.cell(0, 10, "DIRECCIONES DE LOS CLIENTES EN EL CAMIÓN", align='C', **NL)
+
+    fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+    texto_cond, texto_placa = _datos_chofer(despacho)
+    texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
+
+    pdf.set_font("helvetica", '', 10)
+    pdf.cell(0, 6, _texto_pdf(f"Despacho: {despacho.codigo_despacho}"), **NL)
+    pdf.cell(0, 6, _texto_pdf(
+        f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip()
+    ), **NL)
+    pdf.cell(0, 6, _texto_pdf(f"Conductor/Cliente: {texto_cond}   Placa: {texto_placa}"), **NL)
+    pdf.cell(0, 6, _texto_pdf(f"Ruta: {texto_ruta}   Clientes: {len(clientes)}"), **NL)
+    pdf.ln(4)
+
+    if not clientes:
+        pdf.set_font("helvetica", 'I', 11)
+        pdf.cell(0, 8, "Sin clientes en el camión.", **NL)
+        return
+
+    def escribir(texto, tam=10, negrita=False):
+        usa_cjk = bool(texto) and not _es_latin1(texto) and bool(fuente_cjk)
+        if usa_cjk:
+            pdf.set_font("CJK", 'B' if negrita and fuente_cjk[2] else '', tam)
+            return str(texto)
+        pdf.set_font("helvetica", 'B' if negrita else '', tam)
+        return _texto_pdf(texto)
+
+    for cliente in clientes:
+        if pdf.get_y() + 26 > pdf.h - pdf.b_margin:
+            pdf.add_page()
+
+        codigo = cliente.codigo_cliente or "N/A"
+        nombre = cliente.nombre or ""
+        pdf.multi_cell(0, 7, escribir(f"{codigo} - {nombre}".strip(" -"), 11, True), align='L', **NL)
+
+        direccion = (cliente.direccion or "").strip()
+        if direccion:
+            pdf.multi_cell(0, 6, escribir(f"Dirección: {direccion}", 10), align='L', **NL)
+        else:
+            pdf.set_text_color(120, 120, 120)
+            pdf.set_font("helvetica", 'I', 10)
+            pdf.multi_cell(0, 6, "Dirección: Sin dirección registrada", align='L', **NL)
+            pdf.set_text_color(0, 0, 0)
+        pdf.ln(2)
+
+
 @router.get("/{codigo_despacho}/pdf")
 def exportar_pdf(
     codigo_despacho: str,
@@ -1078,6 +1155,7 @@ def exportar_pdf(
     total_filas = len(detalles_pdf) + total_grupos
     total_cajas, total_cbm, total_peso = _totales_carga_despacho(detalles_pdf)
     fuente_cjk = _preparar_fuente_cjk_pdf(pdf, detalles_pdf)
+    clientes_direcciones = _clientes_unicos_despacho(detalles_pdf)
     alto_fila = None
 
     def _cabecera_tabla():
@@ -1196,6 +1274,8 @@ def exportar_pdf(
     # Primera hoja: la que se firma. Segunda: copia del chofer y caleteros.
     _dibujar_hoja(con_firmas=True, es_copia=False)
     _dibujar_hoja(con_firmas=False, es_copia=True)
+    # Tercera hoja: direcciones de los clientes que van en el camión.
+    _dibujar_hoja_direcciones_pdf(pdf, despacho, clientes_direcciones, fuente_cjk)
 
     stream = io.BytesIO(bytes(pdf.output()))
     return StreamingResponse(stream, media_type="application/pdf", headers={"Content-Disposition": f"inline; filename=Despacho_{codigo_despacho}.pdf"})
@@ -1340,6 +1420,79 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
     ws.column_dimensions['D'].width = 15
 
 
+def _escribir_hoja_direcciones(ws, despacho, clientes):
+    """Escribe la hoja con las direcciones de los clientes que van en el camión."""
+    ALINEACION_CENTRO = Alignment(horizontal='center', vertical='center')
+    BORDE_FINO = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin'),
+    )
+
+    ws.merge_cells('A1:C1')
+    ws['A1'] = "DIRECCIONES DE LOS CLIENTES EN EL CAMIÓN"
+    ws['A1'].font = Font(size=16, bold=True)
+    ws['A1'].alignment = Alignment(horizontal='center')
+
+    fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
+    texto_cond, texto_placa = _datos_chofer(despacho)
+    texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
+
+    metadatos = [
+        f"Despacho: {despacho.codigo_despacho}",
+        f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip(),
+        f"Conductor/Cliente: {texto_cond}   Placa: {texto_placa}",
+        f"Ruta: {texto_ruta}   Clientes: {len(clientes)}",
+    ]
+    for indice, texto in enumerate(metadatos, start=2):
+        ws.merge_cells(start_row=indice, start_column=1, end_row=indice, end_column=3)
+        celda = ws.cell(row=indice, column=1, value=texto)
+        celda.font = Font(bold=(indice == 2))
+
+    headers = ["Código", "Cliente", "Dirección"]
+    for col_num, header in enumerate(headers, 1):
+        celda = ws.cell(row=7, column=col_num, value=header)
+        celda.font = Font(bold=True)
+        celda.fill = PatternFill(start_color="D3D3D3", end_color="D3D3D3", fill_type="solid")
+        celda.alignment = ALINEACION_CENTRO
+        celda.border = BORDE_FINO
+
+    if not clientes:
+        ws.merge_cells(start_row=8, start_column=1, end_row=8, end_column=3)
+        celda = ws.cell(row=8, column=1, value="Sin clientes en el camión.")
+        celda.font = Font(italic=True, color="64748B")
+        celda.alignment = ALINEACION_CENTRO
+    else:
+        for row_idx, cliente in enumerate(clientes, start=8):
+            codigo = cliente.codigo_cliente or "N/A"
+            nombre = cliente.nombre or ""
+            direccion = (cliente.direccion or "").strip()
+
+            c_codigo = ws.cell(row=row_idx, column=1, value=codigo)
+            c_nombre = ws.cell(row=row_idx, column=2, value=nombre)
+            c_direccion = ws.cell(
+                row=row_idx,
+                column=3,
+                value=direccion or "Sin dirección registrada",
+            )
+            c_codigo.alignment = ALINEACION_CENTRO
+            c_nombre.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
+            c_direccion.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
+            if not direccion:
+                c_direccion.font = Font(italic=True, color="64748B")
+
+            for celda in (c_codigo, c_nombre, c_direccion):
+                celda.border = BORDE_FINO
+
+            lineas = max(1, (len(direccion) // 70) + 1)
+            ws.row_dimensions[row_idx].height = min(409, max(20, 15 * lineas))
+
+    ws.column_dimensions['A'].width = 18
+    ws.column_dimensions['B'].width = 35
+    ws.column_dimensions['C'].width = 80
+
+
 @router.get("/{codigo_despacho}/excel")
 def exportar_excel(
     codigo_despacho: str,
@@ -1380,6 +1533,12 @@ def exportar_excel(
     _escribir_hoja_despacho(
         hoja_copia, despacho, detalles_excel,
         con_firmas=False, etiqueta_copia=ETIQUETA_COPIA_DESPACHO,
+    )
+
+    # Direcciones de los clientes que van en el camión.
+    hoja_direcciones = wb.create_sheet("Direcciones")
+    _escribir_hoja_direcciones(
+        hoja_direcciones, despacho, _clientes_unicos_despacho(detalles_excel),
     )
 
     stream = io.BytesIO()

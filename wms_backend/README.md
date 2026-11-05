@@ -68,24 +68,27 @@ Antes de arrancar, aplicar las migraciones:
 
 ## Migraciones
 
-El esquema se versiona con Alembic y se mantiene como un **baseline único** generado desde `app/models.py`. No dependas de IDs históricos: consulta el head real con `alembic heads`.
+El esquema se versiona con Alembic. El repositorio incluye el baseline `5d2af1271821` y las migraciones posteriores (entre ellas la que agrega `clientes.direccion`). Consulta el head real con `alembic heads`.
 
 ```powershell
-# Base nueva o vacía: crea todo el esquema
+# Base nueva o vacía: crea todo el esquema y aplica las migraciones
 .\.venv\Scripts\python.exe -m alembic upgrade head
 
-# Base existente que ya tiene las tablas: solo registra el baseline
-.\.venv\Scripts\python.exe -m alembic stamp --purge head
+# Base existente con las tablas pero sin historial: marca el baseline y actualiza
+.\.venv\Scripts\python.exe -m alembic stamp --purge 5d2af1271821
+.\.venv\Scripts\python.exe -m alembic upgrade head
 
 # Estado y diferencias con los modelos
 .\.venv\Scripts\python.exe -m alembic current
 .\.venv\Scripts\python.exe -m alembic check
 ```
 
-- `upgrade head` es para bases vacías. Si la base ya tiene tablas, falla con `relation already exists`.
-- `stamp --purge head` no crea tablas: reemplaza la etiqueta de versión. Úsalo solo cuando el esquema real ya coincide con los modelos.
+- `upgrade head` aplica solo las migraciones pendientes. En una base vacía crea todo el esquema.
+- Si la base ya está en `5d2af1271821`, no hace falta `stamp`: `upgrade head` agrega únicamente la columna nueva.
+- `stamp --purge 5d2af1271821` no crea tablas: úsalo solo cuando el esquema real ya coincide con ese baseline. Si la base no tiene historial o `alembic current` apunta a una revisión desconocida, este es el paso previo a `upgrade head`.
+- **No uses `stamp --purge head` cuando hay migraciones pendientes**: marcaría la migración de dirección como aplicada sin crear la columna.
+- Si `alembic current` ya muestra `53b0721a17ad` pero la columna `clientes.direccion` no existe, ejecuta `alembic downgrade -1` y luego `alembic upgrade head`; la migración es idempotente y vuelve a crear la columna.
 - `alembic current` muestra la revisión aplicada y `alembic check` compara los modelos con la base.
-- Si `alembic history` muestra varias revisiones, todavía está el historial antiguo; reinícialo con la guía enlazada.
 - Para reiniciar el historial y empezar desde una base vacía, sigue [docs/REINICIO_BASE_DATOS.md](../docs/REINICIO_BASE_DATOS.md).
 
 ## Crear el admin inicial
@@ -170,6 +173,8 @@ Los listados principales filtran y paginan en SQL; el frontend ya no descarga la
 | `GET /api/despachos/historial` | `q` por código, fecha, ruta, responsable, factura o cliente |
 | `GET /api/legacy/panel` | `q`, `cliente`, `container`, `fecha_despacho`, `estado_firma`; devuelve resumen, filtros y página en una sola llamada |
 | `GET /api/legacy/facturas` | Mismos filtros que `/panel`; solo la página de facturas |
+
+Los clientes devuelven `telefono` y `direccion` tanto en el listado como en el perfil. La salida PDF/Excel de un despacho incluye una hoja adicional con las direcciones de los clientes que van en el camión. En `PUT /api/inventario/cliente/{id}`, si se omite `direccion` se conserva la anterior; enviar `null` o vacío la borra.
 
 - `skip`/`limit` siguen funcionando. Con `limit > 0` se devuelve `{items,total,skip,limit}`; con `limit=0` se mantiene el array por compatibilidad.
 - `limit` se acota a 100.

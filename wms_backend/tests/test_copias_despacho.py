@@ -91,7 +91,7 @@ class TestCopiasDespacho(unittest.TestCase):
             exportar_pdf("D-COPIA", db=self.db, current_user=_usuario_admin())
         ))
         documento = pymupdf.open(stream=datos, filetype="pdf")
-        self.assertEqual(documento.page_count, 2)
+        self.assertEqual(documento.page_count, 3)
 
         firmada = documento[0].get_text()
         copia = documento[1].get_text()
@@ -99,6 +99,7 @@ class TestCopiasDespacho(unittest.TestCase):
         self.assertIn("Firma", firmada)
         self.assertNotIn("Firma", copia)
         self.assertIn(ETIQUETA_COPIA_DESPACHO, copia)
+        self.assertIn("DIRECCIONES DE LOS CLIENTES EN EL CAMIÓN", documento[2].get_text())
 
         for texto in (firmada, copia):
             for numero in ("1001", "1002", "1003"):
@@ -111,7 +112,10 @@ class TestCopiasDespacho(unittest.TestCase):
             exportar_excel("D-COPIA", db=self.db, current_user=_usuario_admin())
         ))
         libro = openpyxl.load_workbook(io.BytesIO(datos))
-        self.assertEqual(libro.sheetnames, ["Hoja de Control", "Copia Chofer"])
+        self.assertEqual(
+            libro.sheetnames,
+            ["Hoja de Control", "Copia Chofer", "Direcciones"],
+        )
 
         def valores(hoja):
             return [

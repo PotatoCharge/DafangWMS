@@ -15,12 +15,23 @@ class ClienteCreateUpdate(BaseModel):
     codigo_cliente: str
     nombre: str
     telefono: Optional[str] = None
+    direccion: Optional[str] = None
+
+
+def _normalizar_direccion(valor: Optional[str]) -> Optional[str]:
+    texto = (valor or "").strip()
+    return texto or None
 
 @router.post("/cliente/", dependencies=[Depends(requerir_permiso("crear"))])
 def crear_cliente_manual(datos: ClienteCreateUpdate, db: Session = Depends(get_db)):
     if db.query(Cliente).filter(Cliente.codigo_cliente == datos.codigo_cliente).first():
         raise HTTPException(400, "El código de cliente ya está en uso.")
-    nuevo_cliente = Cliente(codigo_cliente=datos.codigo_cliente, nombre=datos.nombre, telefono=datos.telefono)
+    nuevo_cliente = Cliente(
+        codigo_cliente=datos.codigo_cliente,
+        nombre=datos.nombre,
+        telefono=datos.telefono,
+        direccion=_normalizar_direccion(datos.direccion),
+    )
     db.add(nuevo_cliente)
     db.commit()
     return {"mensaje": "Cliente creado exitosamente"}
@@ -35,6 +46,8 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
     cliente.codigo_cliente = datos.codigo_cliente
     cliente.nombre = datos.nombre
     cliente.telefono = datos.telefono
+    if "direccion" in datos.model_fields_set:
+        cliente.direccion = _normalizar_direccion(datos.direccion)
     db.commit()
     return {"mensaje": "Cliente actualizado exitosamente"}
 
@@ -95,7 +108,13 @@ def obtener_todos_los_clientes(
         clientes = query.offset(skip).limit(limite).all()
     else:
         clientes = query.all()
-    data = [{"id": c.id, "codigo": c.codigo_cliente, "nombre": c.nombre, "telefono": c.telefono} for c in clientes]
+    data = [{
+        "id": c.id,
+        "codigo": c.codigo_cliente,
+        "nombre": c.nombre,
+        "telefono": c.telefono,
+        "direccion": c.direccion,
+    } for c in clientes]
     if limite > 0:
         return {"items": data, "total": total, "skip": skip, "limit": limite}
     return data
@@ -164,7 +183,8 @@ def obtener_perfil_cliente(
             "id": cliente.id,
             "codigo": cliente.codigo_cliente,
             "nombre": cliente.nombre,
-            "telefono": cliente.telefono
+            "telefono": cliente.telefono,
+            "direccion": cliente.direccion
         },
         "facturas": datos_facturas
     }
