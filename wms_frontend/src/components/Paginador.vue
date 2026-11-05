@@ -33,7 +33,9 @@ const props = defineProps({
   total: { type: Number, default: 0 },
   porPagina: { type: Number, default: 20 },
   cantidad: { type: Number, default: 0 },
-  cargando: { type: Boolean, default: false }
+  cargando: { type: Boolean, default: false },
+  // Con varias tablas en la misma vista conviene no saltar al inicio de la página.
+  desplazarArriba: { type: Boolean, default: true }
 });
 
 const emit = defineEmits(['cambiar']);
@@ -43,8 +45,10 @@ const totalPaginas = computed(() => Math.max(1, Math.ceil(props.total / Math.max
 const ir = (pagina) => {
   if (props.cargando) return;
   if (pagina < 1 || pagina > totalPaginas.value) return;
-  // Al cambiar de página, volver arriba inmediatamente para que el usuario no quede al final del listado.
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  // Al cambiar de página, volver arriba para que el usuario no quede al final del listado.
+  if (props.desplazarArriba) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
   emit('cambiar', pagina);
 };
 </script>

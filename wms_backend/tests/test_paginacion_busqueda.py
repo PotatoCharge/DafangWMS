@@ -145,7 +145,7 @@ class TestPaginacionBusqueda(unittest.TestCase):
     def test_contenedores_busqueda_y_opciones(self):
         resultado = obtener_contenedores(db=self.db, current_user=self.admin, limit=2)
         self.assertEqual(resultado["total"], 3)
-        self.assertEqual([c["numero_interno"] for c in resultado["items"]], ["C-A2", "C-B1"])
+        self.assertEqual([c["numero_interno"] for c in resultado["items"]], ["C-B1", "C-A2"])
         self.assertEqual(
             obtener_contenedores(db=self.db, current_user=self.admin, limit=20, q="MSKU")["total"],
             2,

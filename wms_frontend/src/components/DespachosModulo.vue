@@ -126,8 +126,15 @@
       <!-- CABECERA DEL DESPACHO -->
       <div style="background: #f0f9ff; padding: 20px; border-radius: 8px; border: 1px solid #bae6fd; margin-bottom: 20px;">
         <div v-if="editandoDatosDespacho" class="fade-in">
-          <div class="grid-3">
+          <div class="grid-4">
             <div><label>Fecha</label><input type="date" v-model="formEditarDespacho.fecha" class="text-input" /></div>
+            <div>
+              <label>Hora de salida</label>
+              <div style="display: flex; gap: 6px;">
+                <input type="time" v-model="formEditarDespacho.hora" class="text-input" />
+                <button type="button" class="btn-outline" title="Sincronizar con la hora del PC" @click="sincronizarHoraPc" style="white-space: nowrap; padding: 0 10px;">🕒 Ahora</button>
+              </div>
+            </div>
             <div>
               <label>Responsable</label>
               <select v-model="formEditarDespacho.chofer_id" class="text-input">
@@ -150,8 +157,12 @@
               </button>
             </div>
             <p style="margin: 6px 0 0 0; color: #0c4a6e;">
-              Resp: <strong>{{ detalleDespachoActual.responsable }}</strong> | Ruta: <strong>{{ detalleDespachoActual.ruta || 'N/A' }}</strong> | Fecha: <strong>{{ formatearFecha(detalleDespachoActual.fecha) }}</strong> ({{ detalleDespachoActual.hora }})
+              Resp: <strong>{{ detalleDespachoActual.responsable }}</strong> | Ruta: <strong>{{ detalleDespachoActual.ruta || 'N/A' }}</strong> | Fecha: <strong>{{ formatearFecha(detalleDespachoActual.fecha) }}</strong><template v-if="detalleDespachoActual.hora"> ({{ detalleDespachoActual.hora }})</template>
             </p>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
+              <span class="badge cbm-camion">📦 CBM: {{ cbmDespacho }} m³</span>
+              <span class="badge peso-camion">⚖️ Peso: {{ pesoDespacho }} kg</span>
+            </div>
           </div>
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
             <template v-if="detalleDespachoActual.estado === 'Confirmado'">
@@ -485,7 +496,7 @@ const fechaBalance = ref(obtenerFechaLocalHoy());
 // ESTADO DE EDICIÓN DE DATOS DEL DESPACHO
 const editandoDatosDespacho = ref(false);
 const guardandoEdicionDespacho = ref(false);
-const formEditarDespacho = ref({ fecha: '', chofer_id: '', ruta: '' });
+const formEditarDespacho = ref({ fecha: '', hora: '', chofer_id: '', ruta: '' });
 
 // ESTADO DEL ACORDEÓN DE FACTURAS
 const facturasExpandidas = ref([]);
@@ -511,6 +522,10 @@ let temporizadorMensajeFirma = null;
 const firmasFirmadas = computed(() =>
   (detalleDespachoActual.value?.detalles || []).filter(d => d.tiene_firma || d.foto_firma).length
 );
+
+// CBM y peso de lo que lleva el camión (lo calcula el backend).
+const cbmDespacho = computed(() => Number(detalleDespachoActual.value?.total_cbm || 0).toFixed(2));
+const pesoDespacho = computed(() => Number(detalleDespachoActual.value?.total_peso || 0).toFixed(2));
 const firmasPendientes = computed(() =>
   (detalleDespachoActual.value?.detalles || []).length - firmasFirmadas.value
 );
@@ -737,10 +752,29 @@ const iniciarEdicionDatosDespacho = () => {
   if (!detalleDespachoActual.value) return;
   formEditarDespacho.value = {
     fecha: detalleDespachoActual.value.fecha !== 'N/A' ? detalleDespachoActual.value.fecha : obtenerFechaLocalHoy(),
+    hora: horaParaInput(detalleDespachoActual.value.hora),
     chofer_id: detalleDespachoActual.value.retiro_cliente ? 0 : (detalleDespachoActual.value.chofer_id || 0),
     ruta: detalleDespachoActual.value.ruta || ''
   };
   editandoDatosDespacho.value = true;
+};
+
+// Convierte "08:30 AM" (registros viejos) o "08:30" al valor de <input type="time">.
+const horaParaInput = (hora) => {
+  const texto = String(hora || '').trim();
+  const coincidencia = texto.match(/^(\d{1,2}):(\d{2})\s*([AaPp])\.?[Mm]\.?$/);
+  if (coincidencia) {
+    let horas = parseInt(coincidencia[1], 10) % 12;
+    if (coincidencia[3].toUpperCase() === 'P') horas += 12;
+    return `${String(horas).padStart(2, '0')}:${coincidencia[2]}`;
+  }
+  return /^\d{1,2}:\d{2}$/.test(texto) ? texto.padStart(5, '0') : '';
+};
+
+const sincronizarHoraPc = () => {
+  const ahora = new Date();
+  formEditarDespacho.value.hora =
+    `${String(ahora.getHours()).padStart(2, '0')}:${String(ahora.getMinutes()).padStart(2, '0')}`;
 };
 
 const guardarEdicionDespacho = async () => {
@@ -750,6 +784,7 @@ const guardarEdicionDespacho = async () => {
     const esRetiro = formEditarDespacho.value.chofer_id === 0;
     await axios.put(`${props.backendUrl}/api/despachos/${detalleDespachoActual.value.codigo_despacho}`, {
       fecha: formEditarDespacho.value.fecha,
+      hora: formEditarDespacho.value.hora,
       ruta: formEditarDespacho.value.ruta,
       retiro_cliente: esRetiro,
       chofer_id: esRetiro ? null : formEditarDespacho.value.chofer_id
@@ -987,6 +1022,23 @@ const subirFirma = async (detalleId, archivo) => {
   font-weight: 700;
   margin-right: 6px;
   white-space: nowrap;
+}
+
+/* Totales de carga en la cabecera del camión */
+.cbm-camion {
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #7dd3fc;
+  font-size: 12px;
+  padding: 5px 12px;
+}
+
+.peso-camion {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  font-size: 12px;
+  padding: 5px 12px;
 }
 
 @media (max-width: 768px) {

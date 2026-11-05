@@ -15,34 +15,41 @@
           </div>
         </div>
         
-        <div class="table-responsive">
-          <table class="items-table">
-            <thead><tr><th>N° Contenedor Interno</th><th>Facturas</th><th>Bultos Totales</th><th>CBM Total</th><th>Estado</th></tr></thead>
-            <tbody>
-              <tr v-for="c in listaContenedores" :key="c.id">
-                <td class="font-bold highlight-blue clickable-text" @click="$emit('ir-contenedor', c.numero_interno)">{{ c.numero_interno }}</td>
-                <td class="font-bold">{{ c.total_facturas }}</td>
-                <td>{{ c.total_bultos }} bultos</td>
-                <td class="text-emerald font-bold">{{ c.total_cbm }} m³</td>
-                <td><span class="badge" :class="c.estado === 'En Tránsito' ? 'badge-warning' : 'badge-success'">{{ c.estado }}</span></td>
-              </tr>
-              <tr v-if="listaContenedores.length === 0">
-                <td colspan="5" class="text-center text-muted" style="padding: 20px;">
-                  {{ cargandoContenedores ? 'Cargando contenedores...' : 'No se encontraron contenedores con ese filtro.' }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <div v-for="g in gruposVisibles" :key="g.clave" class="grupo-contenedores">
+          <h3 class="grupo-titulo">
+            {{ g.titulo }}
+            <span class="badge badge-info">{{ contenedoresTotal[g.clave] }}</span>
+          </h3>
+          <div class="table-responsive">
+            <table class="items-table">
+              <thead><tr><th>N° Contenedor Interno</th><th>Facturas</th><th>Bultos Totales</th><th>CBM Total</th><th>Estado</th></tr></thead>
+              <tbody>
+                <tr v-for="c in listaContenedores[g.clave]" :key="c.id">
+                  <td class="font-bold highlight-blue clickable-text" @click="$emit('ir-contenedor', c.numero_interno)">{{ c.numero_interno }}</td>
+                  <td class="font-bold">{{ c.total_facturas }}</td>
+                  <td>{{ c.total_bultos }} bultos</td>
+                  <td class="text-emerald font-bold">{{ c.total_cbm }} m³</td>
+                  <td><span class="badge" :class="c.estado === 'En Tránsito' ? 'badge-warning' : 'badge-success'">{{ c.estado }}</span></td>
+                </tr>
+                <tr v-if="listaContenedores[g.clave].length === 0">
+                  <td colspan="5" class="text-center text-muted" style="padding: 20px;">
+                    {{ cargandoContenedores ? 'Cargando contenedores...' : g.vacio }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
-        <Paginador
-          :pagina="contenedoresPagina"
-          :total="contenedoresTotal"
-          :por-pagina="contenedoresPorPagina"
-          :cantidad="listaContenedores.length"
-          :cargando="cargandoContenedores"
-          @cambiar="recargar"
-        />
+          <Paginador
+            :pagina="contenedoresPagina[g.clave]"
+            :total="contenedoresTotal[g.clave]"
+            :por-pagina="contenedoresPorPagina"
+            :cantidad="listaContenedores[g.clave].length"
+            :cargando="cargandoContenedores"
+            :desplazar-arriba="false"
+            @cambiar="(pagina) => recargarGrupo(g.clave, pagina)"
+          />
+        </div>
       </div>
 
       <!-- VISTA 2: PERFIL ADMINISTRATIVO DEL CONTENEDOR -->
@@ -334,7 +341,32 @@ const mostrarImportacion = ref(false);
 const modalContenedorAbierto = ref(false);
 const formContenedor = ref({ numero_interno: '', serial: '', estado: 'En Tránsito' });
 
-const recargar = (page = contenedoresPagina.value) => {
+// Tablas separadas por el primer carácter del número de contenedor. La de
+// "otros" solo se muestra cuando existe algún contenedor fuera de 1 y 2.
+const gruposVisibles = computed(() => {
+  const grupos = [
+    {
+      clave: '1',
+      titulo: '📦 Yiwu',
+      vacio: 'No hay contenedores de Yiwu con ese filtro.'
+    },
+    {
+      clave: '2',
+      titulo: '📦 Enping',
+      vacio: 'No hay contenedores de Enping con ese filtro.'
+    }
+  ];
+  if ((contenedoresTotal.value.otros || 0) > 0) {
+    grupos.push({
+      clave: 'otros',
+      titulo: '📦 Otros contenedores',
+      vacio: 'No hay otros contenedores con ese filtro.'
+    });
+  }
+  return grupos;
+});
+
+const recargarTodos = (page = 1) => {
   return data.cargarContenedores({
     page,
     q: filtroContenedores.value
@@ -343,12 +375,22 @@ const recargar = (page = contenedoresPagina.value) => {
   });
 };
 
+const recargarGrupo = (grupo, page) => {
+  return data.cargarContenedores({
+    grupo,
+    page,
+    q: filtroContenedores.value
+  }).catch((error) => {
+    console.error('Error cargando contenedores:', error);
+  });
+};
+
 watch(filtroContenedoresDebounced, () => {
-  recargar(1);
+  recargarTodos(1);
 });
 
 onMounted(() => {
-  if (!data.contenedoresCargados) recargar(1);
+  if (!data.contenedoresCargados) recargarTodos(1);
 });
 
 const facturasExpandidas = ref([]);
@@ -555,6 +597,22 @@ const descartarHuerfanaGlobal = async (huerfana_id) => {
 </script>
 
 <style scoped>
+.grupo-contenedores {
+  margin-bottom: 30px;
+}
+.grupo-contenedores:last-child {
+  margin-bottom: 0;
+}
+.grupo-titulo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px 0;
+  color: #0f172a;
+  font-size: 17px;
+}
+
 .huerfana-thumb {
   width: 100%;
   height: 220px;

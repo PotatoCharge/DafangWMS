@@ -4,6 +4,9 @@ import { API_URL } from '../config';
 
 const POR_PAGINA = 20;
 
+// El resumen de contenedores se muestra en tablas separadas por prefijo.
+const GRUPOS_CONTENEDORES = ['1', '2', 'otros'];
+
 const fechaHoyISO = () => {
   const hoy = new Date();
   return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
@@ -48,15 +51,15 @@ export const useDataStore = defineStore('data', {
     clientesCargadas: false,
     clientesSeq: 0,
 
-    contenedores: [],
-    contenedoresTotal: 0,
-    contenedoresPagina: 1,
+    contenedores: { '1': [], '2': [], otros: [] },
+    contenedoresTotal: { '1': 0, '2': 0, otros: 0 },
+    contenedoresPagina: { '1': 1, '2': 1, otros: 1 },
     contenedoresPorPagina: POR_PAGINA,
     contenedoresFiltros: { q: '' },
     contenedoresOpciones: [],
     cargandoContenedores: false,
     contenedoresCargados: false,
-    contenedoresSeq: 0,
+    contenedoresSeq: { '1': 0, '2': 0, otros: 0 },
 
     historial: [],
     historialTotal: 0,
@@ -153,39 +156,57 @@ export const useDataStore = defineStore('data', {
       }
     },
 
-    async cargarContenedores({ page, limit, q } = {}) {
-      const pagina = page ?? this.contenedoresPagina;
+    async cargarContenedores({ page, limit, q, grupo } = {}) {
+      const grupos = grupo ? [grupo] : GRUPOS_CONTENEDORES;
       const tamano = limit ?? this.contenedoresPorPagina;
       const filtros = { q: q ?? this.contenedoresFiltros.q };
-      const seq = ++this.contenedoresSeq;
+      this.contenedoresFiltros = filtros;
       this.cargandoContenedores = true;
       try {
+        const resultados = await Promise.all(
+          grupos.map((clave) => this._cargarGrupoContenedores(clave, { page, limit: tamano, q: filtros.q }))
+        );
+        this.contenedoresCargados = true;
+        return grupo ? resultados[0] : resultados;
+      } catch (error) {
+        this.contenedoresCargados = false;
+        throw error;
+      } finally {
+        this.cargandoContenedores = false;
+      }
+    },
+
+    async _cargarGrupoContenedores(grupo, { page, limit, q }) {
+      const pagina = page ?? this.contenedoresPagina[grupo] ?? 1;
+      const tamano = limit ?? this.contenedoresPorPagina;
+      const seq = ++this.contenedoresSeq[grupo];
+      try {
         const { data } = await axios.get(`${API_URL}/api/inventario/contenedores`, {
-          params: { skip: (pagina - 1) * tamano, limit: tamano, q: filtros.q || undefined }
+          params: {
+            grupo,
+            skip: (pagina - 1) * tamano,
+            limit: tamano,
+            q: q || undefined
+          }
         });
-        if (seq !== this.contenedoresSeq) return null;
+        if (seq !== this.contenedoresSeq[grupo]) return null;
 
         const { items, total, limit: limite } = respuestaPaginada(data, tamano);
-        this.contenedores = items;
-        this.contenedoresTotal = total;
-        this.contenedoresPagina = pagina;
+        this.contenedores[grupo] = items;
+        this.contenedoresTotal[grupo] = total;
+        this.contenedoresPagina[grupo] = pagina;
         this.contenedoresPorPagina = limite;
-        this.contenedoresFiltros = filtros;
-        this.contenedoresCargados = true;
 
         if (items.length === 0 && total > 0 && pagina > 1) {
-          return await this.cargarContenedores({ page: pagina - 1, limit: tamano, ...filtros });
+          return await this._cargarGrupoContenedores(grupo, { page: pagina - 1, limit: tamano, q });
         }
         return items;
       } catch (error) {
-        if (seq === this.contenedoresSeq) {
-          this.contenedores = [];
-          this.contenedoresTotal = 0;
-          this.contenedoresCargados = false;
+        if (seq === this.contenedoresSeq[grupo]) {
+          this.contenedores[grupo] = [];
+          this.contenedoresTotal[grupo] = 0;
         }
         throw error;
-      } finally {
-        if (seq === this.contenedoresSeq) this.cargandoContenedores = false;
       }
     },
 

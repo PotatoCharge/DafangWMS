@@ -79,7 +79,8 @@ def _texto_pdf(valor):
 PDF_MARGEN_INFERIOR = 12.0      # mm
 PDF_ALTO_FILA_MAX = 10.0        # mm, fila cómoda
 PDF_ALTO_FILA_MIN = 5.0         # mm, fila compacta pero legible
-PDF_ALTO_TOTAL_FIRMAS = 87.0    # fila de total + bloque de firmas
+PDF_ALTO_TOTALES = 10.0         # fila de total de cajas
+PDF_ALTO_FIRMAS = 77.0          # bloque de firmas
 PDF_ALTO_ETIQUETA_COPIA = 7.0   # línea extra de la copia del chofer
 
 ETIQUETA_COPIA_DESPACHO = "COPIA PARA EL CHOFER Y LOS CALETEROS (SIN FIRMAS)"
@@ -111,6 +112,46 @@ def _codigo_cliente_detalle(detalle):
     if detalle and detalle.factura and detalle.factura.cliente:
         return detalle.factura.cliente.codigo_cliente or "N/A"
     return "N/A"
+
+
+def _cbm_y_peso_factura(factura):
+    """CBM y peso (kg) de una factura completa, y las cajas que representan.
+
+    El CBM sale de la factura y, si no está, se calcula desde los artículos.
+    El peso se toma del total de cada artículo o de su peso unitario. Las cajas
+    se usan para prorratear lo que el camión lleva cuando carga solo una parte.
+    """
+    items = list(factura.items or [])
+    cajas_items = sum((item.cantidad or 0) for item in items)
+
+    cbm = factura.cbm_total or 0.0
+    if not cbm:
+        cbm = sum((item.cbm_caja or 0.0) * (item.cantidad or 0) for item in items)
+
+    peso = sum(
+        (item.peso_total or 0.0) or ((item.peso_unitario or 0.0) * (item.cantidad or 0))
+        for item in items
+    )
+
+    cajas = max(cajas_items, factura.cantidad_esperada or 0, factura.cantidad_recibida or 0)
+    return cbm, peso, cajas
+
+
+def _totales_carga_despacho(detalles):
+    """Cajas, CBM y peso que lleva cargados el camión.
+
+    Las facturas cargadas parcialmente se prorratean por cajas enviadas.
+    """
+    total_cajas = 0
+    total_cbm = 0.0
+    total_peso = 0.0
+    for det in detalles or []:
+        cbm_factura, peso_factura, cajas_factura = _cbm_y_peso_factura(det.factura)
+        factor = (det.cajas_enviadas / cajas_factura) if cajas_factura else 1.0
+        total_cajas += det.cajas_enviadas or 0
+        total_cbm += cbm_factura * factor
+        total_peso += peso_factura * factor
+    return total_cajas, round(total_cbm, 3), round(total_peso, 2)
 
 
 def _variante_negrita(ruta):
@@ -212,6 +253,7 @@ class DespachoCreate(BaseModel):
 
 class DespachoUpdate(BaseModel):
     fecha: Optional[str] = None  # Formato YYYY-MM-DD
+    hora: Optional[str] = None   # Formato HH:MM (también acepta "hh:mm AM/PM")
     ruta: Optional[str] = None
     retiro_cliente: Optional[bool] = None
     chofer_id: Optional[int] = None
@@ -459,6 +501,9 @@ def obtener_detalle_despacho(
         selectinload(DespachoCamion.detalles)
         .joinedload(DetalleDespacho.factura)
         .joinedload(FacturaInventario.contenedor),
+        selectinload(DespachoCamion.detalles)
+        .joinedload(DetalleDespacho.factura)
+        .selectinload(FacturaInventario.items),
     )
     d = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
     if not d:
@@ -472,6 +517,9 @@ def obtener_detalle_despacho(
         if det.factura and factura_pertenece_a_tenant(det.factura, current_user)
     ])
 
+    # CBM y peso de lo que el camión lleva cargado (prorrateado si es parcial).
+    _, total_cbm, total_peso = _totales_carga_despacho(detalles_visibles)
+
     return {
         "id": d.id,
         "codigo_despacho": d.codigo_despacho,
@@ -482,6 +530,8 @@ def obtener_detalle_despacho(
         "retiro_cliente": bool(d.retiro_cliente),
         "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
         "responsable": "👤 Retiro Personal" if d.retiro_cliente else (d.chofer.nombre if d.chofer else "N/A"),
+        "total_cbm": round(total_cbm, 3),
+        "total_peso": round(total_peso, 2),
         "detalles": [
             {
                 "detalle_id": det.id,
@@ -533,6 +583,27 @@ def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session
             d.fecha = nueva_fecha.replace(hour=ahora.hour, minute=ahora.minute, second=ahora.second)
         except ValueError:
             raise HTTPException(400, "Formato de fecha inválido. Use YYYY-MM-DD.")
+
+    if datos.hora is not None:
+        hora_limpia = (datos.hora or "").strip()
+        if not hora_limpia:
+            d.hora = None
+        else:
+            coincidencia = re.match(
+                r"^(\d{1,2}):(\d{2})(?:\s*([AaPp])\.?[Mm]\.?)?$", hora_limpia
+            )
+            if not coincidencia:
+                raise HTTPException(400, "Formato de hora inválido. Use HH:MM.")
+            horas = int(coincidencia.group(1))
+            minutos = int(coincidencia.group(2))
+            sufijo = (coincidencia.group(3) or "").upper()
+            if sufijo == "P" and horas < 12:
+                horas += 12
+            elif sufijo == "A" and horas == 12:
+                horas = 0
+            if not (0 <= horas <= 23 and 0 <= minutos <= 59):
+                raise HTTPException(400, "Hora fuera de rango.")
+            d.hora = f"{horas:02d}:{minutos:02d}"
 
     if datos.ruta is not None:
         d.ruta = datos.ruta.strip() or None
@@ -976,7 +1047,15 @@ def exportar_pdf(
     current_user: Usuario = Depends(get_current_user)
 ):
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
-    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    despacho = (
+        query.filter(DespachoCamion.codigo_despacho == codigo_despacho)
+        .options(
+            selectinload(DespachoCamion.detalles)
+            .joinedload(DetalleDespacho.factura)
+            .selectinload(FacturaInventario.items)
+        )
+        .first()
+    )
     if not despacho:
         if es_usuario_tenant(current_user):
             raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")
@@ -997,7 +1076,7 @@ def exportar_pdf(
     ])
     total_grupos = len({_codigo_cliente_detalle(det) for det in detalles_pdf})
     total_filas = len(detalles_pdf) + total_grupos
-    total_cajas = sum(det.cajas_enviadas for det in detalles_pdf)
+    total_cajas, total_cbm, total_peso = _totales_carga_despacho(detalles_pdf)
     fuente_cjk = _preparar_fuente_cjk_pdf(pdf, detalles_pdf)
     alto_fila = None
 
@@ -1024,7 +1103,7 @@ def exportar_pdf(
 
         pdf.set_font("helvetica", 'B', 11)
         fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}", **NL)
+        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip(), **NL)
 
         texto_cond, texto_placa = _datos_chofer(despacho)
         texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
@@ -1032,6 +1111,8 @@ def exportar_pdf(
         pdf.cell(95, 8, f"Conductor/Cliente: {texto_cond}", **SAME)
         pdf.cell(95, 8, f"Placa: {texto_placa}", **NL)
         pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
+        pdf.cell(95, 8, f"CBM Total: {total_cbm:.2f} m³", **SAME)
+        pdf.cell(95, 8, f"Peso Total: {total_peso:.2f} kg", **NL)
         pdf.ln(5)
 
         _cabecera_tabla()
@@ -1041,7 +1122,7 @@ def exportar_pdf(
             # en la primera hoja para que ambas usen la misma altura de fila.
             espacio_disponible = (
                 pdf.h - pdf.b_margin - pdf.get_y()
-                - PDF_ALTO_TOTAL_FIRMAS - PDF_ALTO_ETIQUETA_COPIA
+                - PDF_ALTO_TOTALES - PDF_ALTO_FIRMAS - PDF_ALTO_ETIQUETA_COPIA
             )
             alto_fila = _alto_fila_pdf(espacio_disponible, total_filas)
 
@@ -1094,7 +1175,7 @@ def exportar_pdf(
             return
 
         # Si las firmas ya no caben, pasan a una hoja nueva en lugar de cortarse.
-        if pdf.get_y() + (PDF_ALTO_TOTAL_FIRMAS - 10) > pdf.h - pdf.b_margin:
+        if pdf.get_y() + PDF_ALTO_FIRMAS > pdf.h - pdf.b_margin:
             pdf.add_page()
         pdf.ln(15)
 
@@ -1146,7 +1227,7 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
         ws['A2'].alignment = Alignment(horizontal='center')
 
     fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-    ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora}"
+    ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip()
     ws['A3'].font = Font(bold=True)
 
     texto_cond, texto_placa = _datos_chofer(despacho)
@@ -1162,6 +1243,14 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
     ws['A6'] = f"Ruta: {texto_ruta}"
     ws['A6'].font = Font(bold=True)
 
+    total_qty, total_cbm, total_peso = _totales_carga_despacho(detalles)
+
+    ws['A7'] = f"CBM Total: {total_cbm:.2f} m³"
+    ws['A7'].font = Font(bold=True)
+
+    ws['C7'] = f"Peso Total: {total_peso:.2f} kg"
+    ws['C7'].font = Font(bold=True)
+
     headers = ["Cliente", "Nº Factura", "Container", "Cantidad"]
     for col_num, header in enumerate(headers, 1):
         celda = ws.cell(row=8, column=col_num, value=header)
@@ -1171,7 +1260,6 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
         celda.border = BORDE_FINO
 
     row_idx = 9
-    total_qty = 0
     relleno_grupo = PatternFill(start_color="E2F0FA", end_color="E2F0FA", fill_type="solid")
     cliente_actual = None
     for detalle in detalles:
@@ -1204,20 +1292,25 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
             c.border = BORDE_FINO
             c.alignment = ALINEACION_CENTRO
 
-        total_qty += detalle.cajas_enviadas
         row_idx += 1
 
-    ws.cell(row=row_idx, column=3, value="TOTAL CAJAS:")
-    ws.cell(row=row_idx, column=3).font = Font(bold=True)
-    ws.cell(row=row_idx, column=3).alignment = Alignment(horizontal='right')
+    def _fila_total(etiqueta, valor, formato=None):
+        nonlocal row_idx
+        celda_etiqueta = ws.cell(row=row_idx, column=3, value=etiqueta)
+        celda_etiqueta.font = Font(bold=True)
+        celda_etiqueta.alignment = Alignment(horizontal='right')
+        celda_valor = ws.cell(row=row_idx, column=4, value=valor)
+        celda_valor.font = Font(bold=True)
+        celda_valor.border = BORDE_FINO
+        celda_valor.alignment = ALINEACION_CENTRO
+        if formato:
+            celda_valor.number_format = formato
+        row_idx += 1
 
-    c_tot = ws.cell(row=row_idx, column=4, value=total_qty)
-    c_tot.font = Font(bold=True)
-    c_tot.border = BORDE_FINO
-    c_tot.alignment = ALINEACION_CENTRO
+    _fila_total("TOTAL CAJAS:", total_qty)
 
     if con_firmas:
-        row_idx += 4
+        row_idx += 3
 
         ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
         ws.cell(row=row_idx, column=1, value="CONDUCTOR / CLIENTE").font = Font(bold=True)
@@ -1254,7 +1347,15 @@ def exportar_excel(
     current_user: Usuario = Depends(get_current_user)
 ):
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
-    despacho = query.filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
+    despacho = (
+        query.filter(DespachoCamion.codigo_despacho == codigo_despacho)
+        .options(
+            selectinload(DespachoCamion.detalles)
+            .joinedload(DetalleDespacho.factura)
+            .selectinload(FacturaInventario.items)
+        )
+        .first()
+    )
     if not despacho:
         if es_usuario_tenant(current_user):
             raise HTTPException(status_code=403, detail="No tienes permiso para exportar este despacho.")

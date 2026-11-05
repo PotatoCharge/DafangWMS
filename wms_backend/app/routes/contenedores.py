@@ -3,7 +3,7 @@ import openpyxl
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import or_
+from sqlalchemy import func, not_, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 from typing import Optional
@@ -16,6 +16,9 @@ from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factur
 
 router = APIRouter(prefix="/api/inventario", tags=["Contenedores y Viajes"])
 
+# Grupos del resumen, según el primer carácter del número interno del contenedor.
+GRUPOS_CONTENEDORES = ("1", "2", "otros")
+
 class ContenedorUpdate(BaseModel):
     numero_interno: Optional[str] = None
     serial: Optional[str] = None
@@ -26,6 +29,7 @@ def obtener_contenedores(
     skip: int = 0,
     limit: int = 0,
     q: Optional[str] = None,
+    grupo: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
@@ -36,10 +40,28 @@ def obtener_contenedores(
             Contenedor.numero_interno.ilike(patron, escape="\\"),
             Contenedor.serial.ilike(patron, escape="\\"),
         ))
+
+    if grupo:
+        grupo = grupo.strip().lower()
+        if grupo not in GRUPOS_CONTENEDORES:
+            raise HTTPException(400, "Grupo de contenedores inválido.")
+        if grupo == "otros":
+            query = query.filter(not_(or_(
+                Contenedor.numero_interno.startswith("1"),
+                Contenedor.numero_interno.startswith("2"),
+            )))
+        else:
+            query = query.filter(Contenedor.numero_interno.startswith(grupo))
+
     total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)
     skip = max(skip, 0)
-    query = query.order_by(Contenedor.id.desc())
+    # De mayor a menor: la longitud primero hace que el orden sea numérico
+    # aunque los números tengan distinta cantidad de dígitos.
+    query = query.order_by(
+        func.length(Contenedor.numero_interno).desc(),
+        Contenedor.numero_interno.desc(),
+    )
     if limite > 0:
         contenedores = query.offset(skip).limit(limite).all()
     else:
