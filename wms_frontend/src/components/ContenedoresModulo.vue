@@ -200,6 +200,12 @@
               <span style="font-size: 13px; font-weight: bold; color: #0e7490; background: #ecfeff; border: 1px solid #a5f3fc; padding: 6px 14px; border-radius: 20px;">
                 {{ grupo.totalCbmCliente.toFixed(3) }} m³
               </span>
+              <span
+                style="font-size: 13px; font-weight: bold; color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; padding: 6px 14px; border-radius: 20px;"
+                title="Suma de los kg de todas las facturas del cliente en este contenedor"
+              >
+                ⚖️ Total kg: {{ grupo.totalPesoCliente.toFixed(2) }} kg
+              </span>
             </div>
           </div>
 
@@ -401,6 +407,16 @@ const toggleFactura = (id) => {
   else facturasExpandidas.value.push(id);
 };
 
+// Kg de una factura; usa peso_total y cae a peso_unitario × cantidad si falta.
+const pesoFacturaKg = (fac) => {
+  const items = Array.isArray(fac.items) ? fac.items : [];
+  return items.reduce((total, item) => {
+    const pesoTotal = Number(item.peso_total) || 0;
+    if (pesoTotal > 0) return total + pesoTotal;
+    return total + (Number(item.peso_unitario) || 0) * (Number(item.cantidad) || 0);
+  }, 0);
+};
+
 // Agrupa las facturas del contenedor por cliente y calcula sus subtotales.
 const facturasAgrupadasContenedor = computed(() => {
   const grupos = {};
@@ -416,7 +432,8 @@ const facturasAgrupadasContenedor = computed(() => {
         totalFacturasCliente: 0,
         totalEsperadasCliente: 0,
         totalRecibidasCliente: 0,
-        totalCbmCliente: 0
+        totalCbmCliente: 0,
+        totalPesoCliente: 0
       };
     }
 
@@ -427,6 +444,7 @@ const facturasAgrupadasContenedor = computed(() => {
     grupo.totalEsperadasCliente += fac.cantidad_esperada || 0;
     grupo.totalRecibidasCliente += fac.cantidad_recibida || 0;
     grupo.totalCbmCliente += fac.cbm_total || 0;
+    grupo.totalPesoCliente += pesoFacturaKg(fac);
 
     if (q) {
       const coincideFactura = String(fac.numero_factura || '').toLowerCase().includes(q);
