@@ -216,6 +216,7 @@ import axios from 'axios';
 import { API_URL } from './config';
 import { useAuthStore } from './stores/auth';
 import { useDataStore } from './stores/data';
+import { useSesionActiva } from './composables/useSesionActiva';
 
 const backendUrl = API_URL;
 const route = useRoute();
@@ -290,7 +291,11 @@ axios.interceptors.response.use(
         await promesaRefresh;
         return axios(originalRequest);
       } catch (refreshErr) {
-        expirarSesion();
+        // Solo se cierra la sesión si el servidor rechazó el refresh. Un
+        // corte de red no debe botar al usuario a mitad del trabajo.
+        if (refreshErr.response?.status === 401) {
+          expirarSesion();
+        }
         return Promise.reject(refreshErr);
       }
     }
@@ -366,6 +371,10 @@ const cerrarSesion = async () => {
   modulosVisitados.value.clear();
   router.push('/login').catch(() => {});
 };
+
+// Mantiene la sesión renovándose mientras el usuario trabaja; tras una hora
+// sin actividad, la siguiente renovación devuelve 401 y se vuelve al login.
+useSesionActiva({ alExpirar: expirarSesion });
 
 // --- NAVEGACIÓN Y VISTAS ---
 const modulosVisitados = ref(new Set());

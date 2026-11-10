@@ -92,7 +92,8 @@ src/
 ## Notas
 
 - La sesión vive en cookies `HttpOnly` (`wms_access`, `wms_refresh`) y el token CSRF en `wms_csrf`; no se guarda ningún token en `localStorage`.
-- `src/stores/auth.js` reconstruye la sesión con `GET /api/auth/me` antes de montar el router; el logout llama a `POST /api/auth/logout`.
+- `src/stores/auth.js` renueva la sesión con `POST /api/auth/refresh` antes de montar el router (y usa `GET /api/auth/me` para reconstruir permisos); el logout llama a `POST /api/auth/logout`.
+- `src/composables/useSesionActiva.js` implementa la sesión deslizante: con actividad renueva cada 5 minutos; tras una hora sin actividad, el refresh devuelve 401 y se vuelve al login.
 - Las peticiones que modifican estado envían `X-CSRF-Token`; axios usa `withCredentials`.
 - Las imágenes `/archivos/...` se autentican con la cookie. El visor de firmas conserva su propio `?token=` de 5 minutos.
 - En producción con Caddy conviene compilar con `VITE_API_URL=https://dafang.felgve.com` (o vacío si se usan URLs relativas). El proxy de Vite solo existe en desarrollo.

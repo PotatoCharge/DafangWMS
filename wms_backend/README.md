@@ -58,6 +58,7 @@ El login setea `wms_access` y `wms_refresh` como cookies `HttpOnly`/`SameSite=La
 - `Authorization: Bearer ...` y `?token=...` siguen aceptados para el visor de firmas, Swagger y enlaces existentes.
 - Todo `POST`/`PUT`/`PATCH`/`DELETE` con cookie de sesión exige el header `X-CSRF-Token` igual a la cookie `wms_csrf`. Los clientes con Bearer están exentos.
 - El refresh token ya no se devuelve en el body del login; viaja solo en la cookie.
+- La sesión es deslizante: la ventana de inactividad es de 1 hora. Mientras haya actividad, el frontend renueva ambos tokens cada 5 minutos con el latido `useSesionActiva`; tras una hora sin actividad, el refresh responde 401 y se vuelve al login. Los tokens anteriores a este esquema (sin `iat`) se rechazan.
 - En producción, `COOKIE_SECURE=true` y frontend/API en el mismo site (Caddy sirviendo `dist/` y proxy de `/api` y `/archivos`).
 
 Antes de arrancar, aplicar las migraciones:

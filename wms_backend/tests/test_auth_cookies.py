@@ -1,8 +1,10 @@
 import shutil
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+import jwt
 from fastapi import Response
 from fastapi.testclient import TestClient
 
@@ -11,7 +13,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Usuario
 from app.routes.auth import limiter
-from app.security import get_password_hash
+from app.security import ALGORITHM, SECRET_KEY, get_password_hash
 from tests.helpers import cerrar_sesion, nueva_sesion
 
 ARCHIVO_PRUEBA = Path("static/images/_test_deuda09/CLI-TEST/F1/FIRMA_test.png")
@@ -77,7 +79,7 @@ class TestAuthCookies(unittest.TestCase):
 
         self.assertIn("httponly", refresco)
         self.assertIn("path=/api/auth", refresco)
-        self.assertIn("max-age=604800", refresco)
+        self.assertIn("max-age=3600", refresco)
 
         self.assertNotIn("httponly", csrf)
         self.assertIn("path=/", csrf)
@@ -96,6 +98,16 @@ class TestAuthCookies(unittest.TestCase):
                 self.assertIn("secure", cabecera.lower())
         finally:
             auth_cookies.COOKIE_SECURE = original
+
+    def test_refresh_token_expira_en_una_hora(self):
+        token = self.client.cookies.get("wms_refresh")
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        restante = payload["exp"] - datetime.now(timezone.utc).timestamp()
+        self.assertGreater(restante, 55 * 60)
+        self.assertLessEqual(restante, 60 * 60)
+        self.assertIn("iat", payload)
+        self.assertIn("jti", payload)
+        self.assertLessEqual(payload["exp"] - payload["iat"], 60 * 60)
 
     def test_me_reconstruye_sesion_con_cookie(self):
         respuesta = self.client.get("/api/auth/me")
@@ -134,6 +146,100 @@ class TestAuthCookies(unittest.TestCase):
             headers={"Authorization": f"Bearer {access_token}"},
         )
         self.assertEqual(respuesta.status_code, 404)
+
+    def test_refresh_rechaza_tokens_antiguos_sin_iat(self):
+        # Los tokens emitidos antes de la ventana deslizante no traen iat y no
+        # deben poder renovar la sesión.
+        token = jwt.encode(
+            {
+                "sub": "admin",
+                "type": "refresh",
+                "exp": datetime.now(timezone.utc) + timedelta(days=7),
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+        self.client.cookies.clear()
+        self.client.cookies.set("wms_refresh", token, path="/api/auth")
+
+        respuesta = self.client.post("/api/auth/refresh")
+        self.assertEqual(respuesta.status_code, 401)
+
+    def test_refresh_rechaza_tokens_con_ventana_mayor(self):
+        ahora = datetime.now(timezone.utc)
+        token = jwt.encode(
+            {
+                "sub": "admin",
+                "type": "refresh",
+                "iat": ahora,
+                "exp": ahora + timedelta(days=7),
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+        self.client.cookies.clear()
+        self.client.cookies.set("wms_refresh", token, path="/api/auth")
+
+        respuesta = self.client.post("/api/auth/refresh")
+        self.assertEqual(respuesta.status_code, 401)
+
+    def test_refresh_rota_el_token_y_renueva_las_cookies(self):
+        anterior = self.client.cookies.get("wms_refresh")
+        self.client.cookies.delete("wms_access")
+
+        respuesta = self.client.post("/api/auth/refresh")
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn("wms_access", respuesta.cookies)
+        self.assertIn("wms_refresh", respuesta.cookies)
+        self.assertIn("wms_csrf", respuesta.cookies)
+
+        nuevo = self.client.cookies.get("wms_refresh")
+        self.assertNotEqual(nuevo, anterior)
+        payload = jwt.decode(nuevo, SECRET_KEY, algorithms=[ALGORITHM])
+        self.assertLessEqual(payload["exp"] - payload["iat"], 60 * 60)
+
+        cabeceras = [c.lower() for c in respuesta.headers.get_list("set-cookie")]
+        for nombre in ("wms_access=", "wms_refresh=", "wms_csrf="):
+            self.assertTrue(
+                any(c.startswith(nombre) and "max-age=3600" in c for c in cabeceras),
+                f"{nombre} no se renovó con max-age=3600",
+            )
+
+        sesion = self.client.get("/api/auth/me")
+        self.assertEqual(sesion.status_code, 200)
+
+    def test_refresh_desliza_la_ventana_de_inactividad(self):
+        ahora = datetime.now(timezone.utc)
+        antiguo = jwt.encode(
+            {
+                "sub": "admin",
+                "type": "refresh",
+                "iat": ahora - timedelta(minutes=30),
+                "exp": ahora + timedelta(minutes=30),
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
+        )
+        self.client.cookies.clear()
+        self.client.cookies.set("wms_refresh", antiguo, path="/api/auth")
+
+        respuesta = self.client.post("/api/auth/refresh")
+        self.assertEqual(respuesta.status_code, 200)
+
+        # Se lee del Set-Cookie de la respuesta para no chocar con la cookie
+        # manual que se inyectó en el jar del cliente de pruebas.
+        nuevo = respuesta.cookies.get("wms_refresh")
+        payload = jwt.decode(nuevo, SECRET_KEY, algorithms=[ALGORITHM])
+        restante = payload["exp"] - datetime.now(timezone.utc).timestamp()
+        self.assertGreater(restante, 55 * 60)
+
+    def test_refrescos_sucesivos_mantienen_la_sesion(self):
+        for _ in range(3):
+            respuesta = self.client.post("/api/auth/refresh")
+            self.assertEqual(respuesta.status_code, 200)
+
+        sesion = self.client.get("/api/auth/me")
+        self.assertEqual(sesion.status_code, 200)
 
     def test_refresh_renueva_desde_cookie(self):
         self.client.cookies.delete("wms_access")

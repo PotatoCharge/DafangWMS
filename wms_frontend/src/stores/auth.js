@@ -15,6 +15,9 @@ const limpiarLegacy = () => {
   LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
 };
 
+// Evita que el latido y el interceptor de 401 renueven a la vez.
+let promesaRefresco = null;
+
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     autenticado: false,
@@ -63,23 +66,41 @@ export const useAuthStore = defineStore('auth', {
       return data;
     },
 
+    async comprobarSesion() {
+      // Comprueba validez sin tocar el estado: si el usuario cierra sesión
+      // mientras la petición está en vuelo, no se reabre la sesión local.
+      await axios.get(`${API_URL}/api/auth/me`, { timeout: 10000 });
+    },
+
     async refrescar() {
-      await axios.post(`${API_URL}/api/auth/refresh`, null, { timeout: 10000 });
-      return this.cargarSesion();
+      if (!promesaRefresco) {
+        promesaRefresco = (async () => {
+          await axios.post(`${API_URL}/api/auth/refresh`, null, { timeout: 10000 });
+          return this.cargarSesion();
+        })().finally(() => {
+          promesaRefresco = null;
+        });
+      }
+      return promesaRefresco;
     },
 
     async bootstrap() {
       try {
-        await this.cargarSesion();
+        // Abrir la app renueva la sesión: la ventana de inactividad empieza a
+        // contar desde esta visita.
+        await this.refrescar();
       } catch (error) {
         if (error.response?.status === 401) {
+          // El refresh venció (o falta): no hay forma de prolongar la sesión.
+          this.limpiar();
+        } else {
+          // Error de red/servidor: se intenta reconstruir con el access token
+          // que todavía pueda estar vigente.
           try {
-            await this.refrescar();
+            await this.cargarSesion();
           } catch {
             this.limpiar();
           }
-        } else {
-          this.limpiar();
         }
       } finally {
         this.listo = true;
@@ -89,6 +110,15 @@ export const useAuthStore = defineStore('auth', {
 
     async logout() {
       try {
+        // Si hay una renovación en vuelo, se espera para que el logout borre
+        // las cookies después de la rotación y no queden válidas.
+        if (promesaRefresco) {
+          try {
+            await promesaRefresco;
+          } catch {
+            // La renovación falló; el logout continúa igualmente.
+          }
+        }
         await axios.post(`${API_URL}/api/auth/logout`, null, {
           headers: this.csrfToken ? { 'X-CSRF-Token': this.csrfToken } : {}
         });

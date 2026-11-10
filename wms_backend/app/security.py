@@ -1,4 +1,5 @@
 import os
+import secrets
 import sys
 from dotenv import load_dotenv
 import json
@@ -23,7 +24,7 @@ if not SECRET_KEY:
     
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = ACCESS_TOKEN_TTL_SECONDS // 60
-REFRESH_TOKEN_EXPIRE_DAYS = REFRESH_TOKEN_TTL_SECONDS // (24 * 60 * 60)
+REFRESH_TOKEN_EXPIRE_SECONDS = REFRESH_TOKEN_TTL_SECONDS
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
@@ -86,8 +87,15 @@ def create_access_token(data: dict):
 
 def create_refresh_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "type": "refresh"})
+    ahora = datetime.now(timezone.utc)
+    to_encode.update({
+        "exp": ahora + timedelta(seconds=REFRESH_TOKEN_EXPIRE_SECONDS),
+        "iat": ahora,
+        # Identificador único: permite distinguir cada rotación y, en el
+        # futuro, revocar tokens concretos.
+        "jti": secrets.token_urlsafe(16),
+        "type": "refresh",
+    })
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 def get_current_user(

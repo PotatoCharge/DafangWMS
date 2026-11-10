@@ -23,10 +23,12 @@ from app.utils import formatear_hora_12h
 from app.auth_cookies import (
     CSRF_COOKIE,
     REFRESH_COOKIE,
+    REFRESH_TOKEN_TTL_SECONDS,
     clear_session_cookies,
     nuevo_csrf_token,
     set_access_cookie,
     set_csrf_cookie,
+    set_refresh_cookie,
     set_session_cookies,
 )
 from app.security import (
@@ -156,6 +158,16 @@ def refrescar_access_token(
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Token de refresco inválido.")
 
+    # Los tokens anteriores al cambio de ventana no traen iat o tienen una
+    # vida útil mayor que la vigente. Se rechazan para que la sesión no pueda
+    # prolongarse más allá de la ventana de inactividad actual.
+    emitido = payload.get("iat")
+    expira = payload.get("exp")
+    if not emitido or not expira:
+        raise HTTPException(status_code=401, detail="La sesión ha expirado. Inicia sesión nuevamente.")
+    if float(expira) - float(emitido) > REFRESH_TOKEN_TTL_SECONDS:
+        raise HTTPException(status_code=401, detail="La sesión ha expirado. Inicia sesión nuevamente.")
+
     user = db.query(Usuario).filter(Usuario.username == username).first()
     if not user or not user.activo:
         raise HTTPException(status_code=401, detail="Usuario inactivo o no encontrado.")
@@ -168,11 +180,14 @@ def refrescar_access_token(
         "codigo_cliente": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
     })
+    # Rotación deslizante: cada renovación emite un refresh nuevo y reinicia
+    # la ventana de inactividad de una hora.
+    nuevo_refresh_token = create_refresh_token(data={"sub": user.username})
 
     csrf_token = request.cookies.get(CSRF_COOKIE) or nuevo_csrf_token()
     set_access_cookie(response, nuevo_access_token)
-    if not request.cookies.get(CSRF_COOKIE):
-        set_csrf_cookie(response, csrf_token)
+    set_refresh_cookie(response, nuevo_refresh_token)
+    set_csrf_cookie(response, csrf_token)
     response.headers["Cache-Control"] = "no-store"
 
     return {

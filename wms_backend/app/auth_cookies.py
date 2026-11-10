@@ -21,7 +21,9 @@ CSRF_COOKIE = "wms_csrf"
 CSRF_HEADER = "X-CSRF-Token"
 
 ACCESS_TOKEN_TTL_SECONDS = 60 * 60
-REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
+# Ventana de inactividad: cada renovación reinicia este plazo. Si no hay
+# actividad ni renovaciones durante una hora, hay que iniciar sesión de nuevo.
+REFRESH_TOKEN_TTL_SECONDS = 60 * 60
 
 COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", "none").strip().lower()
 if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
@@ -41,24 +43,8 @@ def nuevo_csrf_token() -> str:
 
 
 def set_session_cookies(response: Response, access_token: str, refresh_token: str, csrf_token: str) -> None:
-    response.set_cookie(
-        key=ACCESS_COOKIE,
-        value=access_token,
-        max_age=ACCESS_TOKEN_TTL_SECONDS,
-        httponly=True,
-        samesite=COOKIE_SAMESITE,
-        secure=COOKIE_SECURE,
-        path="/",
-    )
-    response.set_cookie(
-        key=REFRESH_COOKIE,
-        value=refresh_token,
-        max_age=REFRESH_TOKEN_TTL_SECONDS,
-        httponly=True,
-        samesite=COOKIE_SAMESITE,
-        secure=COOKIE_SECURE,
-        path="/api/auth",
-    )
+    set_access_cookie(response, access_token)
+    set_refresh_cookie(response, refresh_token)
     set_csrf_cookie(response, csrf_token)
 
 
@@ -71,6 +57,18 @@ def set_access_cookie(response: Response, access_token: str) -> None:
         samesite=COOKIE_SAMESITE,
         secure=COOKIE_SECURE,
         path="/",
+    )
+
+
+def set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE,
+        value=refresh_token,
+        max_age=REFRESH_TOKEN_TTL_SECONDS,
+        httponly=True,
+        samesite=COOKIE_SAMESITE,
+        secure=COOKIE_SECURE,
+        path="/api/auth",
     )
 
 
