@@ -24,6 +24,7 @@ from app.security import get_current_user, obtener_permisos_usuario, requerir_pe
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
 from app.services.legacy_db import poblar_datos_excel_global_legacy
 from app.services.recalcular import recalcular_estado_factura
+from app.utils import formatear_hora_12h
 
 router = APIRouter(
     prefix="/api/despachos",
@@ -495,7 +496,7 @@ def historial_despachos(
             "codigo_despacho": d.codigo_despacho,
             "estado": getattr(d, 'estado', 'En Carga') or 'En Carga',
             "fecha": d.fecha.strftime('%Y-%m-%d') if d.fecha else "N/A",
-            "hora": d.hora,
+            "hora": formatear_hora_12h(d.hora),
             "ruta": d.ruta,
             "retiro_cliente": bool(d.retiro_cliente),
             "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
@@ -548,7 +549,7 @@ def obtener_detalle_despacho(
         "codigo_despacho": d.codigo_despacho,
         "estado": getattr(d, 'estado', 'En Carga') or 'En Carga',
         "fecha": d.fecha.strftime('%Y-%m-%d') if d.fecha else "N/A",
-        "hora": d.hora,
+        "hora": formatear_hora_12h(d.hora),
         "ruta": d.ruta,
         "retiro_cliente": bool(d.retiro_cliente),
         "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
@@ -626,7 +627,7 @@ def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session
                 horas = 0
             if not (0 <= horas <= 23 and 0 <= minutos <= 59):
                 raise HTTPException(400, "Hora fuera de rango.")
-            d.hora = f"{horas:02d}:{minutos:02d}"
+            d.hora = formatear_hora_12h(f"{horas:02d}:{minutos:02d}")
 
     if datos.ruta is not None:
         d.ruta = datos.ruta.strip() or None
@@ -1079,7 +1080,7 @@ def _dibujar_hoja_direcciones_pdf(pdf, despacho, clientes, fuente_cjk):
     pdf.set_font("helvetica", '', 10)
     pdf.cell(0, 6, _texto_pdf(f"Despacho: {despacho.codigo_despacho}"), **NL)
     pdf.cell(0, 6, _texto_pdf(
-        f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip()
+        f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}"
     ), **NL)
     pdf.cell(0, 6, _texto_pdf(f"Conductor/Cliente: {texto_cond}   Placa: {texto_placa}"), **NL)
     pdf.cell(0, 6, _texto_pdf(f"Ruta: {texto_ruta}   Clientes: {len(clientes)}"), **NL)
@@ -1181,7 +1182,7 @@ def exportar_pdf(
 
         pdf.set_font("helvetica", 'B', 11)
         fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip(), **NL)
+        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}".rstrip(), **NL)
 
         texto_cond, texto_placa = _datos_chofer(despacho)
         texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
@@ -1307,7 +1308,7 @@ def _escribir_hoja_despacho(ws, despacho, detalles, con_firmas, etiqueta_copia=N
         ws['A2'].alignment = Alignment(horizontal='center')
 
     fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-    ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip()
+    ws['A3'] = f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}".rstrip()
     ws['A3'].font = Font(bold=True)
 
     texto_cond, texto_placa = _datos_chofer(despacho)
@@ -1441,7 +1442,7 @@ def _escribir_hoja_direcciones(ws, despacho, clientes):
 
     metadatos = [
         f"Despacho: {despacho.codigo_despacho}",
-        f"Fecha y Hora de Salida: {fecha_str}  {despacho.hora or ''}".rstrip(),
+        f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}".rstrip(),
         f"Conductor/Cliente: {texto_cond}   Placa: {texto_placa}",
         f"Ruta: {texto_ruta}   Clientes: {len(clientes)}",
     ]
@@ -1608,7 +1609,7 @@ def exportar_balance_diario(
                 detalle.factura.contenedor.numero_interno if detalle.factura.contenedor else "S/N",
                 detalle.cajas_enviadas,
                 responsable,
-                despacho.hora
+                formatear_hora_12h(despacho.hora)
             ]
             for col_idx, valor in enumerate(datos, start=1):
                 celda = ws.cell(row=fila_actual, column=col_idx, value=valor)

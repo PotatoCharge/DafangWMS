@@ -19,6 +19,7 @@ limiter = Limiter(key_func=get_remote_address)
 from app.database import get_db
 from app.models import Usuario, FacturaInventario, Cliente
 from app.services.legacy_db import obtener_firmas_visor_legacy
+from app.utils import formatear_hora_12h
 from app.auth_cookies import (
     CSRF_COOKIE,
     REFRESH_COOKIE,
@@ -305,7 +306,7 @@ def obtener_firmas_factura(
                     "contenedor": cont_num,
                     "codigo_despacho": desp.codigo_despacho if desp else "S/N",
                     "fecha": desp.fecha.strftime("%Y-%m-%d") if (desp and desp.fecha) else "N/A",
-                    "hora": desp.hora if desp else "",
+                    "hora": formatear_hora_12h(desp.hora) if desp else "",
                     "responsable": responsable,
                     "cajas_enviadas": det.cajas_enviadas,
                     "url_firma": f"/archivos/{ruta_norm}",

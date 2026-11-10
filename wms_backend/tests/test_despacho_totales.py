@@ -146,7 +146,35 @@ class TestTotalesCamion(unittest.TestCase):
         codigo = self._crear_despacho(10)
         actualizar_despacho(codigo, DespachoUpdate(hora="07:45"), self.db)
         datos = obtener_detalle_despacho(codigo, db=self.db, current_user=_usuario_admin())
-        self.assertEqual(datos["hora"], "07:45")
+        self.assertEqual(datos["hora"], "07:45 AM")
+
+    def test_editar_hora_de_salida_siempre_lleva_am_pm(self):
+        codigo = self._crear_despacho(10)
+        casos = {
+            "14:30": "02:30 PM",
+            "00:15": "12:15 AM",
+            "12:00": "12:00 PM",
+            "07:45 PM": "07:45 PM",
+            "12:05 AM": "12:05 AM",
+        }
+        for entrada, esperado in casos.items():
+            with self.subTest(entrada=entrada):
+                actualizar_despacho(codigo, DespachoUpdate(hora=entrada), self.db)
+                datos = obtener_detalle_despacho(
+                    codigo, db=self.db, current_user=_usuario_admin()
+                )
+                self.assertEqual(datos["hora"], esperado)
+
+    def test_horas_antiguas_en_24h_se_muestran_con_am_pm(self):
+        codigo = self._crear_despacho(10)
+        despacho = self.db.query(DespachoCamion).filter(
+            DespachoCamion.codigo_despacho == codigo
+        ).first()
+        despacho.hora = "14:00"
+        self.db.commit()
+
+        datos = obtener_detalle_despacho(codigo, db=self.db, current_user=_usuario_admin())
+        self.assertEqual(datos["hora"], "02:00 PM")
 
     def test_hora_invalida(self):
         codigo = self._crear_despacho(10)
