@@ -4,7 +4,7 @@ import shutil
 from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
 from app.models import Usuario
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
@@ -121,6 +121,7 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
         "codigo_cliente": fac.cliente.codigo_cliente if fac.cliente else "N/A",
         "cliente": fac.cliente.nombre if fac.cliente else "Desconocido",
         "contenedor": fac.contenedor.numero_interno if fac.contenedor else "S/N",
+        "estado_contenedor": fac.contenedor.estado if fac.contenedor else None,
         "cantidad_esperada": fac.cantidad_esperada,
         "cantidad_recibida": fac.cantidad_recibida,
         "cantidad_despachada": fac.cantidad_despachada,
@@ -145,7 +146,7 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
     }
 
 
-def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None):
+def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None, para_despacho=False):
     patron = patron_like(q)
     if patron:
         condiciones = [
@@ -191,6 +192,29 @@ def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, c
             FacturaInventario.estado_llegada.in_(ESTADOS_DISPONIBLES_DESPACHO),
             (FacturaInventario.cantidad_recibida - func.coalesce(FacturaInventario.cantidad_despachada, 0)) > 0,
         )
+    elif para_despacho:
+        cajas_disponibles = (
+            func.coalesce(FacturaInventario.cantidad_recibida, 0)
+            - func.coalesce(FacturaInventario.cantidad_despachada, 0)
+        )
+        falta_por_recibir = (
+            func.coalesce(FacturaInventario.cantidad_recibida, 0)
+            < func.coalesce(FacturaInventario.cantidad_esperada, 0)
+        )
+        query = query.filter(
+            FacturaInventario.estado_llegada != "En Tránsito",
+            ~FacturaInventario.contenedor.has(Contenedor.estado == "En Tránsito"),
+            or_(
+                and_(
+                    FacturaInventario.estado_llegada.in_(ESTADOS_DISPONIBLES_DESPACHO),
+                    cajas_disponibles > 0,
+                ),
+                FacturaInventario.estado_llegada.in_(
+                    ("Por Confirmar", "Llegada Parcial", "No Recibido")
+                ),
+                falta_por_recibir,
+            ),
+        )
     return query
 
 
@@ -202,6 +226,7 @@ def obtener_todas_las_facturas(
     estado: Optional[str] = None,
     contenedor: Optional[str] = None,
     solo_disponibles: bool = False,
+    para_despacho: bool = False,
     cliente: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
@@ -212,7 +237,7 @@ def obtener_todas_las_facturas(
         join_model=FacturaInventario
     )
     query = _aplicar_busqueda_facturas(
-        query, q, estado, contenedor, solo_disponibles, cliente=cliente
+        query, q, estado, contenedor, solo_disponibles, cliente=cliente, para_despacho=para_despacho
     )
 
     total = query.count() if limit > 0 else 0
@@ -772,7 +797,7 @@ def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
 # ==========================================
 # RECEPCIÓN MASIVA DE FACTURAS
 # ==========================================
-@router.put("/facturas/recepcion-masiva", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/facturas/recepcion-masiva", dependencies=[Depends(requerir_permiso("editar", "crear"))])
 def recepcion_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depends(get_db)):
     facturas = db.query(FacturaInventario).filter(FacturaInventario.id.in_(datos.factura_ids)).all()
     

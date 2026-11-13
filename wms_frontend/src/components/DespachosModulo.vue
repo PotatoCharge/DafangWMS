@@ -181,21 +181,68 @@
       <div v-if="(permisos.editar || permisos.crear) && detalleDespachoActual.estado === 'En Carga'" style="background: #f8fafc; border: 2px dashed #94a3b8; padding: 15px 20px; border-radius: 8px; margin-bottom: 20px;">
         <h4 style="margin: 0 0 10px 0; color: #0f172a;">➕ Agregar Factura al Camión</h4>
         <div style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;">
-          <div style="position: relative; flex: 1; min-width: 260px; max-width: 480px;">
-            <label style="font-size: 12px;">Buscar Factura Disponible (Recibida):</label>
+          <div ref="buscadorFacturaContainerRef" style="position: relative; flex: 1; min-width: 260px; max-width: 680px;">
+            <label style="font-size: 12px;">Buscar Factura o Cliente (Recibida o Por Recibir):</label>
             <input 
               type="text" 
               v-model="buscarFacturaAgregarDetalle" 
               class="text-input" 
               placeholder="🔍 Escribe N° de factura, código o nombre de cliente..." 
+              @focus="mostrarDropdownAgregar = true"
+              @click="mostrarDropdownAgregar = true"
+              @input="mostrarDropdownAgregar = true"
+              @keydown.esc="mostrarDropdownAgregar = false"
             />
-            <div v-if="buscarFacturaAgregarDetalle && facturasDisponiblesParaAgregarDetalle.length > 0" class="search-dropdown">
-              <div v-for="fac in facturasDisponiblesParaAgregarDetalle" :key="fac.id" class="search-dropdown-item" @click="seleccionarFacturaParaAgregarDetalle(fac)">
-                <strong>{{ fac.numero_factura }}</strong> (Cont: {{ fac.contenedor }} | Cód: <strong style="color: #0284c7;">{{ fac.codigo_cliente }}</strong> - {{ fac.cliente }}) — Disp: <span class="text-emerald font-bold">{{ fac.cantidad_recibida - (fac.cantidad_despachada || 0) }}</span> cajas
+            <div v-if="mostrarDropdownAgregar && buscarFacturaAgregarDetalle && facturasDisponiblesParaAgregarDetalle.length > 0" class="search-dropdown despacho-search-dropdown">
+              <div
+                v-for="fac in facturasDisponiblesParaAgregarDetalle"
+                :key="fac.id"
+                class="search-dropdown-item despacho-dropdown-item"
+                @click="seleccionarFacturaParaAgregarDetalle(fac)"
+              >
+                <div class="despacho-item-info">
+                  <div>
+                    <strong>{{ fac.numero_factura }}</strong>
+                    <span class="text-slate"> (Cont: {{ fac.contenedor }} | Cód: <strong style="color: #0284c7;">{{ fac.codigo_cliente }}</strong> - {{ fac.cliente }})</span>
+                  </div>
+                  <div class="despacho-item-meta">
+                    <span v-if="disponibleFactura(fac) > 0" class="text-emerald font-bold">
+                      ✅ Disp: {{ disponibleFactura(fac) }} cajas
+                    </span>
+                    <template v-if="puedeRecibirFactura(fac)">
+                      <span
+                        class="badge"
+                        :style="getBadgeEstadoStyle(fac.estado_llegada)"
+                      >
+                        {{ fac.estado_llegada }}
+                      </span>
+                      <span class="text-slate" style="font-size: 12px;">
+                        Rec: {{ fac.cantidad_recibida || 0 }} / Esp: {{ fac.cantidad_esperada || 0 }}
+                      </span>
+                    </template>
+                  </div>
+                </div>
+
+                <div v-if="puedeRecibirFactura(fac)" class="despacho-item-actions">
+                  <button
+                    type="button"
+                    class="btn-success btn-sm"
+                    :disabled="recibiendoDesdeDespacho"
+                    @click.stop="recibirFacturaDesdeDespacho(fac)"
+                  >
+                    {{
+                      recibiendoDesdeDespacho
+                        ? '⏳...'
+                        : (disponibleFactura(fac) > 0
+                            ? `✔️ Recibir Todo (${fac.cantidad_esperada})`
+                            : `✔️ Recibir (${fac.cantidad_esperada} cajas)`)
+                    }}
+                  </button>
+                </div>
               </div>
             </div>
-            <div v-if="buscarFacturaAgregarDetalle && facturasDisponiblesParaAgregarDetalle.length === 0" class="search-dropdown">
-              <div class="search-dropdown-item text-muted">No hay facturas recibidas disponibles con ese número.</div>
+            <div v-if="mostrarDropdownAgregar && buscarFacturaAgregarDetalle && !buscandoFacturasAgregar && facturasDisponiblesParaAgregarDetalle.length === 0" class="search-dropdown">
+              <div class="search-dropdown-item text-muted">No hay facturas disponibles ni pendientes con ese código o número.</div>
             </div>
           </div>
           <template v-if="facturaSeleccionadaParaAgregar">
@@ -371,7 +418,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useDataStore } from '../stores/data';
 import { useDebouncedValue } from '../composables/useDebouncedValue';
@@ -458,11 +505,16 @@ watch(fechaHistorial, () => {
 });
 
 onMounted(() => {
+  document.addEventListener('pointerdown', cerrarDropdownAgregarSiClickAfuera);
   if (!data.historialCargado) {
     data.cargarDespachos().catch((error) => {
       console.error('Error cargando despachos:', error);
     });
   }
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', cerrarDropdownAgregarSiClickAfuera);
 });
 
 // El servidor ya filtró; aquí solo se calculan las etiquetas de coincidencia.
@@ -484,9 +536,19 @@ const historialDespachosFiltrado = computed(() => {
   });
 });
 
+const buscadorFacturaContainerRef = ref(null);
+const mostrarDropdownAgregar = ref(false);
+const buscandoFacturasAgregar = ref(false);
 const buscarFacturaAgregarDetalle = ref('');
 const facturaSeleccionadaParaAgregar = ref(null);
 const agregandoFacturaDetalle = ref(false);
+const recibiendoDesdeDespacho = ref(false);
+
+const cerrarDropdownAgregarSiClickAfuera = (event) => {
+  if (buscadorFacturaContainerRef.value && !buscadorFacturaContainerRef.value.contains(event.target)) {
+    mostrarDropdownAgregar.value = false;
+  }
+};
 
 const buscarFacturaNuevoDespacho = ref('');
 const cajasADespachar = ref([]); 
@@ -567,7 +629,31 @@ let seqNuevoDespacho = 0;
 let seqAgregarDetalle = 0;
 
 const facturasParaDespachoBusqueda = computed(() => resultadosNuevoDespacho.value);
-const facturasDisponiblesParaAgregarDetalle = computed(() => resultadosAgregarDetalle.value);
+const facturasDisponiblesParaAgregarDetalle = computed(() =>
+  resultadosAgregarDetalle.value.filter(fac => !esFacturaEnTransito(fac))
+);
+
+const disponibleFactura = (fac) => Math.max(0, (fac?.cantidad_recibida || 0) - (fac?.cantidad_despachada || 0));
+
+const esFacturaEnTransito = (fac) => (
+  fac?.estado_llegada === 'En Tránsito' || fac?.estado_contenedor === 'En Tránsito'
+);
+
+const puedeRecibirFactura = (fac) => {
+  if (!fac || esFacturaEnTransito(fac)) return false;
+  if ((fac.cantidad_esperada || 0) <= 0) return false;
+  return (
+    ['Por Confirmar', 'Llegada Parcial', 'No Recibido'].includes(fac.estado_llegada) ||
+    (fac.cantidad_recibida || 0) < (fac.cantidad_esperada || 0)
+  );
+};
+
+const getBadgeEstadoStyle = (estado) => {
+  if (estado === 'Por Confirmar') return 'background-color: #bae6fd; color: #075985; padding: 3px 8px; border-radius: 14px; font-size: 11px; font-weight: bold;';
+  if (estado === 'Llegada Parcial') return 'background-color: #ffedd5; color: #c2410c; padding: 3px 8px; border-radius: 14px; font-size: 11px; font-weight: bold;';
+  if (estado === 'No Recibido') return 'background-color: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 14px; font-size: 11px; font-weight: bold; border: 1px solid #f87171;';
+  return 'background-color: #e2e8f0; color: #475569; padding: 3px 8px; border-radius: 14px; font-size: 11px; font-weight: bold;';
+};
 
 watch(buscarNuevoDebounced, async (texto) => {
   const q = (texto || '').trim();
@@ -585,19 +671,32 @@ watch(buscarNuevoDebounced, async (texto) => {
   }
 });
 
+watch(buscarFacturaAgregarDetalle, (texto) => {
+  if (!(texto || '').trim()) {
+    buscandoFacturasAgregar.value = false;
+    resultadosAgregarDetalle.value = [];
+  } else {
+    buscandoFacturasAgregar.value = true;
+  }
+});
+
 watch(buscarAgregarDebounced, async (texto) => {
   const q = (texto || '').trim();
   const seq = ++seqAgregarDetalle;
   if (!q) {
+    buscandoFacturasAgregar.value = false;
     resultadosAgregarDetalle.value = [];
     return;
   }
+  buscandoFacturasAgregar.value = true;
   try {
-    const facturas = await data.buscarFacturasDisponibles(q, 20);
+    const facturas = await data.buscarFacturasParaDespacho(q, 20);
     if (seq === seqAgregarDetalle) resultadosAgregarDetalle.value = facturas;
   } catch (error) {
     if (seq === seqAgregarDetalle) resultadosAgregarDetalle.value = [];
-    console.error('Error buscando facturas disponibles:', error);
+    console.error('Error buscando facturas para despacho:', error);
+  } finally {
+    if (seq === seqAgregarDetalle) buscandoFacturasAgregar.value = false;
   }
 });
 
@@ -711,6 +810,7 @@ const irADetalleDespacho = async (codigo, abrirEnEdicion = false) => {
     subVistaDespachos.value = 'detalle_despacho';
     facturasExpandidas.value = [];
     buscarFacturaAgregarDetalle.value = '';
+    mostrarDropdownAgregar.value = false;
     facturaSeleccionadaParaAgregar.value = null;
     facturasDetalle.value = {};
     cargandoFacturasDetalle.value = true;
@@ -798,14 +898,84 @@ const guardarEdicionDespacho = async () => {
   finally { guardandoEdicionDespacho.value = false; }
 };
 
+const recibirFacturaDesdeDespacho = async (fac) => {
+  if (!fac || recibiendoDesdeDespacho.value) return;
+
+  if (esFacturaEnTransito(fac)) {
+    alert(
+      `El contenedor ${fac.contenedor || ''} figura "En Tránsito". ` +
+      `Debes marcarlo primero como "Recibida" en el módulo de Contenedores.`
+    );
+    return;
+  }
+
+  const esParcial = fac.estado_llegada === 'Llegada Parcial' ||
+    ((fac.cantidad_recibida || 0) > 0 && (fac.cantidad_recibida || 0) < (fac.cantidad_esperada || 0));
+
+  const mensajeConfirm = esParcial
+    ? `⚠️ Atención: la factura ${fac.numero_factura} ya tiene recepción parcial registrada.\n\n` +
+      `Si continúas, sus cantidades recibidas se sobreescribirán al 100% de la cantidad esperada (${fac.cantidad_esperada}). ¿Deseas continuar?`
+    : `¿Confirmas que contaste y recibiste físicamente en el almacén las ${fac.cantidad_esperada} cajas de la factura ${fac.numero_factura}?`;
+
+  if (!confirm(mensajeConfirm)) return;
+
+  const habiaUnSoloResultado = facturasDisponiblesParaAgregarDetalle.value.length === 1;
+  const queryActual = (buscarFacturaAgregarDetalle.value || '').trim();
+
+  recibiendoDesdeDespacho.value = true;
+  try {
+    await axios.put(`${props.backendUrl}/api/inventario/facturas/recepcion-masiva`, { factura_ids: [fac.id] });
+    data.invalidarFactura(fac.id);
+
+    const estaEnViaje = (detalleDespachoActual.value?.detalles || []).some(d => d.factura_id === fac.id);
+    if (estaEnViaje && detalleDespachoActual.value) {
+      await irADetalleDespacho(detalleDespachoActual.value.codigo_despacho, false);
+    }
+
+    const disp = Math.max(0, (fac.cantidad_esperada || 0) - (fac.cantidad_despachada || 0));
+    if (disp > 0) {
+      facturaSeleccionadaParaAgregar.value = {
+        id: fac.id,
+        numero_factura: fac.numero_factura,
+        contenedor: fac.contenedor,
+        disponible: disp,
+        a_enviar: disp
+      };
+    }
+
+    mostrarDropdownAgregar.value = false;
+    if (habiaUnSoloResultado) {
+      buscarFacturaAgregarDetalle.value = '';
+      resultadosAgregarDetalle.value = [];
+    } else if (queryActual) {
+      resultadosAgregarDetalle.value = await data.buscarFacturasParaDespacho(queryActual, 20);
+    }
+
+    emit('recargar');
+  } catch (err) {
+    alert(err.response?.data?.detail || "Error procesando la recepción en inventario.");
+  } finally {
+    recibiendoDesdeDespacho.value = false;
+  }
+};
+
 const seleccionarFacturaParaAgregarDetalle = (fac) => {
-  const disp = fac.cantidad_recibida - (fac.cantidad_despachada || 0);
+  if (esFacturaEnTransito(fac)) {
+    alert(`El contenedor ${fac.contenedor || ''} figura "En Tránsito". Márcalo como "Recibida" primero en el módulo de Contenedores.`);
+    return;
+  }
+  const disp = disponibleFactura(fac);
   if (disp <= 0) {
+    if (puedeRecibirFactura(fac)) {
+      recibirFacturaDesdeDespacho(fac);
+      return;
+    }
     alert("Esta factura no tiene cajas recibidas disponibles.");
     return;
   }
   facturaSeleccionadaParaAgregar.value = { id: fac.id, numero_factura: fac.numero_factura, contenedor: fac.contenedor, disponible: disp, a_enviar: disp };
   buscarFacturaAgregarDetalle.value = '';
+  mostrarDropdownAgregar.value = false;
 };
 
 const confirmarAgregarFacturaADespacho = async () => {
@@ -1039,6 +1209,38 @@ const subirFirma = async (detalleId, archivo) => {
   border: 1px solid #fcd34d;
   font-size: 12px;
   padding: 5px 12px;
+}
+
+.despacho-search-dropdown {
+  max-height: 340px;
+  z-index: 30;
+}
+
+.despacho-dropdown-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.despacho-item-info {
+  flex: 1;
+  min-width: 200px;
+}
+
+.despacho-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.despacho-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 @media (max-width: 768px) {

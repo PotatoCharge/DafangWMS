@@ -129,7 +129,11 @@
         v-show="vistaActual === 'despachos'"
         :backend-url="backendUrl"
         :permisos="permisosUsuario"
-        @recargar="() => { cargarDatos('despachos'); }"
+        @recargar="() => {
+          cargarDatos('despachos');
+          if (data.facturasCargadas) cargarFacturas();
+          if (modulosVisitados.has('inventario')) inventarioRef?.recargar();
+        }"
         @abrir-modal="abrirModal"
         @ir-cliente="navegarACliente"
       />

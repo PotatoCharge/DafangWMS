@@ -122,6 +122,64 @@ class TestPaginacionBusqueda(unittest.TestCase):
         self.assertEqual(resultado["total"], 1)
         self.assertEqual(resultado["items"][0]["numero_factura"], "A1")
 
+    def test_facturas_para_despacho_incluye_por_confirmar_y_excluye_entregadas(self):
+        self.c_a1.estado = "Recibida"
+        self.c_b1.estado = "En Tránsito"
+        self.c_a2.estado = "Recibida"
+
+        f_por_confirmar = FacturaInventario(
+            cliente_id=self.cli_a1.id,
+            contenedor_id=self.c_a1.id,
+            numero_factura="PC-1",
+            cantidad_esperada=5,
+            cantidad_recibida=0,
+            cantidad_despachada=0,
+            estado_llegada="Por Confirmar",
+        )
+        f_entregada = FacturaInventario(
+            cliente_id=self.cli_a1.id,
+            contenedor_id=self.c_a1.id,
+            numero_factura="ENT-1",
+            cantidad_esperada=4,
+            cantidad_recibida=4,
+            cantidad_despachada=4,
+            estado_llegada="Entregado",
+        )
+        f_no_recibida = FacturaInventario(
+            cliente_id=self.cli_a1.id,
+            contenedor_id=self.c_a1.id,
+            numero_factura="NR-1",
+            cantidad_esperada=3,
+            cantidad_recibida=0,
+            cantidad_despachada=0,
+            estado_llegada="No Recibido",
+        )
+        f_cont_transito = FacturaInventario(
+            cliente_id=self.cli_a1.id,
+            contenedor_id=self.c_b1.id,
+            numero_factura="CT-1",
+            cantidad_esperada=7,
+            cantidad_recibida=0,
+            cantidad_despachada=0,
+            estado_llegada="Por Confirmar",
+        )
+        self.db.add_all([f_por_confirmar, f_entregada, f_no_recibida, f_cont_transito])
+        self.db.commit()
+
+        resultado = self._facturas(limit=20, para_despacho=True)
+        numeros = {item["numero_factura"] for item in resultado["items"]}
+
+        self.assertIn("A1", numeros)          # Recibida con saldo disponible
+        self.assertIn("A2", numeros)          # En Carga pero recibida=4 < esperada=6
+        self.assertIn("PC-1", numeros)        # Por Confirmar en contenedor recibido
+        self.assertIn("NR-1", numeros)        # No Recibido en contenedor recibido
+        self.assertNotIn("B1", numeros)       # En Tránsito
+        self.assertNotIn("CT-1", numeros)     # Contenedor En Tránsito
+        self.assertNotIn("ENT-1", numeros)    # 100% recibida y 100% entregada
+
+        mapa = {item["numero_factura"]: item for item in resultado["items"]}
+        self.assertEqual(mapa["PC-1"]["estado_contenedor"], "Recibida")
+
     def test_facturas_limite_se_acota(self):
         resultado = self._facturas(limit=1000)
         self.assertEqual(resultado["limit"], 100)

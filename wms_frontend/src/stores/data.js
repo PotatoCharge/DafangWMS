@@ -307,6 +307,14 @@ export const useDataStore = defineStore('data', {
       return items;
     },
 
+    async buscarFacturasParaDespacho(q, limit = 20) {
+      const { data } = await axios.get(`${API_URL}/api/inventario/facturas`, {
+        params: { q: (q || '').trim() || undefined, skip: 0, limit, para_despacho: true }
+      });
+      const { items } = respuestaPaginada(data, limit);
+      return items;
+    },
+
     async obtenerFactura(id, { forzar = false } = {}) {
       if (!forzar && this.facturaCache[id]) return this.facturaCache[id];
       const { data } = await axios.get(`${API_URL}/api/inventario/factura/${id}`);
