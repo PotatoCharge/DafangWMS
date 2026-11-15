@@ -16,7 +16,7 @@ export const crearPermisosDefault = () => ({
 
 export const NOMBRES_PERMISOS = {
   mod_facturas: '🧾 Facturas',
-  mod_inventario: '📦 Inventario',
+  mod_inventario: '📦 Recepción / Conteo',
   mod_clientes: '👥 Clientes',
   mod_contenedores: '🚢 Contenedores',
   mod_despachos: '🚚 Salidas',

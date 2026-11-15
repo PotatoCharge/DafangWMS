@@ -1,159 +1,335 @@
-/* =========================================================
-   ESTILOS GLOBALES DE LA APLICACIÓN
-   Extraídos de App.vue (DEUDA-05). Se importan una sola vez
-   desde main.js; App.vue conserva solo el layout y el visor.
-   ========================================================= */
+@import "tailwindcss";
 
-* { box-sizing: border-box; }
-body { margin: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f1f5f9; color: #1e293b; }
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* UTILIDADES Y TARJETAS */
-.card { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); border: 1px solid #e2e8f0; margin-bottom: 20px; }
-.flat-card { padding: 0; border: none; }
-.text-input { padding: 10px; width: 100%; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 15px; background: white; }
-.text-input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1); }
-.w-full { width: 100%; max-width: none; }
-.mini-input { width: 100%; max-width: 90px; padding: 6px; font-size: 14px; }
-.mb-15 { margin-bottom: 15px; } .mt-10 { margin-top: 10px; } .mt-15 { margin-top: 15px; } .mt-20 { margin-top: 20px; }
-
-/* BOTONES GLOBALES */
-.btn-primary { background-color: #0ea5e9; color: white; border: none; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: 0.2s;}
-.btn-primary:hover:not(:disabled) { background-color: #0284c7; } .btn-primary:disabled { background-color: #94a3b8; cursor: not-allowed; }
-.btn-success { background-color: #10b981; color: white; border: none; padding: 8px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; transition: 0.2s;}
-.btn-success:hover { background-color: #059669; }
-.btn-danger { background-color: #ef4444; color: white; border: none; padding: 8px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; transition: 0.2s;}
-.btn-danger:hover { background-color: #dc2626; }
-.btn-outline { background: white; color: #0f172a; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; }
-.btn-outline:hover { background: #f1f5f9; border-color: #94a3b8; }
-.btn-link { background: none; border: none; color: #2563eb; font-weight: bold; font-size: 15px; cursor: pointer; padding: 0; text-decoration: underline; text-align: center; }
-.btn-sm { padding: 6px 10px; font-size: 12px; }
-.clickable-text { cursor: pointer; text-decoration: underline; transition: color 0.2s; }
-.clickable-text:hover { color: #1d4ed8; }
-.clickable-tag { cursor: pointer; transition: transform 0.2s; display: inline-block; }
-.clickable-tag:hover { transform: scale(1.05); }
-
-/* GRID Y TABLAS GLOBALES */
-.form-section { background: #f8fafc; border: 1px solid #e2e8f0; padding: 20px; border-radius: 8px; }
-.section-title { margin-top: 0; color: #0c4a6e; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; }
-.grid-3 { display: grid; grid-template-columns: 1fr; gap: 15px; } @media (min-width: 768px) { .grid-3 { grid-template-columns: 1fr 1fr 1fr; } }
-.grid-4 { display: grid; grid-template-columns: 1fr; gap: 15px; } @media (min-width: 768px) { .grid-4 { grid-template-columns: repeat(4, 1fr); } }
-.item-row { background: white; border: 1px dashed #cbd5e1; padding: 15px; border-radius: 8px; margin-bottom: 15px; }
-.item-header { display: flex; justify-content: space-between; margin-bottom: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; color: #0f172a;}
-label { display: block; font-weight: 600; font-size: 13px; color: #475569; margin-bottom: 4px; }
-
-.factura-card { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-bottom: 20px; background: white; transition: border-color 0.2s; }
-.factura-header { background-color: #f8fafc; padding: 15px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
-.header-title-group { display: flex; gap: 15px; align-items: center; flex-wrap: wrap; }
-.factura-header h3 { margin: 0; color: #0f172a; font-size: 1.1rem; }
-.factura-info { padding: 20px; display: grid; grid-template-columns: 1fr; gap: 15px; font-size: 14px; } @media (min-width: 768px) { .factura-info { grid-template-columns: 1fr 1fr; gap: 30px; } }
-.info-block p { margin: 0 0 5px 0; }
-.edit-box { background-color: #f0f9ff; border: 1px solid #bae6fd; padding: 20px; border-radius: 8px; }
-.edit-actions { display: flex; gap: 10px; margin-top: 5px; align-items: center; flex-wrap: wrap; }
-
-.font-bold { font-weight: bold; } .font-medium { font-weight: 500; } .text-center { text-align: center; } .text-lg { font-size: 1.1em; } .text-sm { font-size: 0.9em; } .text-slate { color: #475569; } .text-muted { color: #94a3b8; font-size: 0.8em; } .text-emerald { color: #047857; } .highlight-blue { color: #2563eb; } .cbm-text { color: #64748b; font-size: 13px; margin-left: 5px; }
-
-.table-responsive { width: 100%; overflow-x: auto; background: white; -webkit-overflow-scrolling: touch; }
-.items-table { width: 100%; border-collapse: collapse; min-width: 600px; } .items-table th, .items-table td { padding: 12px 15px; text-align: left; border-top: 1px solid #e2e8f0; vertical-align: middle; } .items-table th { background-color: #f8fafc; color: #64748b; font-size: 13px; text-transform: uppercase; white-space: nowrap; }
-.col-cant { width: 60px; } .col-medidas { width: 120px; } .col-cbm { width: 90px; } .col-foto { width: 80px; } .col-original { width: 150px; }
-
-.alert { padding: 15px; border-radius: 8px; margin-top: 20px; } .success { background-color: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; } .error { background-color: #fef2f2; color: #991b1b; border: 1px solid #fecaca; } .empty-alert { background-color: #f8fafc; text-align: center; border: 1px solid #e2e8f0; color: #64748b; }
-.badge { padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: bold; white-space: nowrap; } .badge-warning { background-color: #fef08a; color: #854d0e; } .badge-success { background-color: #bbf7d0; color: #166534; } .badge-info { background-color: #bae6fd; color: #075985; }
-
-/* DISEÑO DE CLIENTES */
-.cliente-profile { background-color: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin-top: 10px; }
-.profile-header { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; } .profile-avatar { font-size: 40px; background: #e0f2fe; padding: 10px; border-radius: 50%; width: 70px; height: 70px; display: flex; justify-content: center; align-items: center; } .profile-details h3 { margin: 0 0 8px 0; font-size: clamp(1.2rem, 2.5vw, 1.5rem); color: #0f172a; } .profile-tags { display: flex; gap: 8px; flex-wrap: wrap; }
-.tag-code { background: #1e293b; color: white; padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: bold; } .tag-phone { background: #10b981; color: white; padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: bold; }
-.profile-address { margin-top: 8px; color: #334155; font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; }
-.profile-address.text-muted { color: #94a3b8; }
-.client-workspace { display: flex; flex-direction: column; gap: 20px; margin-top: 25px; } @media (min-width: 900px) { .client-workspace { flex-direction: row; align-items: flex-start; } }
-.client-sidebar { flex: 0 0 300px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 15px; } .client-content { flex: 1; min-width: 0; } .sidebar-title { margin-top: 0; color: #0f172a; font-size: 1.1rem; }
-.invoice-list { display: flex; flex-direction: column; gap: 8px; max-height: 500px; overflow-y: auto; padding-right: 5px; } .invoice-list-item { display: flex; justify-content: space-between; align-items: center; padding: 12px; background: white; border: 1px solid #e2e8f0; border-radius: 6px; cursor: pointer; transition: all 0.2s; text-align: left; } .invoice-list-item:hover { border-color: #cbd5e1; box-shadow: 0 2px 4px rgba(0,0,0,0.05); } .invoice-list-item.active { background: #eff6ff; border-color: #3b82f6; box-shadow: 0 0 0 1px #3b82f6; } .inv-number { font-weight: bold; color: #0f172a; font-size: 14px; } .inv-status { font-size: 11px; padding: 3px 8px; border-radius: 12px; font-weight: bold; white-space: nowrap; }
-.empty-state { background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 40px 20px; text-align: center; color: #64748b; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 250px; } .emoji-icon { font-size: 40px; margin-bottom: 10px; display: block; }
-.fade-in { animation: fadeIn 0.3s ease-in-out; } @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-
-/* BUSCADOR Y MODALES */
-.search-dropdown { position: absolute; top: 100%; left: 0; width: 100%; background: white; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); max-height: 200px; overflow-y: auto; z-index: 10; margin-top: 5px; }
-.search-dropdown-item { padding: 10px 15px; border-bottom: 1px solid #f1f5f9; cursor: pointer; transition: background 0.2s; }
-.search-dropdown-item:hover { background: #f8fafc; color: #0ea5e9; }
-.search-dropdown-item:last-child { border-bottom: none; }
-
-.modal-overlay {
-  position: fixed; top: 0; left: 0;
-  width: 100vw; height: 100dvh; /* 100dvh soluciona el corte de la barra del navegador */
-  background-color: rgba(0, 0, 0, 0.85);
-  display: flex; justify-content: center; align-items: center;
-  z-index: 1000; backdrop-filter: blur(4px); padding: 20px; box-sizing: border-box;
+@theme {
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-200: #c7d2fe;
+  --color-brand-300: #a5b4fc;
+  --color-brand-400: #818cf8;
+  --color-brand-500: #4c6ef5;
+  --color-brand-600: #3b5bdb;
+  --color-brand-700: #364fc7;
+  --color-brand-800: #2b4acb;
+  --color-brand-900: #1e3a8a;
+  --color-brand-950: #172554;
 }
-.modal-content {
-  position: relative; background: white; padding: 25px;
-  border-radius: 12px; max-width: 100%; max-height: 90dvh;
-  display: block; /* MUY IMPORTANTE: Permite el scroll natural sin romperse */
-  overflow-y: auto; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2);
-}
-.form-modal { padding: 25px; }
-.modal-image { max-width: 100%; max-height: 85dvh; object-fit: contain; border-radius: 4px; }
-.modal-close {
-  position: absolute; top: 15px; right: 15px;
-  background: #ef4444; color: white; border: none; border-radius: 50%;
-  width: 32px; height: 32px; font-size: 14px; font-weight: bold;
-  cursor: pointer; display: flex; justify-content: center; align-items: center;
-  box-shadow: 0 4px 6px rgba(0,0,0,0.3); transition: transform 0.2s; z-index: 10;
-}
-.modal-close:hover { transform: scale(1.1); background: #dc2626; }
-.thumbnail-link { border: none; cursor: pointer; background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: bold; text-decoration: none; display: inline-block; white-space: nowrap;}
-.thumbnail-link:hover { background: #bae6fd; }
 
-/* =========================================
-   COMPORTAMIENTOS MÓVILES Y TABLAS TARJETAS
-   ========================================= */
-@media (max-width: 768px) {
-  .hidden-mobile { display: none; }
-  .show-only-mobile { display: block; }
+/* ==========================================================================
+   Dual Theme Semantic Tokens
+   - Light: Modo Claro ejecutivo (default fallback / selector Claro)
+   - Dark:  Grafito Corporativo (default inicial en HTML/uiStore)
+   ========================================================================== */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --wms-bg: #f3f5f8;
+  --wms-chrome: #ffffff;
+  --wms-chrome-blur: rgba(255, 255, 255, 0.92);
+  --wms-surface: #ffffff;
+  --wms-surface-2: #f8fafc;
+  --wms-surface-3: #f1f5f9;
+  --wms-surface-inset: #ffffff;
+  --wms-border: #e2e8f0;
+  --wms-border-strong: #cbd5e1;
+  --wms-divider: #e9eef5;
+  --wms-text: #0f172a;
+  --wms-text-secondary: #334155;
+  --wms-text-muted: #64748b;
+  --wms-text-subtle: #94a3b8;
+  --wms-accent: #3b5bdb;
+  --wms-accent-hover: #364fc7;
+  --wms-accent-soft: rgba(59, 91, 219, 0.08);
+  --wms-accent-soft-hover: rgba(59, 91, 219, 0.14);
+  --wms-accent-border: rgba(59, 91, 219, 0.28);
+  --wms-accent-text: #2b4acb;
+  --wms-combo-bg: #ffffff;
+  --wms-combo-header: #f4f7fc;
+  --wms-combo-inner: #f8fafc;
+  --wms-combo-border: rgba(59, 91, 219, 0.36);
+  --wms-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --wms-shadow-popover: 0 12px 32px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
 
-  /* 1. Transformar tablas extensas en Tarjetas Apiladas */
-  .mobile-card-table thead { display: none; }
-  .mobile-card-table tr {
-    display: block; background: white; border: 1px solid #cbd5e1;
-    border-radius: 8px; margin-bottom: 12px; padding: 10px;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-  }
-  .mobile-card-table td {
-    display: flex; justify-content: space-between; align-items: center;
-    border: none; padding: 8px 0; border-bottom: 1px dashed #e2e8f0;
-    text-align: right;
-  }
-  .mobile-card-table td:last-child { border-bottom: none; }
-  .mobile-card-table td::before {
-    content: attr(data-label); font-weight: 600; color: #64748b;
-    margin-right: 15px; text-align: left; font-size: 13px;
+[data-theme="dark"] {
+  color-scheme: dark;
+  --wms-bg: #0d1117;
+  --wms-chrome: #11161f;
+  --wms-chrome-blur: rgba(17, 22, 31, 0.9);
+  --wms-surface: #151b26;
+  --wms-surface-2: #1b2331;
+  --wms-surface-3: #222b3b;
+  --wms-surface-inset: #0f141c;
+  --wms-border: rgba(148, 163, 184, 0.14);
+  --wms-border-strong: rgba(148, 163, 184, 0.24);
+  --wms-divider: rgba(148, 163, 184, 0.11);
+  --wms-text: #f1f5f9;
+  --wms-text-secondary: #cbd5e1;
+  --wms-text-muted: #94a3b8;
+  --wms-text-subtle: #64748b;
+  --wms-accent: #4c6ef5;
+  --wms-accent-hover: #5c7cfa;
+  --wms-accent-soft: rgba(76, 110, 245, 0.14);
+  --wms-accent-soft-hover: rgba(76, 110, 245, 0.22);
+  --wms-accent-border: rgba(92, 124, 250, 0.34);
+  --wms-accent-text: #91a7ff;
+  --wms-combo-bg: #151b26;
+  --wms-combo-header: #1a2334;
+  --wms-combo-inner: #121822;
+  --wms-combo-border: rgba(92, 124, 250, 0.4);
+  --wms-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 14px rgba(0, 0, 0, 0.16);
+  --wms-shadow-popover: 0 16px 40px -6px rgba(0, 0, 0, 0.55);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    touch-action: pan-x pan-y;
+    background-color: var(--wms-bg);
+    color: var(--wms-text);
   }
 
-  /* 2. Modales tipo "Bottom-Sheet" (Deslizan desde abajo ocupando 100%) */
-  .modal-overlay { align-items: flex-end; padding: 0; }
-
-  .modal-content, .form-modal {
-    align-self: flex-end;
-    border-radius: 20px 20px 0 0 !important;
-    max-height: 85dvh !important; /* dVH evita que se esconda bajo el navegador */
-    height: auto;
-    width: 100% !important;
-    padding: 25px 20px 80px 20px !important; /* Espacio extra gigante abajo para garantizar que el botón se vea */
+  body {
     margin: 0;
-    animation: slideUp 0.3s ease-out;
-    overflow-y: auto !important; /* Fuerza el scroll */
+    min-height: 100dvh;
+    touch-action: pan-x pan-y;
+    background-color: var(--wms-bg);
+    color: var(--wms-text);
+    -webkit-font-smoothing: antialiased;
   }
 
-  @keyframes slideUp {
-    from { transform: translateY(100%); }
-    to { transform: translateY(0); }
+  button,
+  [role="button"],
+  a {
+    cursor: pointer;
+    touch-action: manipulation;
   }
-  .modal-close { top: 15px; right: 15px; z-index: 10; }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px; /* Evita zoom automático en iOS Safari al enfocar inputs */
+  }
+
+  @media (min-width: 768px) {
+    input,
+    select,
+    textarea {
+      font-size: 14px;
+    }
+  }
 }
 
-@media (max-width: 500px) {
-  .card { padding: 15px; }
-  .factura-info { padding: 15px; }
-  .profile-header { justify-content: center; text-align: center; }
-  .profile-tags { justify-content: center; }
-  .modal-close { top: -10px; right: -10px; width: 30px; height: 30px; font-size: 14px; }
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+/* Transiciones globales */
+.fade-in {
+  animation: fadeIn 0.2s ease-out both;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.slide-up-enter-active,
+.slide-up-leave-active {
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.slide-up-enter-from,
+.slide-up-leave-to {
+  opacity: 0;
+  transform: translateY(20px);
+}
+
+@media (min-width: 768px) {
+  .slide-up-enter-from,
+  .slide-up-leave-to {
+    transform: scale(0.97);
+  }
+}
+
+/* Componentes semánticos adaptables (dentro de @layer components para permitir overrides tipo pl-10, text-center, etc.) */
+@layer components {
+  .wms-input {
+    @apply w-full rounded-xl px-3.5 py-2.5 transition-colors focus:outline-none focus:ring-3 disabled:opacity-60;
+    border: 1px solid var(--wms-border-strong);
+    background-color: var(--wms-surface-inset);
+    color: var(--wms-text);
+  }
+  .wms-input::placeholder {
+    color: var(--wms-text-subtle);
+  }
+  .wms-input:focus {
+    border-color: var(--wms-accent);
+    box-shadow: 0 0 0 3px var(--wms-accent-soft);
+  }
+  .wms-input:disabled {
+    background-color: var(--wms-surface-2);
+    color: var(--wms-text-muted);
+  }
+
+  .wms-input-sm {
+    @apply w-full rounded-lg px-2.5 py-1.5 text-sm transition-colors focus:outline-none focus:ring-2 disabled:opacity-60;
+    border: 1px solid var(--wms-border-strong);
+    background-color: var(--wms-surface-inset);
+    color: var(--wms-text);
+  }
+  .wms-input-sm::placeholder {
+    color: var(--wms-text-subtle);
+  }
+  .wms-input-sm:focus {
+    border-color: var(--wms-accent);
+    box-shadow: 0 0 0 2px var(--wms-accent-soft);
+  }
+  .wms-input-sm:disabled {
+    background-color: var(--wms-surface-2);
+    color: var(--wms-text-muted);
+  }
+
+  .wms-label {
+    @apply mb-1.5 block text-xs font-bold uppercase tracking-wide;
+    color: var(--wms-text-muted);
+  }
+
+  .wms-card {
+    @apply rounded-2xl;
+    border: 1px solid var(--wms-border);
+    background-color: var(--wms-surface);
+    box-shadow: var(--wms-shadow-card);
+  }
+
+  .wms-subcard {
+    @apply rounded-xl;
+    border: 1px solid var(--wms-border);
+    background-color: var(--wms-surface-2);
+  }
+
+  .wms-popover {
+    @apply rounded-xl;
+    border: 1px solid var(--wms-border-strong);
+    background-color: var(--wms-surface);
+    box-shadow: var(--wms-shadow-popover);
+  }
+
+  .wms-thead {
+    @apply text-[11px] font-bold uppercase tracking-wider;
+    background-color: var(--wms-surface-2);
+    color: var(--wms-text-muted);
+  }
+
+  .wms-divider {
+    border-color: var(--wms-divider);
+  }
+
+  .wms-divide-y > :not(:last-child) {
+    border-bottom: 1px solid var(--wms-divider);
+  }
+
+  .wms-row-hover {
+    @apply transition-colors;
+  }
+  .wms-row-hover:hover {
+    background-color: var(--wms-surface-3);
+  }
+
+  .wms-text {
+    color: var(--wms-text);
+  }
+
+  .wms-text-secondary {
+    color: var(--wms-text-secondary);
+  }
+
+  .wms-text-muted {
+    color: var(--wms-text-muted);
+  }
+
+  .wms-text-subtle {
+    color: var(--wms-text-subtle);
+  }
+
+  .wms-link {
+    color: var(--wms-accent-text);
+    @apply font-bold transition-colors;
+  }
+  .wms-link:hover {
+    color: var(--wms-accent);
+  }
+
+  .wms-pill-accent {
+    background-color: var(--wms-accent-soft);
+    border: 1px solid var(--wms-accent-border);
+    color: var(--wms-accent-text);
+  }
+
+  .wms-stat-box {
+    @apply rounded-xl px-3 py-2;
+    background-color: var(--wms-surface-2);
+    border: 1px solid var(--wms-border);
+  }
+
+  /* TarjetaFactura combo unificado (factura + sus items en un mismo bloque azul acero) */
+  .wms-invoice-card {
+    @apply rounded-2xl overflow-hidden;
+    background-color: var(--wms-combo-bg);
+    border: 1.5px solid var(--wms-combo-border);
+    box-shadow: var(--wms-shadow-card);
+  }
+
+  .wms-invoice-header {
+    background-color: var(--wms-combo-header);
+    border-bottom: 1px solid var(--wms-combo-border);
+  }
+
+  .wms-invoice-items {
+    @apply rounded-xl overflow-hidden;
+    border: 1.5px solid var(--wms-combo-border);
+    background-color: var(--wms-combo-inner);
+  }
+
+  .wms-btn-export {
+    @apply inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0;
+    background-color: var(--wms-surface-2);
+    border: 1px solid var(--wms-border-strong);
+    color: var(--wms-text);
+  }
+  .wms-btn-export:hover {
+    background-color: var(--wms-surface-3);
+  }
 }

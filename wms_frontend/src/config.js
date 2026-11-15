@@ -1,8 +1,25 @@
 const envUrl = import.meta.env.VITE_API_URL;
 
-// En desarrollo se usan URLs relativas para que el proxy de Vite mantenga
-// frontend y API en el mismo origen (necesario para cookies SameSite=Lax).
-// En build se conserva el default histórico salvo que VITE_API_URL lo cambie.
-export const API_URL = envUrl ?? (import.meta.env.DEV ? '' : 'http://127.0.0.1:8000');
+// Por defecto se usan URLs relativas ('') para que funcionen tanto detrás del
+// proxy de Vite en desarrollo como tras Caddy en producción.
+export const API_URL = envUrl ?? '';
 
-export const VISTAS = ['facturas', 'inventario', 'clientes', 'contenedores', 'despachos', 'legacy', 'usuarios'];
+export const VISTAS = [
+  'facturas',
+  'contenedores',
+  'clientes',
+  'despachos',
+  'legacy',
+  'usuarios'
+];
+
+export const ESTADOS_FACTURA = [
+  'En Tránsito',
+  'Por Confirmar',
+  'Llegada Parcial',
+  'No Recibido',
+  'Recibida',
+  'En Carga',
+  'Despacho Parcial',
+  'Entregado'
+];

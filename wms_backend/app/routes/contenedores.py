@@ -66,6 +66,23 @@ def obtener_contenedores(
         contenedores = query.offset(skip).limit(limite).all()
     else:
         contenedores = query.all()
+    huerfanas_por_contenedor = {}
+    if contenedores and not es_usuario_tenant(current_user):
+        cont_ids = [c.id for c in contenedores]
+        filas_h = (
+            db.query(
+                FotoComprobanteHuerfana.contenedor_id,
+                func.count(FotoComprobanteHuerfana.id),
+            )
+            .filter(
+                FotoComprobanteHuerfana.contenedor_id.in_(cont_ids),
+                FotoComprobanteHuerfana.factura_asignada_id.is_(None),
+            )
+            .group_by(FotoComprobanteHuerfana.contenedor_id)
+            .all()
+        )
+        huerfanas_por_contenedor = {cid: total_h for cid, total_h in filas_h}
+
     resultado = []
     for c in contenedores:
         facturas_visibles = [f for f in c.facturas if factura_pertenece_a_tenant(f, current_user)]
@@ -75,8 +92,10 @@ def obtener_contenedores(
             "serial": c.serial,
             "estado": c.estado,
             "total_facturas": len(facturas_visibles),
-            "total_bultos": sum(f.cantidad_esperada for f in facturas_visibles),
-            "total_cbm": round(sum((f.cbm_total or 0) for f in facturas_visibles), 3)
+            "total_bultos": sum((f.cantidad_esperada or 0) for f in facturas_visibles),
+            "total_recibidas": sum((f.cantidad_recibida or 0) for f in facturas_visibles),
+            "total_cbm": round(sum((f.cbm_total or 0) for f in facturas_visibles), 3),
+            "huerfanas_count": huerfanas_por_contenedor.get(c.id, 0),
         })
     if limite > 0:
         return {"items": resultado, "total": total, "skip": skip, "limit": limite}
@@ -134,6 +153,18 @@ def obtener_detalle_contenedor(
     ver_foto_it = permisos.get("ver_foto_item", False)
     ver_firmas = permisos.get("ver_firmas", False)
 
+    huerfanas_count = 0
+    if not es_usuario_tenant(current_user):
+        huerfanas_count = (
+            db.query(func.count(FotoComprobanteHuerfana.id))
+            .filter(
+                FotoComprobanteHuerfana.contenedor_id == c.id,
+                FotoComprobanteHuerfana.factura_asignada_id.is_(None),
+            )
+            .scalar()
+            or 0
+        )
+
     facturas_visibles = [f for f in c.facturas if factura_pertenece_a_tenant(f, current_user)]
 
     facturas = [{
@@ -156,6 +187,7 @@ def obtener_detalle_contenedor(
         "items": [{
             "id": item.id,
             "cantidad": item.cantidad,
+            "cantidad_recibida": getattr(item, "cantidad_recibida", 0) or 0,
             "descripcion_traducida": item.descripcion_traducida,
             "descripcion_original": item.descripcion_original,
             "medidas_caja": item.medidas_caja,
@@ -173,8 +205,10 @@ def obtener_detalle_contenedor(
             "serial": c.serial,
             "estado": c.estado,
             "total_facturas": len(facturas),
-            "total_bultos": sum(f["cantidad_esperada"] for f in facturas),
-            "total_cbm": round(sum(f["cbm_total"] for f in facturas), 3)
+            "total_bultos": sum((f["cantidad_esperada"] or 0) for f in facturas),
+            "total_recibidas": sum((f["cantidad_recibida"] or 0) for f in facturas),
+            "total_cbm": round(sum((f["cbm_total"] or 0) for f in facturas), 3),
+            "huerfanas_count": huerfanas_count,
         },
         "facturas": facturas
     }

@@ -1,333 +1,359 @@
-import { defineStore } from 'pinia';
-import axios from 'axios';
-import { API_URL } from '../config';
+import { defineStore } from 'pinia'
+import { facturasService } from '../services/facturasService'
+import { clientesService } from '../services/clientesService'
+import { contenedoresService } from '../services/contenedoresService'
+import { despachosService } from '../services/despachosService'
 
-const POR_PAGINA = 20;
+const MAX_FACTURA_CACHE = 150
 
-// El resumen de contenedores se muestra en tablas separadas por prefijo.
-const GRUPOS_CONTENEDORES = ['1', '2', 'otros'];
-
-const fechaHoyISO = () => {
-  const hoy = new Date();
-  return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
-};
-
-const respuestaPaginada = (data, limite) => {
-  if (Array.isArray(data)) {
-    return { items: data, total: data.length, skip: 0, limit: data.length || limite };
-  }
+function crearEstadoGrupoContenedor() {
   return {
-    items: data.items || [],
-    total: Number(data.total) || 0,
-    skip: Number(data.skip) || 0,
-    limit: Number(data.limit) || limite
-  };
-};
-
-const paramsBusqueda = (filtros) => ({
-  q: filtros.q || undefined,
-  estado: filtros.estado || undefined,
-  contenedor: filtros.contenedor || undefined,
-  cliente: filtros.cliente || undefined
-});
+    items: [],
+    total: 0,
+    skip: 0,
+    limit: 30,
+    loaded: false,
+    loading: false,
+    q: '',
+  }
+}
 
 export const useDataStore = defineStore('data', {
   state: () => ({
     facturas: [],
     facturasTotal: 0,
-    facturasPagina: 1,
-    facturasPorPagina: POR_PAGINA,
-    facturasFiltros: { q: '', estado: '', contenedor: '', cliente: '' },
-    facturasOpciones: [],
-    facturasClientesOpciones: [],
-    cargandoFacturas: false,
-    facturasCargadas: false,
-    facturasSeq: 0,
+    facturasSkip: 0,
+    facturasLimit: 40,
+    facturasLoaded: false,
+    facturasLoading: false,
+    facturasFiltros: {
+      q: '',
+      estado: '',
+      contenedor: '',
+      cliente: '',
+    },
 
     clientes: [],
     clientesTotal: 0,
-    clientesPagina: 1,
-    clientesPorPagina: POR_PAGINA,
-    clientesFiltros: { q: '' },
-    cargandoClientes: false,
-    clientesCargadas: false,
-    clientesSeq: 0,
+    clientesSkip: 0,
+    clientesLimit: 50,
+    clientesLoaded: false,
+    clientesLoading: false,
+    clientesQ: '',
 
-    contenedores: { '1': [], '2': [], otros: [] },
-    contenedoresTotal: { '1': 0, '2': 0, otros: 0 },
-    contenedoresPagina: { '1': 1, '2': 1, otros: 1 },
-    contenedoresPorPagina: POR_PAGINA,
-    contenedoresFiltros: { q: '' },
-    contenedoresOpciones: [],
-    cargandoContenedores: false,
-    contenedoresCargados: false,
-    contenedoresSeq: { '1': 0, '2': 0, otros: 0 },
+    contenedores: {
+      1: crearEstadoGrupoContenedor(),
+      2: crearEstadoGrupoContenedor(),
+      otros: crearEstadoGrupoContenedor(),
+    },
 
     historial: [],
     historialTotal: 0,
-    historialPagina: 1,
-    historialPorPagina: POR_PAGINA,
-    historialFiltros: { q: '', fecha: fechaHoyISO() },
-    cargandoHistorial: false,
-    historialCargado: false,
-    historialSeq: 0,
+    historialSkip: 0,
+    historialLimit: 30,
+    historialLoaded: false,
+    historialLoading: false,
+    historialQ: '',
+    historialFecha: '',
 
     choferes: [],
-    facturaCache: {}
+    choferesLoaded: false,
+    choferesLoading: false,
+
+    opcionesFacturas: {
+      contenedores: [],
+      clientes: [],
+      loaded: false,
+    },
+    opcionesContenedores: [],
+    opcionesContenedoresLoaded: false,
+
+    facturaCache: {},
+    facturaCacheOrder: [],
+
+    _seqFacturas: 0,
+    _seqClientes: 0,
+    _seqContenedores: { 1: 0, 2: 0, otros: 0 },
+    _seqHistorial: 0,
   }),
 
   actions: {
-    async cargarFacturas({ page, limit, q, estado, contenedor, cliente } = {}) {
-      const pagina = page ?? this.facturasPagina;
-      const tamano = limit ?? this.facturasPorPagina;
-      const filtros = {
-        q: q ?? this.facturasFiltros.q,
-        estado: estado ?? this.facturasFiltros.estado,
-        contenedor: contenedor ?? this.facturasFiltros.contenedor,
-        cliente: cliente ?? this.facturasFiltros.cliente
-      };
-      const seq = ++this.facturasSeq;
-      this.cargandoFacturas = true;
+    async cargarFacturas(opciones = {}) {
+      const skip = opciones.skip ?? this.facturasSkip
+      const limit = opciones.limit ?? this.facturasLimit
+      const q = opciones.q !== undefined ? opciones.q : this.facturasFiltros.q
+      const estado = opciones.estado !== undefined ? opciones.estado : this.facturasFiltros.estado
+      const contenedor = opciones.contenedor !== undefined ? opciones.contenedor : this.facturasFiltros.contenedor
+      const cliente = opciones.cliente !== undefined ? opciones.cliente : this.facturasFiltros.cliente
+
+      this.facturasFiltros = { q, estado, contenedor, cliente }
+      this.facturasSkip = skip
+      this.facturasLimit = limit
+      this.facturasLoading = true
+      const seq = ++this._seqFacturas
+
       try {
-        const { data } = await axios.get(`${API_URL}/api/inventario/facturas`, {
-          params: {
-            skip: (pagina - 1) * tamano,
-            limit: tamano,
-            ...paramsBusqueda(filtros)
-          }
-        });
-        if (seq !== this.facturasSeq) return null;
+        const params = { skip, limit }
+        if (q?.trim()) params.q = q.trim()
+        if (estado) params.estado = estado
+        if (contenedor) params.contenedor = contenedor
+        if (cliente) params.cliente = cliente
 
-        const { items, total, limit: limite } = respuestaPaginada(data, tamano);
-        this.facturas = items;
-        this.facturasTotal = total;
-        this.facturasPagina = pagina;
-        this.facturasPorPagina = limite;
-        this.facturasFiltros = filtros;
-        this.facturasCargadas = true;
-        items.forEach((factura) => { this.facturaCache[factura.id] = factura; });
+        const res = await facturasService.listar(params)
+        if (seq !== this._seqFacturas) return null
 
-        if (items.length === 0 && total > 0 && pagina > 1) {
-          return await this.cargarFacturas({ page: pagina - 1, limit: tamano, ...filtros });
-        }
-        return items;
-      } catch (error) {
-        if (seq === this.facturasSeq) {
-          this.facturas = [];
-          this.facturasTotal = 0;
-          this.facturasCargadas = false;
-        }
-        throw error;
+        this.facturas = res?.items || []
+        this.facturasTotal = res?.total ?? this.facturas.length
+        this.facturasSkip = res?.skip ?? skip
+        this.facturasLimit = res?.limit ?? limit
+        this.facturasLoaded = true
+        return res
       } finally {
-        if (seq === this.facturasSeq) this.cargandoFacturas = false;
+        if (seq === this._seqFacturas) {
+          this.facturasLoading = false
+        }
       }
     },
 
-    async cargarClientes({ page, limit, q } = {}) {
-      const pagina = page ?? this.clientesPagina;
-      const tamano = limit ?? this.clientesPorPagina;
-      const filtros = { q: q ?? this.clientesFiltros.q };
-      const seq = ++this.clientesSeq;
-      this.cargandoClientes = true;
+    async cargarClientes(opciones = {}) {
+      const skip = opciones.skip ?? this.clientesSkip
+      const limit = opciones.limit ?? this.clientesLimit
+      const q = opciones.q !== undefined ? opciones.q : this.clientesQ
+
+      this.clientesQ = q
+      this.clientesSkip = skip
+      this.clientesLimit = limit
+      this.clientesLoading = true
+      const seq = ++this._seqClientes
+
       try {
-        const { data } = await axios.get(`${API_URL}/api/inventario/clientes`, {
-          params: { skip: (pagina - 1) * tamano, limit: tamano, q: filtros.q || undefined }
-        });
-        if (seq !== this.clientesSeq) return null;
+        const params = { skip, limit }
+        if (q?.trim()) params.q = q.trim()
 
-        const { items, total, limit: limite } = respuestaPaginada(data, tamano);
-        this.clientes = items;
-        this.clientesTotal = total;
-        this.clientesPagina = pagina;
-        this.clientesPorPagina = limite;
-        this.clientesFiltros = filtros;
-        this.clientesCargadas = true;
+        const res = await clientesService.listar(params)
+        if (seq !== this._seqClientes) return null
 
-        if (items.length === 0 && total > 0 && pagina > 1) {
-          return await this.cargarClientes({ page: pagina - 1, limit: tamano, ...filtros });
-        }
-        return items;
-      } catch (error) {
-        if (seq === this.clientesSeq) {
-          this.clientes = [];
-          this.clientesTotal = 0;
-          this.clientesCargadas = false;
-        }
-        throw error;
+        this.clientes = res?.items || []
+        this.clientesTotal = res?.total ?? this.clientes.length
+        this.clientesSkip = res?.skip ?? skip
+        this.clientesLimit = res?.limit ?? limit
+        this.clientesLoaded = true
+        return res
       } finally {
-        if (seq === this.clientesSeq) this.cargandoClientes = false;
+        if (seq === this._seqClientes) {
+          this.clientesLoading = false
+        }
       }
     },
 
-    async cargarContenedores({ page, limit, q, grupo } = {}) {
-      const grupos = grupo ? [grupo] : GRUPOS_CONTENEDORES;
-      const tamano = limit ?? this.contenedoresPorPagina;
-      const filtros = { q: q ?? this.contenedoresFiltros.q };
-      this.contenedoresFiltros = filtros;
-      this.cargandoContenedores = true;
+    async cargarContenedores(grupo = '1', opciones = {}) {
+      const claveGrupo = ['1', '2', 'otros'].includes(String(grupo)) ? String(grupo) : 'otros'
+      const estadoGrupo = this.contenedores[claveGrupo]
+      const skip = opciones.skip ?? estadoGrupo.skip
+      const limit = opciones.limit ?? estadoGrupo.limit
+      const q = opciones.q !== undefined ? opciones.q : estadoGrupo.q
+
+      estadoGrupo.q = q
+      estadoGrupo.skip = skip
+      estadoGrupo.limit = limit
+      estadoGrupo.loading = true
+      const seq = ++this._seqContenedores[claveGrupo]
+
       try {
-        const resultados = await Promise.all(
-          grupos.map((clave) => this._cargarGrupoContenedores(clave, { page, limit: tamano, q: filtros.q }))
-        );
-        this.contenedoresCargados = true;
-        return grupo ? resultados[0] : resultados;
-      } catch (error) {
-        this.contenedoresCargados = false;
-        throw error;
+        const params = { grupo: claveGrupo, skip, limit }
+        if (q?.trim()) params.q = q.trim()
+
+        const res = await contenedoresService.listar(params)
+        if (seq !== this._seqContenedores[claveGrupo]) return null
+
+        estadoGrupo.items = res?.items || []
+        estadoGrupo.total = res?.total ?? estadoGrupo.items.length
+        estadoGrupo.skip = res?.skip ?? skip
+        estadoGrupo.limit = res?.limit ?? limit
+        estadoGrupo.loaded = true
+        return res
       } finally {
-        this.cargandoContenedores = false;
+        if (seq === this._seqContenedores[claveGrupo]) {
+          estadoGrupo.loading = false
+        }
       }
     },
 
-    async _cargarGrupoContenedores(grupo, { page, limit, q }) {
-      const pagina = page ?? this.contenedoresPagina[grupo] ?? 1;
-      const tamano = limit ?? this.contenedoresPorPagina;
-      const seq = ++this.contenedoresSeq[grupo];
+    async cargarHistorial(opciones = {}) {
+      const skip = opciones.skip ?? this.historialSkip
+      const limit = opciones.limit ?? this.historialLimit
+      const q = opciones.q !== undefined ? opciones.q : this.historialQ
+      const fecha = opciones.fecha !== undefined ? opciones.fecha : this.historialFecha
+
+      this.historialQ = q
+      this.historialFecha = fecha
+      this.historialSkip = skip
+      this.historialLimit = limit
+      this.historialLoading = true
+      const seq = ++this._seqHistorial
+
       try {
-        const { data } = await axios.get(`${API_URL}/api/inventario/contenedores`, {
-          params: {
-            grupo,
-            skip: (pagina - 1) * tamano,
-            limit: tamano,
-            q: q || undefined
-          }
-        });
-        if (seq !== this.contenedoresSeq[grupo]) return null;
+        const params = { skip, limit }
+        if (q?.trim()) params.q = q.trim()
+        if (fecha) params.fecha = fecha
 
-        const { items, total, limit: limite } = respuestaPaginada(data, tamano);
-        this.contenedores[grupo] = items;
-        this.contenedoresTotal[grupo] = total;
-        this.contenedoresPagina[grupo] = pagina;
-        this.contenedoresPorPagina = limite;
+        const res = await despachosService.listarHistorial(params)
+        if (seq !== this._seqHistorial) return null
 
-        if (items.length === 0 && total > 0 && pagina > 1) {
-          return await this._cargarGrupoContenedores(grupo, { page: pagina - 1, limit: tamano, q });
-        }
-        return items;
-      } catch (error) {
-        if (seq === this.contenedoresSeq[grupo]) {
-          this.contenedores[grupo] = [];
-          this.contenedoresTotal[grupo] = 0;
-        }
-        throw error;
-      }
-    },
-
-    actualizarFechaHistorial(fecha) {
-      this.historialFiltros = { ...this.historialFiltros, fecha };
-    },
-
-    async cargarHistorial({ page, limit, q, fecha } = {}) {
-      const pagina = page ?? this.historialPagina;
-      const tamano = limit ?? this.historialPorPagina;
-      const filtros = {
-        q: q ?? this.historialFiltros.q,
-        fecha: fecha ?? this.historialFiltros.fecha
-      };
-      const seq = ++this.historialSeq;
-      // Sincroniza los filtros antes de la petición: si otro consumidor
-      // recarga el historial sin parámetros mientras esta carga está en
-      // vuelo, debe usar el filtro nuevo y no el anterior.
-      this.historialFiltros = filtros;
-      this.cargandoHistorial = true;
-      try {
-        const { data } = await axios.get(`${API_URL}/api/despachos/historial`, {
-          params: {
-            skip: (pagina - 1) * tamano,
-            limit: tamano,
-            q: filtros.q || undefined,
-            fecha: filtros.fecha || undefined
-          }
-        });
-        if (seq !== this.historialSeq) return null;
-
-        const { items, total, limit: limite } = respuestaPaginada(data, tamano);
-        this.historial = items;
-        this.historialTotal = total;
-        this.historialPagina = pagina;
-        this.historialPorPagina = limite;
-        this.historialCargado = true;
-
-        if (items.length === 0 && total > 0 && pagina > 1) {
-          return await this.cargarHistorial({ page: pagina - 1, limit: tamano, ...filtros });
-        }
-        return items;
-      } catch (error) {
-        if (seq === this.historialSeq) {
-          this.historial = [];
-          this.historialTotal = 0;
-          this.historialCargado = false;
-        }
-        throw error;
+        this.historial = res?.items || []
+        this.historialTotal = res?.total ?? this.historial.length
+        this.historialSkip = res?.skip ?? skip
+        this.historialLimit = res?.limit ?? limit
+        this.historialLoaded = true
+        return res
       } finally {
-        if (seq === this.historialSeq) this.cargandoHistorial = false;
+        if (seq === this._seqHistorial) {
+          this.historialLoading = false
+        }
       }
     },
 
-    async cargarChoferes() {
-      const { data } = await axios.get(`${API_URL}/api/despachos/choferes`);
-      this.choferes = data;
-      return data;
+    actualizarFechaHistorial(codigoOrFecha, nuevaFecha) {
+      const fecha = nuevaFecha !== undefined ? nuevaFecha : codigoOrFecha
+      if (fecha !== undefined) {
+        this.historialFecha = fecha
+      }
+      if (nuevaFecha !== undefined && codigoOrFecha) {
+        const item = this.historial.find(
+          (d) => d.codigo === codigoOrFecha || d.codigo_despacho === codigoOrFecha,
+        )
+        if (item && nuevaFecha) {
+          item.fecha = nuevaFecha
+        }
+      }
     },
 
-    async cargarDespachos(params = {}) {
-      const [choferes, historial] = await Promise.all([
-        this.cargarChoferes(),
-        this.cargarHistorial(params)
-      ]);
-      return { choferes, historial };
+    async cargarChoferes(forzar = false) {
+      if (this.choferesLoaded && !forzar) return this.choferes
+      this.choferesLoading = true
+      try {
+        const data = await despachosService.listarChoferes()
+        this.choferes = Array.isArray(data) ? data : []
+        this.choferesLoaded = true
+        return this.choferes
+      } finally {
+        this.choferesLoading = false
+      }
     },
 
-    async cargarOpcionesFacturas() {
-      const { data } = await axios.get(`${API_URL}/api/inventario/facturas/opciones`);
-      this.facturasOpciones = data.contenedores || [];
-      this.facturasClientesOpciones = data.clientes || [];
-      return this.facturasOpciones;
+    async cargarDespachos(forzar = false) {
+      await Promise.all([
+        this.cargarChoferes(forzar),
+        this.cargarHistorial(forzar ? { skip: 0 } : {}),
+      ])
     },
 
-    async cargarOpcionesContenedores() {
-      const { data } = await axios.get(`${API_URL}/api/inventario/contenedores/opciones`);
-      this.contenedoresOpciones = data;
-      return data;
+    async cargarOpcionesFacturas(forzar = false) {
+      if (this.opcionesFacturas.loaded && !forzar) return this.opcionesFacturas
+      const data = await facturasService.obtenerOpciones()
+      this.opcionesFacturas = {
+        contenedores: data?.contenedores || [],
+        clientes: data?.clientes || [],
+        loaded: true,
+      }
+      return this.opcionesFacturas
     },
 
-    async buscarClientes(q, limit = 10) {
-      const { data } = await axios.get(`${API_URL}/api/inventario/clientes`, {
-        params: { q: (q || '').trim() || undefined, skip: 0, limit }
-      });
-      const { items } = respuestaPaginada(data, limit);
-      return items;
+    async cargarOpcionesContenedores(forzar = false) {
+      if (this.opcionesContenedoresLoaded && !forzar) return this.opcionesContenedores
+      const data = await contenedoresService.obtenerOpciones()
+      this.opcionesContenedores = Array.isArray(data) ? data : []
+      this.opcionesContenedoresLoaded = true
+      return this.opcionesContenedores
     },
 
-    async buscarFacturasDisponibles(q, limit = 20) {
-      const { data } = await axios.get(`${API_URL}/api/inventario/facturas`, {
-        params: { q: (q || '').trim() || undefined, skip: 0, limit, solo_disponibles: true }
-      });
-      const { items } = respuestaPaginada(data, limit);
-      return items;
+    async buscarClientes(q = '', limit = 30) {
+      const params = { skip: 0, limit }
+      if (q?.trim()) params.q = q.trim()
+      const res = await clientesService.listar(params)
+      return res?.items || []
     },
 
-    async buscarFacturasParaDespacho(q, limit = 20) {
-      const { data } = await axios.get(`${API_URL}/api/inventario/facturas`, {
-        params: { q: (q || '').trim() || undefined, skip: 0, limit, para_despacho: true }
-      });
-      const { items } = respuestaPaginada(data, limit);
-      return items;
+    async buscarFacturasDisponibles(q = '', limit = 50, extra = {}) {
+      const params = { skip: 0, limit, solo_disponibles: true, ...extra }
+      if (q?.trim()) params.q = q.trim()
+      const res = await facturasService.listar(params)
+      return res?.items || []
     },
 
-    async obtenerFactura(id, { forzar = false } = {}) {
-      if (!forzar && this.facturaCache[id]) return this.facturaCache[id];
-      const { data } = await axios.get(`${API_URL}/api/inventario/factura/${id}`);
-      this.facturaCache[id] = data;
-      return data;
+    async buscarFacturasParaDespacho(q = '', limit = 50) {
+      const params = { skip: 0, limit, para_despacho: true }
+      if (q?.trim()) params.q = q.trim()
+      const res = await facturasService.listar(params)
+      return res?.items || []
+    },
+
+    async obtenerFactura(id, forzar = false) {
+      if (!forzar && this.facturaCache[id]) {
+        return this.facturaCache[id]
+      }
+      const data = await facturasService.obtenerDetalle(id)
+      this._guardarEnCache(id, data)
+      return data
+    },
+
+    _guardarEnCache(id, data) {
+      if (!id || !data) return
+      this.facturaCache[id] = data
+      this.facturaCacheOrder = this.facturaCacheOrder.filter((k) => k !== id)
+      this.facturaCacheOrder.push(id)
+      if (this.facturaCacheOrder.length > MAX_FACTURA_CACHE) {
+        const oldest = this.facturaCacheOrder.shift()
+        if (oldest !== undefined) {
+          delete this.facturaCache[oldest]
+        }
+      }
     },
 
     invalidarFactura(id) {
-      delete this.facturaCache[id];
+      if (id === undefined || id === null) return
+      delete this.facturaCache[id]
+      this.facturaCacheOrder = this.facturaCacheOrder.filter((k) => k !== id)
     },
 
     limpiar() {
-      this.$reset();
-    }
-  }
-});
+      this.facturas = []
+      this.facturasTotal = 0
+      this.facturasSkip = 0
+      this.facturasLoaded = false
+      this.facturasLoading = false
+      this.facturasFiltros = { q: '', estado: '', contenedor: '', cliente: '' }
+
+      this.clientes = []
+      this.clientesTotal = 0
+      this.clientesSkip = 0
+      this.clientesLoaded = false
+      this.clientesLoading = false
+      this.clientesQ = ''
+
+      this.contenedores = {
+        1: crearEstadoGrupoContenedor(),
+        2: crearEstadoGrupoContenedor(),
+        otros: crearEstadoGrupoContenedor(),
+      }
+
+      this.historial = []
+      this.historialTotal = 0
+      this.historialSkip = 0
+      this.historialLoaded = false
+      this.historialLoading = false
+      this.historialQ = ''
+      this.historialFecha = ''
+
+      this.choferes = []
+      this.choferesLoaded = false
+      this.choferesLoading = false
+
+      this.opcionesFacturas = { contenedores: [], clientes: [], loaded: false }
+      this.opcionesContenedores = []
+      this.opcionesContenedoresLoaded = false
+      this.facturaCache = {}
+      this.facturaCacheOrder = []
+    },
+  },
+})

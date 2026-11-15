@@ -1,22 +1,10 @@
-import { defineStore } from 'pinia';
-import axios from 'axios';
-import { API_URL, VISTAS } from '../config';
+import { defineStore } from 'pinia'
+import { VISTAS } from '../config'
+import { authService } from '../services/authService'
+import { crearPermisosDefault } from '../composables/permisos'
 
-const LEGACY_KEYS = [
-  'wms_token',
-  'wms_refresh_token',
-  'wms_rol',
-  'wms_user',
-  'wms_codigo_cliente',
-  'wms_permisos'
-];
-
-const limpiarLegacy = () => {
-  LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
-};
-
-// Evita que el latido y el interceptor de 401 renueven a la vez.
-let promesaRefresco = null;
+let refreshPromise = null
+let bootstrapPromise = null
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
@@ -25,109 +13,172 @@ export const useAuthStore = defineStore('auth', {
     username: '',
     rol: '',
     codigoCliente: '',
-    permisos: {},
-    csrfToken: ''
+    puedeVerFirmas: false,
+    permisos: crearPermisosDefault(),
+    csrfToken: '',
   }),
 
   getters: {
     esAdmin: (state) => state.rol === 'admin',
-    tienePermiso: (state) => (clave) => state.rol === 'admin' || Boolean(state.permisos?.[clave]),
-    primeraVista: (state) => VISTAS.find(vista => state.rol === 'admin' || state.permisos?.[`mod_${vista}`]) || 'facturas'
+
+    tienePermiso: (state) => (permiso) => {
+      if (!state.autenticado) return false
+      if (state.rol === 'admin') return true
+      if (permiso === 'ver_firmas') {
+        return Boolean(state.puedeVerFirmas || state.permisos?.ver_firmas)
+      }
+      return Boolean(state.permisos?.[permiso])
+    },
+
+    primeraVista() {
+      for (const vista of VISTAS) {
+        if (vista === 'contenedores') {
+          if (this.tienePermiso('mod_contenedores') || this.tienePermiso('mod_inventario')) {
+            return 'contenedores'
+          }
+          continue
+        }
+        if (this.tienePermiso(`mod_${vista}`)) {
+          return vista
+        }
+      }
+      return 'facturas'
+    },
   },
 
   actions: {
     aplicarSesion(data) {
-      this.username = data.username || '';
-      this.rol = data.rol || '';
-      this.codigoCliente = data.codigo_cliente_asignado || '';
-      this.permisos = data.permisos || {};
-      this.csrfToken = data.csrf_token || this.csrfToken || '';
-      this.autenticado = true;
-      this.listo = true;
-      limpiarLegacy();
-    },
-
-    limpiar() {
-      this.autenticado = false;
-      this.username = '';
-      this.rol = '';
-      this.codigoCliente = '';
-      this.permisos = {};
-      this.csrfToken = '';
+      if (!data) return
+      this.autenticado = true
+      this.username = data.username || ''
+      this.rol = data.rol || ''
+      this.codigoCliente = data.codigo_cliente_asignado || ''
+      this.puedeVerFirmas = Boolean(data.puede_ver_firmas || data.permisos?.ver_firmas)
+      this.permisos = {
+        ...crearPermisosDefault(),
+        ...(data.permisos || {}),
+      }
+      if (data.csrf_token) {
+        this.csrfToken = data.csrf_token
+      }
+      this.listo = true
     },
 
     setSession(data) {
-      this.aplicarSesion(data);
+      this.aplicarSesion(data)
+    },
+
+    limpiar() {
+      this.autenticado = false
+      this.username = ''
+      this.rol = ''
+      this.codigoCliente = ''
+      this.puedeVerFirmas = false
+      this.permisos = crearPermisosDefault()
+      this.csrfToken = ''
+      this.listo = true
     },
 
     async cargarSesion() {
-      const { data } = await axios.get(`${API_URL}/api/auth/me`, { timeout: 10000 });
-      this.aplicarSesion(data);
-      return data;
+      try {
+        const data = await authService.me({ silencioso: true })
+        this.aplicarSesion(data)
+        return true
+      } catch (err) {
+        if (err?.response?.status === 401) {
+          const renovado = await this.refrescar()
+          if (renovado) {
+            try {
+              const data = await authService.me({ silencioso: true })
+              this.aplicarSesion(data)
+              return true
+            } catch (retryErr) {
+              if (retryErr?.response?.status === 401 || !this.autenticado) {
+                this.limpiar()
+              }
+              return false
+            }
+          }
+          this.limpiar()
+          return false
+        }
+        if (!this.autenticado) {
+          this.limpiar()
+        }
+        return this.autenticado
+      }
     },
 
     async comprobarSesion() {
-      // Comprueba validez sin tocar el estado: si el usuario cierra sesión
-      // mientras la petición está en vuelo, no se reabre la sesión local.
-      await axios.get(`${API_URL}/api/auth/me`, { timeout: 10000 });
-    },
-
-    async refrescar() {
-      if (!promesaRefresco) {
-        promesaRefresco = (async () => {
-          await axios.post(`${API_URL}/api/auth/refresh`, null, { timeout: 10000 });
-          return this.cargarSesion();
-        })().finally(() => {
-          promesaRefresco = null;
-        });
+      try {
+        const data = await authService.me({ silencioso: true })
+        this.aplicarSesion(data)
+        return true
+      } catch (err) {
+        if (err?.response?.status === 401) {
+          const renovado = await this.refrescar()
+          if (renovado) {
+            const data = await authService.me({ silencioso: true })
+            this.aplicarSesion(data)
+            return true
+          }
+          this.limpiar()
+        }
+        throw err
       }
-      return promesaRefresco;
     },
 
     async bootstrap() {
-      try {
-        // Abrir la app renueva la sesión: la ventana de inactividad empieza a
-        // contar desde esta visita.
-        await this.refrescar();
-      } catch (error) {
-        if (error.response?.status === 401) {
-          // El refresh venció (o falta): no hay forma de prolongar la sesión.
-          this.limpiar();
-        } else {
-          // Error de red/servidor: se intenta reconstruir con el access token
-          // que todavía pueda estar vigente.
-          try {
-            await this.cargarSesion();
-          } catch {
-            this.limpiar();
-          }
+      if (this.listo) return this.autenticado
+      if (bootstrapPromise) return bootstrapPromise
+      bootstrapPromise = (async () => {
+        try {
+          return await this.cargarSesion()
+        } finally {
+          bootstrapPromise = null
         }
-      } finally {
-        this.listo = true;
-        limpiarLegacy();
-      }
+      })()
+      return bootstrapPromise
+    },
+
+    async refrescar() {
+      if (refreshPromise) return refreshPromise
+      refreshPromise = (async () => {
+        try {
+          const data = await authService.refresh({ silencioso: true })
+          if (data?.csrf_token) {
+            this.csrfToken = data.csrf_token
+          }
+          if (data?.permisos) {
+            this.permisos = {
+              ...crearPermisosDefault(),
+              ...data.permisos,
+            }
+            this.puedeVerFirmas = Boolean(data.permisos.ver_firmas ?? this.puedeVerFirmas)
+          }
+          this.autenticado = true
+          this.listo = true
+          return true
+        } catch (err) {
+          if (err?.response?.status === 401) {
+            this.limpiar()
+          }
+          return false
+        } finally {
+          refreshPromise = null
+        }
+      })()
+      return refreshPromise
     },
 
     async logout() {
       try {
-        // Si hay una renovación en vuelo, se espera para que el logout borre
-        // las cookies después de la rotación y no queden válidas.
-        if (promesaRefresco) {
-          try {
-            await promesaRefresco;
-          } catch {
-            // La renovación falló; el logout continúa igualmente.
-          }
-        }
-        await axios.post(`${API_URL}/api/auth/logout`, null, {
-          headers: this.csrfToken ? { 'X-CSRF-Token': this.csrfToken } : {}
-        });
+        await authService.logout()
       } catch {
-        // Aunque falle la red, la sesión local se limpia.
+        // Limpiar estado local incluso si el token ya expiró en servidor
+      } finally {
+        this.limpiar()
       }
-      this.limpiar();
-      localStorage.removeItem('wms_vista');
-      limpiarLegacy();
-    }
-  }
-});
+    },
+  },
+})
