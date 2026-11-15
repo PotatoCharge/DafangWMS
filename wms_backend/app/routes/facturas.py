@@ -1,6 +1,7 @@
 import os
 import re
 import shutil
+from pathlib import Path
 from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
 from app.models import Usuario
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -23,6 +24,9 @@ from app.rutas_seguras import (
     borrar_foto_segura,
     borrar_huerfana_segura,
     borrar_imagen_segura,
+    mover_archivo_bajo_imagenes,
+    reubicar_archivos_factura,
+    revertir_archivos_movidos,
     ruta_bajo_prefijo,
     ruta_de_huerfana,
     ruta_de_imagen,
@@ -335,42 +339,62 @@ async def actualizar_factura(
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura:
         raise HTTPException(404, "Factura no encontrada")
-    
-    if numero_factura is not None:
-        factura.numero_factura = numero_factura.strip()
-    if monto_mercancia is not None:
-        factura.monto_mercancia = monto_mercancia
-    if cbm_total is not None:
-        factura.cbm_total = cbm_total
-    if cantidad_esperada is not None:
-        factura.cantidad_esperada = cantidad_esperada
-    if cantidad_recibida is not None:
-        factura.cantidad_recibida = cantidad_recibida
-    if estado_llegada is not None:
-        factura.estado_llegada = estado_llegada
-    if notas_faltante is not None:
-        factura.notas_faltante = notas_faltante 
-    
-    if contenedor_numero and contenedor_numero.strip():
-        num_cont = contenedor_numero.strip().upper()
-        cont_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_cont).first()
-        if not cont_db:
-            cont_db = Contenedor(numero_interno=num_cont)
-            db.add(cont_db)
-            db.flush()
-        factura.contenedor_id = cont_db.id
-        
-    if codigo_cliente and codigo_cliente.strip():
-        cod_cli = codigo_cliente.strip()
-        cli_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
-        if not cli_db:
-            cli_db = Cliente(codigo_cliente=cod_cli, nombre=f"Cliente {cod_cli}")
-            db.add(cli_db)
-            db.flush()
-        factura.cliente_id = cli_db.id
+
+    numero_anterior = factura.numero_factura
+    codigo_cliente_anterior = factura.cliente.codigo_cliente if factura.cliente else None
+    codigo_cliente_actual = codigo_cliente_anterior
+
+    try:
+        if numero_factura is not None:
+            factura.numero_factura = numero_factura.strip()
+        if monto_mercancia is not None:
+            factura.monto_mercancia = monto_mercancia
+        if cbm_total is not None:
+            factura.cbm_total = cbm_total
+        if cantidad_esperada is not None:
+            factura.cantidad_esperada = cantidad_esperada
+        if cantidad_recibida is not None:
+            factura.cantidad_recibida = cantidad_recibida
+        if estado_llegada is not None:
+            factura.estado_llegada = estado_llegada
+        if notas_faltante is not None:
+            factura.notas_faltante = notas_faltante
+
+        with db.no_autoflush:
+            if contenedor_numero and contenedor_numero.strip():
+                num_cont = contenedor_numero.strip().upper()
+                cont_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_cont).first()
+                if not cont_db:
+                    cont_db = Contenedor(numero_interno=num_cont)
+                    db.add(cont_db)
+                    db.flush()
+                factura.contenedor_id = cont_db.id
+
+            if codigo_cliente and codigo_cliente.strip():
+                cod_cli = codigo_cliente.strip()
+                cli_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
+                if not cli_db:
+                    cli_db = Cliente(codigo_cliente=cod_cli, nombre=f"Cliente {cod_cli}")
+                    db.add(cli_db)
+                    db.flush()
+                factura.cliente_id = cli_db.id
+                codigo_cliente_actual = cli_db.codigo_cliente
+
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Ya existe otra factura con ese número en el contenedor seleccionado.")
+
+    movidos = []
+    if codigo_cliente_actual != codigo_cliente_anterior or factura.numero_factura != numero_anterior:
+        movidos = reubicar_archivos_factura(
+            factura,
+            codigo_cliente_actual or "N_A",
+            factura.numero_factura,
+        )
 
     if foto and getattr(foto, "filename", None):
-        cod_cli_factura = factura.cliente.codigo_cliente if factura.cliente else "N_A"
+        cod_cli_factura = codigo_cliente_actual or "N_A"
         ruta_foto = await guardar_uploadfile(foto, f"INV_UPD_{factura.numero_factura}", cod_cli_factura, factura.numero_factura)
         if ruta_foto:
             factura.foto_factura_url = ruta_foto
@@ -378,8 +402,13 @@ async def actualizar_factura(
     try:
         db.commit()
     except IntegrityError:
+        revertir_archivos_movidos(movidos)
         db.rollback()
         raise HTTPException(status_code=409, detail="Ya existe otra factura con ese número en el contenedor seleccionado.")
+    except Exception:
+        revertir_archivos_movidos(movidos)
+        db.rollback()
+        raise
 
     return {"mensaje": "Factura actualizada con éxito"}
 
@@ -611,44 +640,16 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
     if not origen.is_file():
         return ruta_origen  # nada que mover
 
-    base_dst = os.path.join(
-        "static", "images",
+    base_dst = Path(
+        "static",
+        "images",
         _slug(codigo_cliente, "cliente"),
         _slug(numero_factura, "factura"),
     )
-    try:
-        ruta_bajo_prefijo("static/images", base_dst, "static/images")
-    except RutaNoPermitida as exc:
-        raise RutaNoPermitida("La carpeta de destino no es segura.") from exc
-    os.makedirs(base_dst, exist_ok=True)
-
-    nombre = origen.name
-    ruta_dst = os.path.join(base_dst, nombre)
-
-    # Evita colisión si por casualidad ya existe un archivo con ese nombre
-    if os.path.exists(ruta_dst) and os.path.realpath(ruta_dst) != str(origen):
-        raiz, ext = os.path.splitext(nombre)
-        i = 1
-        while os.path.exists(ruta_dst):
-            ruta_dst = os.path.join(base_dst, f"{raiz}_{i}{ext}")
-            i += 1
-
-    try:
-        destino = ruta_bajo_prefijo("static/images", ruta_dst, "static/images")
-    except RutaNoPermitida as exc:
-        raise RutaNoPermitida("La ruta de destino no es segura.") from exc
-
-    try:
-        shutil.move(str(origen), str(destino))
-    except OSError:
-        # Si el mover falla (permisos, mismo inode), intenta copiar+borrar
-        try:
-            shutil.copy2(str(origen), str(destino))
-            origen.unlink()
-        except OSError:
-            return ruta_origen  # no se pudo mover, devuelve la original
-
-    return ruta_dst.replace("\\", "/")
+    resultado = mover_archivo_bajo_imagenes(origen, base_dst)
+    if resultado is None:
+        return ruta_origen  # no se pudo mover, devuelve la original
+    return resultado[1]
 
 
 @router.put("/factura/{factura_id}/asignar-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("editar"))])

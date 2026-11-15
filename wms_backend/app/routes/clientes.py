@@ -6,6 +6,7 @@ from typing import Optional
 from app.database import get_db
 from app.models import Cliente, FacturaInventario, PagoFactura, Usuario
 from app.pagination import normalizar_limit, patron_like
+from app.rutas_seguras import reubicar_archivos_factura, revertir_archivos_movidos
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
 
@@ -43,12 +44,30 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
         raise HTTPException(404, "Cliente no encontrado")
     if datos.codigo_cliente != cliente.codigo_cliente and db.query(Cliente).filter(Cliente.codigo_cliente == datos.codigo_cliente).first():
         raise HTTPException(400, "El nuevo código de cliente ya pertenece a otra persona.")
+    codigo_anterior = cliente.codigo_cliente
     cliente.codigo_cliente = datos.codigo_cliente
     cliente.nombre = datos.nombre
     cliente.telefono = datos.telefono
     if "direccion" in datos.model_fields_set:
         cliente.direccion = _normalizar_direccion(datos.direccion)
-    db.commit()
+
+    db.flush()
+    movidos = []
+    if datos.codigo_cliente != codigo_anterior:
+        for factura in cliente.facturas:
+            movidos.extend(
+                reubicar_archivos_factura(
+                    factura,
+                    cliente.codigo_cliente,
+                    factura.numero_factura,
+                )
+            )
+    try:
+        db.commit()
+    except Exception:
+        revertir_archivos_movidos(movidos)
+        db.rollback()
+        raise
     return {"mensaje": "Cliente actualizado exitosamente"}
 
 @router.delete("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
