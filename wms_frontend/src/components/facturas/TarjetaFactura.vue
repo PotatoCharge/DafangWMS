@@ -329,9 +329,9 @@ watch(
             v-if="factura.foto_factura_url && puedeVerFotoFactura"
             type="button"
             @click="verImagen(factura.foto_factura_url, `Factura ${factura.numero_factura}`)"
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--wms-surface)] border border-[var(--wms-border-strong)] hover:bg-[var(--wms-accent-soft)] hover:border-[var(--wms-accent-border)] text-xs font-semibold wms-text-secondary cursor-pointer transition"
+            class="wms-btn-photo inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition active:scale-[0.98]"
           >
-            <AppIcon name="photo" :size="14" class="text-[var(--wms-accent-text)]" />
+            <AppIcon name="photo" :size="14" />
             <span>Foto factura</span>
           </button>
 
@@ -579,7 +579,7 @@ watch(
                 <th class="px-3 py-2.5 text-right w-24">Peso/u</th>
                 <th class="px-3 py-2.5 text-right w-24">Peso Total</th>
                 <th class="px-3 py-2.5 text-right w-24">CBM</th>
-                <th class="px-3 py-2.5 text-center w-24">Foto</th>
+                <th class="px-3 py-2.5 text-center w-28">Foto</th>
                 <th class="px-3 py-2.5 text-left">Descripción</th>
                 <th v-if="puedeEditar" class="px-3 py-2.5 text-right w-28">Acción</th>
               </tr>
@@ -667,10 +667,10 @@ watch(
                     v-if="item.foto_articulo_url && puedeVerFotoItem"
                     type="button"
                     @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
-                    class="inline-flex items-center gap-1 px-2 py-1 rounded-lg wms-pill-accent text-xs font-semibold cursor-pointer transition hover:opacity-90"
+                    class="wms-btn-photo inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition active:scale-[0.98]"
                   >
                     <AppIcon name="photo" :size="13" />
-                    <span>Ver</span>
+                    <span>Ver foto</span>
                   </button>
                   <span v-else class="text-xs wms-text-subtle">—</span>
                 </td>
@@ -778,7 +778,7 @@ watch(
             <div v-if="(item.foto_articulo_url && puedeVerFotoItem) || puedeEditar" class="flex items-center justify-end gap-2 pt-1">
               <AppButton
                 v-if="item.foto_articulo_url && puedeVerFotoItem"
-                variant="secondary"
+                variant="photo"
                 size="xs"
                 icon="photo"
                 @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"

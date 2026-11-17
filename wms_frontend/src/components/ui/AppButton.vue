@@ -48,6 +48,8 @@ const VARIANT_CLASSES = {
     'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 dark:bg-emerald-500/12 dark:text-emerald-300 dark:hover:bg-emerald-500/20 dark:border-emerald-500/30 focus-visible:ring-emerald-400',
   warning:
     'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-300 dark:bg-amber-500/14 dark:text-amber-300 dark:hover:bg-amber-500/22 dark:border-amber-500/35 focus-visible:ring-amber-400',
+  photo:
+    'bg-[var(--wms-photo-bg)] hover:bg-[var(--wms-photo-hover)] text-[var(--wms-photo-fg)] border border-[var(--wms-photo-border)] shadow-[var(--wms-photo-shadow)] focus-visible:ring-sky-400',
   ghost:
     'bg-transparent text-[var(--wms-text-muted)] hover:bg-[var(--wms-surface-3)] hover:text-[var(--wms-text)] border border-transparent focus-visible:ring-stone-400',
 }
@@ -60,7 +62,8 @@ const SIZE_CLASSES = {
 }
 
 const buttonClasses = computed(() => [
-  'inline-flex items-center justify-center font-semibold transition-all duration-150 select-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-55 disabled:cursor-not-allowed active:scale-[0.98]',
+  'inline-flex items-center justify-center transition-all duration-150 select-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-55 disabled:cursor-not-allowed active:scale-[0.98]',
+  props.variant === 'photo' ? 'font-bold' : 'font-semibold',
   VARIANT_CLASSES[props.variant] || VARIANT_CLASSES.primary,
   SIZE_CLASSES[props.size] || SIZE_CLASSES.md,
   props.block ? 'w-full' : '',

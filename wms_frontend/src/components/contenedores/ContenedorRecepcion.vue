@@ -496,12 +496,12 @@ async function guardarRecepcionItem(item) {
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <AppButton
                   v-if="fac.foto_factura_url && puedeVerFotoFactura"
-                  variant="secondary"
+                  variant="photo"
                   size="xs"
                   icon="photo"
                   @click="abrirFoto(fac.foto_factura_url, `Factura ${fac.numero_factura}`)"
                 >
-                  Foto
+                  Foto factura
                 </AppButton>
                 <AppButton
                   v-if="puedeEditar"
@@ -556,7 +556,7 @@ async function guardarRecepcionItem(item) {
                     <th class="px-4 py-2 text-center w-36">Recibidas</th>
                     <th class="px-4 py-2 text-left">Descripción</th>
                     <th class="px-4 py-2 text-center w-36">Medidas</th>
-                    <th class="px-4 py-2 text-center w-24">Foto</th>
+                    <th class="px-4 py-2 text-center w-28">Foto</th>
                     <th class="px-4 py-2 text-right w-48">Acciones</th>
                   </tr>
                 </thead>
@@ -604,10 +604,10 @@ async function guardarRecepcionItem(item) {
                         v-if="item.foto_articulo_url && puedeVerFotoItem"
                         type="button"
                         @click="abrirFoto(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
-                        class="inline-flex items-center gap-1 px-2 py-1 rounded-lg wms-pill-accent text-xs font-semibold cursor-pointer"
+                        class="wms-btn-photo inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition active:scale-[0.98]"
                       >
                         <AppIcon name="photo" :size="13" />
-                        <span>Ver</span>
+                        <span>Ver foto</span>
                       </button>
                       <span v-else class="text-xs wms-text-subtle">—</span>
                     </td>
@@ -664,10 +664,11 @@ async function guardarRecepcionItem(item) {
                       v-if="item.foto_articulo_url && puedeVerFotoItem"
                       type="button"
                       @click="abrirFoto(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
-                      class="w-9 h-9 rounded-xl wms-pill-accent flex items-center justify-center cursor-pointer"
+                      class="wms-btn-photo h-9 px-2.5 rounded-xl inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition active:scale-[0.98]"
                       aria-label="Ver foto"
                     >
-                      <AppIcon name="photo" :size="16" />
+                      <AppIcon name="photo" :size="15" />
+                      <span>Ver foto</span>
                     </button>
                     <button
                       v-if="puedeEditar"

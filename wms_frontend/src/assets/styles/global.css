@@ -46,6 +46,11 @@
   --wms-accent-soft-hover: rgba(28, 25, 23, 0.11);
   --wms-accent-border: rgba(28, 25, 23, 0.18);
   --wms-accent-text: #292524;
+  --wms-photo-bg: #0369a1;
+  --wms-photo-hover: #075985;
+  --wms-photo-fg: #ffffff;
+  --wms-photo-border: rgba(7, 89, 133, 0.3);
+  --wms-photo-shadow: 0 1px 2px rgba(3, 105, 161, 0.24);
   --wms-combo-bg: #ffffff;
   --wms-combo-header: #fbfaf7;
   --wms-combo-inner: #ffffff;
@@ -77,6 +82,11 @@
   --wms-accent-soft-hover: rgba(229, 169, 94, 0.21);
   --wms-accent-border: rgba(229, 169, 94, 0.26);
   --wms-accent-text: #f1c384;
+  --wms-photo-bg: #0ea5e9;
+  --wms-photo-hover: #38bdf8;
+  --wms-photo-fg: #081e2c;
+  --wms-photo-border: rgba(125, 211, 252, 0.45);
+  --wms-photo-shadow: 0 2px 6px rgba(14, 165, 233, 0.24);
   --wms-combo-bg: #221f1c;
   --wms-combo-header: #26231f;
   --wms-combo-inner: #221f1c;
@@ -333,5 +343,15 @@
   }
   .wms-btn-export:hover {
     background-color: var(--wms-surface-3);
+  }
+
+  .wms-btn-photo {
+    background-color: var(--wms-photo-bg);
+    color: var(--wms-photo-fg);
+    border: 1px solid var(--wms-photo-border);
+    box-shadow: var(--wms-photo-shadow);
+  }
+  .wms-btn-photo:hover {
+    background-color: var(--wms-photo-hover);
   }
 }
