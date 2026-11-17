@@ -4,82 +4,84 @@
 
 @theme {
   --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --color-brand-50: #eef2ff;
-  --color-brand-100: #e0e7ff;
-  --color-brand-200: #c7d2fe;
-  --color-brand-300: #a5b4fc;
-  --color-brand-400: #818cf8;
-  --color-brand-500: #4c6ef5;
-  --color-brand-600: #3b5bdb;
-  --color-brand-700: #364fc7;
-  --color-brand-800: #2b4acb;
-  --color-brand-900: #1e3a8a;
-  --color-brand-950: #172554;
+  --color-brand-50: #fdf8f0;
+  --color-brand-100: #faeedc;
+  --color-brand-200: #f5dab7;
+  --color-brand-300: #eec088;
+  --color-brand-400: #e5a95e;
+  --color-brand-500: #d18c38;
+  --color-brand-600: #b37027;
+  --color-brand-700: #8f5620;
+  --color-brand-800: #5c3d22;
+  --color-brand-900: #292524;
+  --color-brand-950: #1c1917;
 }
 
 /* ==========================================================================
-   Dual Theme Semantic Tokens
-   - Light: Modo Claro ejecutivo (default fallback / selector Claro)
-   - Dark:  Grafito Corporativo (default inicial en HTML/uiStore)
+   Dual Theme Semantic Tokens — Papel Cálido & Tinta / Carbón Cálido
+   - Light: Papel Cálido & Tinta (cero fatiga visual bajo luz natural)
+   - Dark:  Carbón Cálido & Ámbar (default inicial en HTML/uiStore)
    ========================================================================== */
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --wms-bg: #f3f5f8;
-  --wms-chrome: #ffffff;
-  --wms-chrome-blur: rgba(255, 255, 255, 0.92);
+  --wms-bg: #f6f4ef;
+  --wms-chrome: #fbfaf7;
+  --wms-chrome-blur: rgba(251, 250, 247, 0.94);
   --wms-surface: #ffffff;
-  --wms-surface-2: #f8fafc;
-  --wms-surface-3: #f1f5f9;
-  --wms-surface-inset: #ffffff;
-  --wms-border: #e2e8f0;
-  --wms-border-strong: #cbd5e1;
-  --wms-divider: #e9eef5;
-  --wms-text: #0f172a;
-  --wms-text-secondary: #334155;
-  --wms-text-muted: #64748b;
-  --wms-text-subtle: #94a3b8;
-  --wms-accent: #3b5bdb;
-  --wms-accent-hover: #364fc7;
-  --wms-accent-soft: rgba(59, 91, 219, 0.08);
-  --wms-accent-soft-hover: rgba(59, 91, 219, 0.14);
-  --wms-accent-border: rgba(59, 91, 219, 0.28);
-  --wms-accent-text: #2b4acb;
+  --wms-surface-2: #f9f8f5;
+  --wms-surface-3: #f1efe9;
+  --wms-surface-inset: #faf9f6;
+  --wms-border: #e6e2da;
+  --wms-border-strong: #d4cec2;
+  --wms-divider: #efece5;
+  --wms-text: #1c1917;
+  --wms-text-secondary: #44403c;
+  --wms-text-muted: #78716c;
+  --wms-text-subtle: #a8a29e;
+  --wms-accent: #1c1917;
+  --wms-accent-hover: #292524;
+  --wms-accent-fg: #ffffff;
+  --wms-accent-soft: rgba(28, 25, 23, 0.06);
+  --wms-accent-soft-hover: rgba(28, 25, 23, 0.11);
+  --wms-accent-border: rgba(28, 25, 23, 0.18);
+  --wms-accent-text: #292524;
   --wms-combo-bg: #ffffff;
-  --wms-combo-header: #f4f7fc;
-  --wms-combo-inner: #f8fafc;
-  --wms-combo-border: rgba(59, 91, 219, 0.36);
-  --wms-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
-  --wms-shadow-popover: 0 12px 32px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --wms-combo-header: #fbfaf7;
+  --wms-combo-inner: #ffffff;
+  --wms-combo-border: #e6e2da;
+  --wms-shadow-card: 0 1px 2px rgba(28, 25, 23, 0.04), 0 4px 12px rgba(28, 25, 23, 0.02);
+  --wms-shadow-popover: 0 12px 32px -4px rgba(28, 25, 23, 0.14), 0 2px 6px rgba(28, 25, 23, 0.06);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --wms-bg: #0d1117;
-  --wms-chrome: #11161f;
-  --wms-chrome-blur: rgba(17, 22, 31, 0.9);
-  --wms-surface: #151b26;
-  --wms-surface-2: #1b2331;
-  --wms-surface-3: #222b3b;
-  --wms-surface-inset: #0f141c;
-  --wms-border: rgba(148, 163, 184, 0.14);
-  --wms-border-strong: rgba(148, 163, 184, 0.24);
-  --wms-divider: rgba(148, 163, 184, 0.11);
-  --wms-text: #f1f5f9;
-  --wms-text-secondary: #cbd5e1;
-  --wms-text-muted: #94a3b8;
-  --wms-text-subtle: #64748b;
-  --wms-accent: #4c6ef5;
-  --wms-accent-hover: #5c7cfa;
-  --wms-accent-soft: rgba(76, 110, 245, 0.14);
-  --wms-accent-soft-hover: rgba(76, 110, 245, 0.22);
-  --wms-accent-border: rgba(92, 124, 250, 0.34);
-  --wms-accent-text: #91a7ff;
-  --wms-combo-bg: #151b26;
-  --wms-combo-header: #1a2334;
-  --wms-combo-inner: #121822;
-  --wms-combo-border: rgba(92, 124, 250, 0.4);
-  --wms-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 14px rgba(0, 0, 0, 0.16);
+  --wms-bg: #171513;
+  --wms-chrome: #1d1b18;
+  --wms-chrome-blur: rgba(29, 27, 24, 0.92);
+  --wms-surface: #221f1c;
+  --wms-surface-2: #292522;
+  --wms-surface-3: #312c28;
+  --wms-surface-inset: #1a1815;
+  --wms-border: rgba(245, 240, 230, 0.09);
+  --wms-border-strong: rgba(245, 240, 230, 0.16);
+  --wms-divider: rgba(245, 240, 230, 0.06);
+  --wms-text: #f5f3ef;
+  --wms-text-secondary: #d6d3cd;
+  --wms-text-muted: #a8a29e;
+  --wms-text-subtle: #78716c;
+  --wms-accent: #e5a95e;
+  --wms-accent-hover: #eab775;
+  --wms-accent-fg: #1c1917;
+  --wms-accent-soft: rgba(229, 169, 94, 0.13);
+  --wms-accent-soft-hover: rgba(229, 169, 94, 0.21);
+  --wms-accent-border: rgba(229, 169, 94, 0.26);
+  --wms-accent-text: #f1c384;
+  --wms-combo-bg: #221f1c;
+  --wms-combo-header: #26231f;
+  --wms-combo-inner: #221f1c;
+  --wms-combo-border: rgba(245, 240, 230, 0.09);
+  --wms-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22), 0 4px 14px rgba(0, 0, 0, 0.14);
   --wms-shadow-popover: 0 16px 40px -6px rgba(0, 0, 0, 0.55);
 }
 
@@ -304,22 +306,22 @@
     border: 1px solid var(--wms-border);
   }
 
-  /* TarjetaFactura combo unificado (factura + sus items en un mismo bloque azul acero) */
+  /* TarjetaFactura combo unificado (limpio y ligero) */
   .wms-invoice-card {
     @apply rounded-2xl overflow-hidden;
     background-color: var(--wms-combo-bg);
-    border: 1.5px solid var(--wms-combo-border);
+    border: 1px solid var(--wms-combo-border);
     box-shadow: var(--wms-shadow-card);
   }
 
   .wms-invoice-header {
     background-color: var(--wms-combo-header);
-    border-bottom: 1px solid var(--wms-combo-border);
+    border-bottom: 1px solid var(--wms-divider);
   }
 
   .wms-invoice-items {
     @apply rounded-xl overflow-hidden;
-    border: 1.5px solid var(--wms-combo-border);
+    border: 1px solid var(--wms-border);
     background-color: var(--wms-combo-inner);
   }
 

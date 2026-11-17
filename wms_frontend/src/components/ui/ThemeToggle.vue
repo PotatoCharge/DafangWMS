@@ -18,8 +18,8 @@ const esClaro = computed(() => ui.tema === 'light')
   <button
     type="button"
     @click="ui.toggleTema()"
-    :title="esClaro ? 'Cambiar a modo Grafito oscuro' : 'Cambiar a modo Claro'"
-    :aria-label="esClaro ? 'Cambiar a modo Grafito oscuro' : 'Cambiar a modo Claro'"
+    :title="esClaro ? 'Cambiar a modo Oscuro' : 'Cambiar a modo Claro'"
+    :aria-label="esClaro ? 'Cambiar a modo Oscuro' : 'Cambiar a modo Claro'"
     :class="[
       'inline-flex items-center justify-center gap-1.5 rounded-xl border font-semibold transition cursor-pointer shrink-0',
       'bg-[var(--wms-surface-2)] border-[var(--wms-border-strong)] text-[var(--wms-text-secondary)] hover:bg-[var(--wms-surface-3)] hover:text-[var(--wms-text)]',
@@ -27,6 +27,6 @@ const esClaro = computed(() => ui.tema === 'light')
     ]"
   >
     <AppIcon :name="esClaro ? 'moon' : 'sun'" :size="15" class="text-[var(--wms-accent-text)]" />
-    <span>{{ esClaro ? 'Grafito' : 'Claro' }}</span>
+    <span>{{ esClaro ? 'Oscuro' : 'Claro' }}</span>
   </button>
 </template>

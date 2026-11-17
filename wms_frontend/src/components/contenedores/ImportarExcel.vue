@@ -155,28 +155,28 @@ async function subirExcel() {
       <button
         type="button"
         @click="cambiarModo('zip')"
-        :class="[
-          'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
-          modoImportacion === 'zip'
-            ? 'bg-[var(--wms-accent)] text-white shadow-xs'
-            : 'wms-text-muted hover:text-[var(--wms-text)]',
-        ]"
-      >
-        Paquete Pre-procesado (.ZIP)
-      </button>
-      <button
-        type="button"
-        @click="cambiarModo('excel')"
-        :class="[
-          'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
-          modoImportacion === 'excel'
-            ? 'bg-[var(--wms-accent)] text-white shadow-xs'
-            : 'wms-text-muted hover:text-[var(--wms-text)]',
-        ]"
-      >
-        Excel Directo (.XLSX / .XLSM)
-      </button>
-    </div>
+          :class="[
+            'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
+            modoImportacion === 'zip'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-xs'
+              : 'wms-text-muted hover:text-[var(--wms-text)]',
+          ]"
+        >
+          Paquete Pre-procesado (.ZIP)
+        </button>
+        <button
+          type="button"
+          @click="cambiarModo('excel')"
+          :class="[
+            'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
+            modoImportacion === 'excel'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-xs'
+              : 'wms-text-muted hover:text-[var(--wms-text)]',
+          ]"
+        >
+          Excel Directo (.XLSX / .XLSM)
+        </button>
+      </div>
 
     <div
       v-if="error"
@@ -200,7 +200,7 @@ async function subirExcel() {
           type="file"
           accept=".zip"
           @change="onZipChange"
-          class="mx-auto block max-w-xs text-xs wms-text-secondary file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[var(--wms-accent)] file:text-white cursor-pointer"
+          class="mx-auto block max-w-xs text-xs wms-text-secondary file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[var(--wms-accent)] file:text-[var(--wms-accent-fg)] cursor-pointer"
         />
         <p v-if="archivoZip" class="text-xs font-bold text-[var(--wms-accent-text)]">
           {{ archivoZip.name }} ({{ formatoTamano(archivoZip.size) }})
@@ -239,7 +239,7 @@ async function subirExcel() {
             type="file"
             accept=".xlsx,.xlsm"
             @change="onExcelChange"
-            class="mx-auto block w-full text-xs wms-text-secondary file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[var(--wms-accent)] file:text-white cursor-pointer"
+            class="mx-auto block w-full text-xs wms-text-secondary file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[var(--wms-accent)] file:text-[var(--wms-accent-fg)] cursor-pointer"
           />
           <p v-if="archivo" class="text-xs font-bold text-[var(--wms-accent-text)]">
             {{ archivo.name }} ({{ formatoTamano(archivo.size) }})

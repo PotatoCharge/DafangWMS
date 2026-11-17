@@ -8,13 +8,13 @@ const { toasts } = storeToRefs(ui)
 
 const ESTILOS = {
   success:
-    'bg-white/95 text-slate-900 border-emerald-200 dark:bg-[#16221e]/95 dark:text-slate-100 dark:border-emerald-500/35',
+    'bg-white/95 text-stone-900 border-emerald-200 dark:bg-[#1b221e]/95 dark:text-stone-100 dark:border-emerald-500/30',
   error:
-    'bg-white/95 text-slate-900 border-rose-200 dark:bg-[#23151a]/95 dark:text-slate-100 dark:border-rose-500/35',
+    'bg-white/95 text-stone-900 border-rose-200 dark:bg-[#261a1b]/95 dark:text-stone-100 dark:border-rose-500/30',
   warning:
-    'bg-white/95 text-slate-900 border-amber-200 dark:bg-[#221d13]/95 dark:text-slate-100 dark:border-amber-500/35',
+    'bg-white/95 text-stone-900 border-amber-200 dark:bg-[#251f16]/95 dark:text-stone-100 dark:border-amber-500/30',
   info:
-    'bg-white/95 text-slate-900 border-slate-200 dark:bg-[#19202e]/95 dark:text-slate-100 dark:border-slate-700',
+    'bg-white/95 text-stone-900 border-stone-200 dark:bg-[#221f1c]/95 dark:text-stone-100 dark:border-stone-700',
 }
 
 const ICONOS = {

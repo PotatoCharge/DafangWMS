@@ -198,7 +198,7 @@ onMounted(async () => {
             <span>Filtros</span>
             <span
               v-if="filtrosActivosCount > 0"
-              class="w-5 h-5 rounded-full bg-[var(--wms-accent)] text-white text-[11px] flex items-center justify-center"
+              class="w-5 h-5 rounded-full bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] text-[11px] flex items-center justify-center"
             >
               {{ filtrosActivosCount }}
             </span>

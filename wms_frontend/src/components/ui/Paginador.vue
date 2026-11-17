@@ -77,7 +77,7 @@ function irAPagina(num) {
             :class="[
               'min-h-[38px] min-w-[38px] px-2.5 rounded-xl text-xs font-bold tabular-nums transition cursor-pointer',
               item === paginaActual
-                ? 'bg-[var(--wms-accent)] text-white border border-transparent shadow-xs'
+                ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border border-transparent shadow-xs'
                 : 'bg-[var(--wms-surface-2)] border border-[var(--wms-border-strong)] text-[var(--wms-text-secondary)] hover:bg-[var(--wms-surface-3)]',
             ]"
           >

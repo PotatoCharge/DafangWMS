@@ -81,13 +81,13 @@ onBeforeUnmount(() => {
       <span
         v-for="(cod, idx) in modelValue"
         :key="cod"
-        class="inline-flex items-center gap-1.5 bg-[var(--wms-accent)] text-white px-3 py-1 rounded-full text-xs font-bold shadow-xs"
+        class="inline-flex items-center gap-1.5 bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] px-3 py-1 rounded-full text-xs font-bold shadow-xs"
       >
         <span>Cód: {{ cod }}</span>
         <button
           type="button"
           @click="removerCliente(idx)"
-          class="p-0.5 rounded-full hover:bg-white/20 cursor-pointer"
+          class="p-0.5 rounded-full hover:bg-black/15 cursor-pointer"
           title="Quitar cliente"
         >
           <AppIcon name="x" :size="12" />

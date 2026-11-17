@@ -157,7 +157,7 @@ async function cerrarSesion() {
       <!-- Sidebar Brand -->
       <div class="h-16 px-4 flex items-center justify-between border-b border-[var(--wms-border)] shrink-0">
         <div v-if="!ui.sidebarColapsado" class="flex items-center gap-2.5 min-w-0">
-          <div class="w-9 h-9 rounded-xl bg-[var(--wms-accent)] text-white flex items-center justify-center shadow-xs shrink-0">
+          <div class="w-9 h-9 rounded-xl bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] flex items-center justify-center shadow-xs shrink-0">
             <AppIcon name="ship" :size="19" />
           </div>
           <div class="min-w-0">
@@ -169,7 +169,7 @@ async function cerrarSesion() {
           <button
             type="button"
             @click="ui.toggleSidebar()"
-            class="w-9 h-9 rounded-xl bg-[var(--wms-accent)] text-white flex items-center justify-center shadow-xs cursor-pointer"
+            class="w-9 h-9 rounded-xl bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] flex items-center justify-center shadow-xs cursor-pointer"
             title="Expandir menú"
           >
             <AppIcon name="ship" :size="19" />
@@ -199,7 +199,7 @@ async function cerrarSesion() {
             'w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition cursor-pointer border',
             ui.sidebarColapsado ? 'justify-center px-0' : '',
             esRutaActiva(mod)
-              ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
               : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-3)] hover:text-[var(--wms-text)]',
           ]"
         >
@@ -273,7 +273,7 @@ async function cerrarSesion() {
       <!-- Mobile Sticky Header -->
       <header class="md:hidden sticky top-0 z-20 bg-[var(--wms-chrome-blur)] backdrop-blur-md border-b border-[var(--wms-border)] px-3.5 py-2.5 pt-safe flex items-center justify-between gap-2">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-8 h-8 rounded-xl bg-[var(--wms-accent)] text-white flex items-center justify-center shadow-xs shrink-0">
+          <div class="w-8 h-8 rounded-xl bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] flex items-center justify-center shadow-xs shrink-0">
             <AppIcon :name="moduloActivo?.icon || 'ship'" :size="17" />
           </div>
           <div class="min-w-0">
@@ -308,7 +308,7 @@ async function cerrarSesion() {
 
     <!-- Mobile Fixed Bottom Navigation Bar -->
     <nav
-      class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--wms-chrome-blur)] backdrop-blur-lg border-t border-[var(--wms-border)] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_24px_rgba(0,0,0,0.45)] pb-safe"
+      class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--wms-chrome-blur)] backdrop-blur-lg border-t border-[var(--wms-border)] shadow-[0_-4px_20px_rgba(28,25,23,0.06)] dark:shadow-[0_-8px_24px_rgba(0,0,0,0.4)] pb-safe"
       aria-label="Navegación móvil"
     >
       <div
@@ -387,7 +387,7 @@ async function cerrarSesion() {
               :class="[
                 'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border',
                 esRutaActiva(mod)
-                  ? 'bg-[var(--wms-accent)] text-white border-transparent'
+                  ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent'
                   : 'bg-[var(--wms-surface)] text-[var(--wms-accent-text)] border-[var(--wms-border)]',
               ]"
             >

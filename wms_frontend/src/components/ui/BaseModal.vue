@@ -102,7 +102,7 @@ onBeforeUnmount(() => {
     <Transition name="fade">
       <div
         v-if="modelValue"
-        class="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-slate-950/55 dark:bg-black/70 backdrop-blur-[3px] md:p-4"
+        class="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-stone-950/55 dark:bg-black/70 backdrop-blur-[3px] md:p-4"
         @click.self="cerrar"
         role="dialog"
         aria-modal="true"
@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
         >
           <!-- Drag indicator on mobile -->
           <div class="md:hidden flex justify-center pt-2.5 pb-1 shrink-0">
-            <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600" />
+            <div class="w-10 h-1.5 rounded-full bg-stone-300 dark:bg-stone-600" />
           </div>
 
           <header

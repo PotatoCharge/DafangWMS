@@ -351,7 +351,7 @@ async function guardarRecepcionItem(item) {
           @click="soloPendientes = false"
           :class="[
             'px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition',
-            !soloPendientes ? 'bg-[var(--wms-accent)] text-white' : 'wms-text-muted hover:text-[var(--wms-text)]',
+            !soloPendientes ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)]' : 'wms-text-muted hover:text-[var(--wms-text)]',
           ]"
         >
           Todas
@@ -361,7 +361,7 @@ async function guardarRecepcionItem(item) {
           @click="soloPendientes = true"
           :class="[
             'px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition',
-            soloPendientes ? 'bg-[var(--wms-accent)] text-white' : 'wms-text-muted hover:text-[var(--wms-text)]',
+            soloPendientes ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)]' : 'wms-text-muted hover:text-[var(--wms-text)]',
           ]"
         >
           Solo pendientes
@@ -385,7 +385,7 @@ async function guardarRecepcionItem(item) {
       >
         <div class="px-4 sm:px-6 py-4 wms-invoice-header flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div class="flex items-center gap-3 min-w-0">
-            <div class="w-10 h-10 rounded-full bg-[var(--wms-accent)] text-white font-extrabold text-sm flex items-center justify-center shrink-0 shadow-xs">
+            <div class="w-10 h-10 rounded-full bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] font-extrabold text-sm flex items-center justify-center shrink-0 shadow-xs">
               {{ (grupo.cliente || 'CL').slice(0, 2).toUpperCase() }}
             </div>
             <div class="min-w-0">

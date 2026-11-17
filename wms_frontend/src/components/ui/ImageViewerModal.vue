@@ -227,17 +227,17 @@ onBeforeUnmount(() => {
     <Transition name="fade">
       <div
         v-if="visor.visible"
-        class="fixed inset-0 z-[70] bg-slate-950/95 backdrop-blur-sm flex flex-col select-none"
+        class="fixed inset-0 z-[70] bg-stone-950/95 backdrop-blur-sm flex flex-col select-none"
         role="dialog"
         aria-modal="true"
       >
         <!-- Top bar -->
-        <div class="flex items-center justify-between gap-3 px-4 py-3 bg-slate-900/90 border-b border-white/10 text-white shrink-0 pt-safe">
+        <div class="flex items-center justify-between gap-3 px-4 py-3 bg-stone-900/90 border-b border-white/10 text-white shrink-0 pt-safe">
           <div class="min-w-0 flex-1">
             <p class="text-sm font-semibold truncate">
               {{ visor.titulo || 'Vista de imagen' }}
             </p>
-            <p class="text-[11px] text-slate-400">
+            <p class="text-[11px] text-stone-400">
               {{ Math.round(zoom * 100) }}% · Rueda o pellizco para zoom · Doble clic para ajustar
             </p>
           </div>
@@ -270,18 +270,18 @@ onBeforeUnmount(() => {
             v-if="cargando && !errorCarga"
             class="absolute inset-0 flex items-center justify-center pointer-events-none"
           >
-            <div class="px-4 py-2.5 rounded-xl bg-slate-900/80 text-white text-sm font-medium border border-white/10">
+            <div class="px-4 py-2.5 rounded-xl bg-stone-900/85 text-white text-sm font-medium border border-white/10">
               Cargando imagen...
             </div>
           </div>
 
           <div
             v-if="errorCarga"
-            class="px-5 py-4 rounded-2xl bg-slate-900 text-slate-200 border border-white/10 text-center max-w-sm"
+            class="px-5 py-4 rounded-2xl bg-stone-900 text-stone-200 border border-white/10 text-center max-w-sm"
           >
             <AppIcon name="alert" :size="28" class="mx-auto mb-2 text-amber-400" />
             <p class="text-sm font-semibold">No se pudo cargar la imagen</p>
-            <p class="text-xs text-slate-400 mt-1 break-all">{{ visor.src }}</p>
+            <p class="text-xs text-stone-400 mt-1 break-all">{{ visor.src }}</p>
           </div>
 
           <img
@@ -299,7 +299,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Bottom Controls -->
-        <div class="flex items-center justify-center gap-2 px-4 py-3 bg-slate-900/85 border-t border-white/10 shrink-0 pb-safe">
+        <div class="flex items-center justify-center gap-2 px-4 py-3 bg-stone-900/85 border-t border-white/10 shrink-0 pb-safe">
           <button
             type="button"
             @click="zoomOut"
@@ -308,7 +308,7 @@ onBeforeUnmount(() => {
             <AppIcon name="zoom-out" :size="17" />
             <span class="hidden sm:inline">Alejar</span>
           </button>
-          <span class="min-w-[54px] text-center text-xs font-bold text-slate-200 tabular-nums">
+          <span class="min-w-[54px] text-center text-xs font-bold text-stone-200 tabular-nums">
             {{ Math.round(zoom * 100) }}%
           </span>
           <button

@@ -26,7 +26,7 @@ function aplicarTemaDocumento(tema) {
   document.documentElement.setAttribute('data-theme', normalizado)
   const metaColor = document.querySelector('meta[name="theme-color"]')
   if (metaColor) {
-    metaColor.setAttribute('content', normalizado === 'light' ? '#ffffff' : '#0D1117')
+    metaColor.setAttribute('content', normalizado === 'light' ? '#FBFAF7' : '#171513')
   }
   const appleMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
   if (appleMeta) {

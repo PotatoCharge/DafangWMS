@@ -17,35 +17,35 @@ const props = defineProps({
 })
 
 const NEUTRAL_STYLE = {
-  cls: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
-  dot: 'bg-slate-500 dark:bg-slate-400',
+  cls: 'bg-stone-100 text-stone-700 border-stone-200 dark:bg-stone-800/80 dark:text-stone-300 dark:border-stone-700',
+  dot: 'bg-stone-500 dark:bg-stone-400',
 }
 const SUCCESS_STYLE = {
-  cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/12 dark:text-emerald-300 dark:border-emerald-500/30',
+  cls: 'bg-emerald-50/90 text-emerald-800 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
   dot: 'bg-emerald-600 dark:bg-emerald-400',
 }
 const WARNING_STYLE = {
-  cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/12 dark:text-amber-300 dark:border-amber-500/30',
+  cls: 'bg-amber-50/90 text-amber-900 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25',
   dot: 'bg-amber-600 dark:bg-amber-400',
 }
 const ORANGE_STYLE = {
-  cls: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-500/12 dark:text-orange-300 dark:border-orange-500/30',
+  cls: 'bg-orange-50/90 text-orange-800 border-orange-200/80 dark:bg-orange-500/10 dark:text-orange-300 dark:border-orange-500/25',
   dot: 'bg-orange-600 dark:bg-orange-400',
 }
 const INFO_STYLE = {
-  cls: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/12 dark:text-sky-300 dark:border-sky-500/30',
+  cls: 'bg-sky-50/90 text-sky-800 border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25',
   dot: 'bg-sky-600 dark:bg-sky-400',
 }
 const VIOLET_STYLE = {
-  cls: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/12 dark:text-violet-300 dark:border-violet-500/30',
+  cls: 'bg-violet-50/90 text-violet-800 border-violet-200/80 dark:bg-violet-500/10 dark:text-violet-300 dark:border-violet-500/25',
   dot: 'bg-violet-600 dark:bg-violet-400',
 }
 const BRAND_STYLE = {
-  cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/14 dark:text-indigo-300 dark:border-indigo-500/30',
-  dot: 'bg-indigo-600 dark:bg-indigo-400',
+  cls: 'bg-stone-800/8 text-stone-800 border-stone-300 dark:bg-[#e5a95e]/12 dark:text-[#f1c384] dark:border-[#e5a95e]/28',
+  dot: 'bg-stone-700 dark:bg-[#e5a95e]',
 }
 const DANGER_STYLE = {
-  cls: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/12 dark:text-rose-300 dark:border-rose-500/30',
+  cls: 'bg-rose-50/90 text-rose-800 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/25',
   dot: 'bg-rose-600 dark:bg-rose-400',
 }
 

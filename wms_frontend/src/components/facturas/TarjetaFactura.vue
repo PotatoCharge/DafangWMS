@@ -318,7 +318,7 @@ watch(
     <div class="px-4 sm:px-6 py-3.5 wms-invoice-header flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 min-w-0">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="px-3 py-1 rounded-lg bg-[var(--wms-accent)] text-white text-xs sm:text-sm font-extrabold tracking-wide tabular-nums shadow-xs">
+          <span class="px-2.5 py-1 rounded-lg wms-pill-accent text-xs sm:text-sm font-extrabold tracking-wide tabular-nums">
             #{{ factura.numero_factura }}
           </span>
           <StatusBadge :status="factura.estado_llegada || 'En Tránsito'" />
@@ -689,12 +689,12 @@ watch(
           </table>
         </div>
 
-        <!-- Items List: Mobile Cards -->
-        <div class="md:hidden p-2.5 space-y-2.5 bg-[var(--wms-combo-bg)]">
+        <!-- Items List: Mobile List -->
+        <div class="md:hidden wms-divide-y bg-[var(--wms-surface)]">
           <div
             v-for="item in factura.items"
             :key="`mob-${item.id}`"
-            class="rounded-xl border border-[var(--wms-combo-border)] bg-[var(--wms-surface)] p-3.5 space-y-2.5"
+            class="px-3.5 py-3 space-y-2"
           >
           <!-- Mobile Item Edit -->
           <div v-if="itemEditandoId === item.id && puedeEditar" class="space-y-3">
@@ -755,12 +755,12 @@ watch(
                   {{ item.descripcion_original }}
                 </p>
               </div>
-              <span class="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--wms-accent)] text-white text-xs font-extrabold tabular-nums">
+              <span class="shrink-0 px-2 py-0.5 rounded-md bg-[var(--wms-surface-3)] text-[var(--wms-text)] border border-[var(--wms-border)] text-xs font-bold tabular-nums">
                 {{ item.cantidad }} cj
               </span>
             </div>
 
-            <div class="grid grid-cols-3 gap-2 text-xs pt-1.5 border-t border-[var(--wms-divider)]">
+            <div class="grid grid-cols-3 gap-2 text-xs pt-1">
               <div>
                 <p class="text-[10px] uppercase font-semibold wms-text-subtle">Medidas</p>
                 <p class="font-semibold wms-text-secondary tabular-nums">{{ item.medidas_caja || '—' }}</p>

@@ -392,7 +392,7 @@ onMounted(() => {
         <section class="wms-card p-5 space-y-4">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div class="flex items-center gap-4 min-w-0">
-              <div class="w-14 h-14 rounded-2xl bg-[var(--wms-accent)] text-white font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs">
+              <div class="w-14 h-14 rounded-2xl bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs">
                 {{ (clienteActual.nombre || 'CL').slice(0, 2).toUpperCase() }}
               </div>
               <div class="min-w-0">

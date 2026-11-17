@@ -35,9 +35,9 @@ const props = defineProps({
 
 const VARIANT_CLASSES = {
   primary:
-    'bg-[#3b5bdb] hover:bg-[#364fc7] active:bg-[#2b4acb] dark:bg-[#4c6ef5] dark:hover:bg-[#5c7cfa] text-white shadow-xs focus-visible:ring-[#4c6ef5] border border-transparent',
+    'bg-[var(--wms-accent)] hover:bg-[var(--wms-accent-hover)] text-[var(--wms-accent-fg)] shadow-xs focus-visible:ring-[var(--wms-accent)] border border-transparent',
   secondary:
-    'bg-[var(--wms-surface-2)] text-[var(--wms-text)] hover:bg-[var(--wms-surface-3)] border border-[var(--wms-border-strong)] shadow-2xs focus-visible:ring-slate-400',
+    'bg-[var(--wms-surface-2)] text-[var(--wms-text)] hover:bg-[var(--wms-surface-3)] border border-[var(--wms-border-strong)] shadow-2xs focus-visible:ring-stone-400',
   danger:
     'bg-rose-600 text-white hover:bg-rose-700 dark:hover:bg-rose-500 active:bg-rose-800 shadow-xs focus-visible:ring-rose-500 border border-transparent',
   'danger-soft':
@@ -49,7 +49,7 @@ const VARIANT_CLASSES = {
   warning:
     'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-300 dark:bg-amber-500/14 dark:text-amber-300 dark:hover:bg-amber-500/22 dark:border-amber-500/35 focus-visible:ring-amber-400',
   ghost:
-    'bg-transparent text-[var(--wms-text-muted)] hover:bg-[var(--wms-surface-3)] hover:text-[var(--wms-text)] border border-transparent focus-visible:ring-slate-400',
+    'bg-transparent text-[var(--wms-text-muted)] hover:bg-[var(--wms-surface-3)] hover:text-[var(--wms-text)] border border-transparent focus-visible:ring-stone-400',
 }
 
 const SIZE_CLASSES = {

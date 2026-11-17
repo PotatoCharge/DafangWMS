@@ -62,7 +62,7 @@ onMounted(async () => {
           :class="[
             'flex-1 sm:flex-initial whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
             subVista === 'historial' || subVista === 'detalle'
-              ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
               : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
           ]"
         >
@@ -77,7 +77,7 @@ onMounted(async () => {
           :class="[
             'flex-1 sm:flex-initial whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
             subVista === 'nuevo'
-              ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
               : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
           ]"
         >
@@ -91,7 +91,7 @@ onMounted(async () => {
           :class="[
             'flex-1 sm:flex-initial whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
             subVista === 'choferes'
-              ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
               : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
           ]"
         >
@@ -105,7 +105,7 @@ onMounted(async () => {
           :class="[
             'flex-1 sm:flex-initial whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
             subVista === 'balance'
-              ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
               : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
           ]"
         >

@@ -125,7 +125,7 @@ const DEFINICIONES_GRUPOS = [
     titulo: 'Enping',
     subtitulo: 'Contenedores serie 2xx',
     vacio: 'No hay contenedores de Enping con ese filtro.',
-    bordeTop: 'border-t-4 border-t-slate-500 dark:border-t-slate-400',
+    bordeTop: 'border-t-4 border-t-stone-400 dark:border-t-stone-500',
     iconoCls: 'bg-[var(--wms-surface-3)] border border-[var(--wms-border-strong)] wms-text-secondary',
     badgeCls: 'bg-[var(--wms-surface-3)] border border-[var(--wms-border-strong)] wms-text-secondary',
   },
@@ -777,7 +777,7 @@ function progresoBarra(c) {
                 <span>Galería huérfanas</span>
                 <span
                   v-if="(contenedorActual.contenedor.huerfanas_count || 0) > 0"
-                  class="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold leading-none"
+                  class="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-stone-950 text-[10px] font-extrabold leading-none"
                 >
                   {{ contenedorActual.contenedor.huerfanas_count }}
                 </span>
@@ -844,7 +844,7 @@ function progresoBarra(c) {
               :class="[
                 'flex-1 lg:flex-initial whitespace-nowrap inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
                 tabDetalle === 'resumen'
-                  ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+                  ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
                   : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
               ]"
             >
@@ -858,7 +858,7 @@ function progresoBarra(c) {
               :class="[
                 'flex-1 lg:flex-initial whitespace-nowrap inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition border',
                 tabDetalle === 'recepcion'
-                  ? 'bg-[var(--wms-accent)] text-white border-transparent shadow-xs'
+                  ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] border-transparent shadow-xs'
                   : 'text-[var(--wms-text-muted)] border-transparent hover:bg-[var(--wms-surface-2)] hover:text-[var(--wms-text)]',
               ]"
             >

@@ -205,7 +205,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
               celda.vacia
                 ? 'pointer-events-none opacity-0'
                 : celda.iso === modelValue
-                  ? 'bg-[var(--wms-accent)] text-white shadow-xs cursor-pointer'
+                  ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-xs cursor-pointer'
                   : celda.iso === hoyISO()
                     ? 'wms-pill-accent hover:opacity-90 cursor-pointer'
                     : 'text-[var(--wms-text-secondary)] hover:bg-[var(--wms-surface-3)] cursor-pointer',

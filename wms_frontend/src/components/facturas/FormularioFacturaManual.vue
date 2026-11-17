@@ -163,7 +163,7 @@ async function enviar() {
     <!-- Section 1 -->
     <section class="wms-card p-4 sm:p-6 space-y-4">
       <div class="flex items-center gap-2 border-b border-[var(--wms-divider)] pb-3">
-        <span class="w-6 h-6 rounded-full bg-[var(--wms-accent)] text-white text-xs font-extrabold flex items-center justify-center">
+        <span class="w-6 h-6 rounded-full bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] text-xs font-extrabold flex items-center justify-center">
           1
         </span>
         <h3 class="text-sm sm:text-base font-extrabold wms-text">Datos principales de la factura</h3>
@@ -220,7 +220,7 @@ async function enviar() {
     <section class="wms-card p-4 sm:p-6 space-y-4">
       <div class="flex items-center justify-between border-b border-[var(--wms-divider)] pb-3">
         <div class="flex items-center gap-2">
-          <span class="w-6 h-6 rounded-full bg-[var(--wms-accent)] text-white text-xs font-extrabold flex items-center justify-center">
+          <span class="w-6 h-6 rounded-full bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] text-xs font-extrabold flex items-center justify-center">
             2
           </span>
           <h3 class="text-sm sm:text-base font-extrabold wms-text">Artículos / Cajas</h3>
