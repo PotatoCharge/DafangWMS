@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { authService } from '../services/authService'
@@ -16,7 +16,16 @@ const username = ref('')
 const password = ref('')
 const mostrarPassword = ref(false)
 const cargando = ref(false)
-const errorMensaje = ref('')
+const errorMensaje = ref(auth.motivoBloqueo || '')
+
+watch(
+  () => auth.motivoBloqueo,
+  (motivo) => {
+    if (motivo) {
+      errorMensaje.value = motivo
+    }
+  },
+)
 
 async function iniciarSesion() {
   if (!username.value.trim() || !password.value) {
@@ -26,6 +35,7 @@ async function iniciarSesion() {
 
   cargando.value = true
   errorMensaje.value = ''
+  auth.motivoBloqueo = ''
 
   try {
     const data = await authService.login(username.value.trim(), password.value)

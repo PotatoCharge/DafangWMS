@@ -11,6 +11,7 @@ const VENTANA_ACTIVIDAD_MS = 3 * 60 * 1000;
 // Debe coincidir con REFRESH_TOKEN_TTL_SECONDS del backend.
 const VENTANA_INACTIVIDAD_MS = 60 * 60 * 1000;
 const INTERVALO_COMPROBACION_MS = 5 * 60 * 1000;
+const INTERVALO_COMPROBACION_HORARIO_MS = 2 * 60 * 1000;
 
 const EVENTOS_ACTIVIDAD = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];
 
@@ -22,6 +23,9 @@ const EVENTOS_ACTIVIDAD = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'to
  * volver a la pestaña también se evalúa; si el refresh responde 401 se avisa
  * a `alExpirar`, y pasada una hora de inactividad se comprueba la sesión
  * contra el servidor para volver al login sin esperar a la próxima acción.
+ *
+ * Para visores con restricción horaria, también programa la verificación
+ * exacta al llegar a la hora de cierre y valida cambios de horario cada 2 min.
  */
 export function useSesionActiva({ alExpirar } = {}) {
   const auth = useAuthStore();
@@ -29,11 +33,40 @@ export function useSesionActiva({ alExpirar } = {}) {
   let ultimaActividad = Date.now();
   let ultimoIntento = Date.now();
   let ultimaComprobacion = 0;
+  let ultimaComprobacionHorario = 0;
   let temporizador = null;
+  let temporizadorHorario = null;
   let renovando = false;
 
   const marcarActividad = () => {
     ultimaActividad = Date.now();
+  };
+
+  const verificarHorarioEnServidor = async () => {
+    if (!auth.autenticado || !auth.horarioRestringido) return;
+    try {
+      await auth.comprobarSesion();
+    } catch (error) {
+      if (error?.response?.status === 401) {
+        alExpirar?.();
+      }
+    }
+  };
+
+  const programarCierreHorario = () => {
+    if (temporizadorHorario) {
+      window.clearTimeout(temporizadorHorario);
+      temporizadorHorario = null;
+    }
+    if (!auth.autenticado || !auth.horarioRestringido || !auth.horarioFinTimestamp) {
+      return;
+    }
+    const restante = auth.horarioFinTimestamp - Date.now() + 1000;
+    const delay = Math.min(Math.max(1000, restante), 24 * 60 * 60 * 1000);
+    temporizadorHorario = window.setTimeout(() => {
+      temporizadorHorario = null;
+      verificarHorarioEnServidor();
+    }, delay);
   };
 
   const renovarSiCorresponde = async () => {
@@ -41,6 +74,19 @@ export function useSesionActiva({ alExpirar } = {}) {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
     const ahora = Date.now();
+
+    if (auth.horarioRestringido) {
+      if (auth.horarioFinTimestamp > 0 && ahora >= auth.horarioFinTimestamp) {
+        ultimaComprobacionHorario = ahora;
+        await verificarHorarioEnServidor();
+        return;
+      }
+      if (ahora - ultimaComprobacionHorario >= INTERVALO_COMPROBACION_HORARIO_MS) {
+        ultimaComprobacionHorario = ahora;
+        await verificarHorarioEnServidor();
+        if (!auth.autenticado) return;
+      }
+    }
 
     // Pasada la ventana de inactividad se consulta al servidor en lugar de
     // asumir que la sesión murió: otra pestaña pudo haberla renovado.
@@ -89,8 +135,17 @@ export function useSesionActiva({ alExpirar } = {}) {
       ultimaActividad = Date.now();
       ultimoIntento = Date.now();
       ultimaComprobacion = 0;
+      ultimaComprobacionHorario = Date.now();
     }
   });
+
+  watch(
+    () => [auth.autenticado, auth.horarioRestringido, auth.horarioFinTimestamp],
+    () => {
+      programarCierreHorario();
+    },
+    { immediate: true },
+  );
 
   onMounted(() => {
     EVENTOS_ACTIVIDAD.forEach((evento) => {
@@ -110,6 +165,10 @@ export function useSesionActiva({ alExpirar } = {}) {
     if (temporizador) {
       window.clearInterval(temporizador);
       temporizador = null;
+    }
+    if (temporizadorHorario) {
+      window.clearTimeout(temporizadorHorario);
+      temporizadorHorario = null;
     }
   });
 

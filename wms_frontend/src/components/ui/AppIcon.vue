@@ -233,6 +233,7 @@ const ICONS = {
     'm19.07 4.93-1.41 1.41',
   ],
   moon: ['M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z'],
+  clock: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 6v6l4 2'],
 }
 
 const paths = computed(() => ICONS[props.name] || ICONS.info)

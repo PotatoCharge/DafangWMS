@@ -6,17 +6,18 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.database import SessionLocal
 from app.routes.auth import limiter
-from app.auth_cookies import verificar_csrf
+from app.auth_cookies import clear_session_cookies, verificar_csrf
 from app.models import Usuario
 from app.rutas_seguras import RutaNoPermitida, ruta_bajo, validar_ruta_relativa
 from app.security import requerir_admin, requerir_permiso, get_current_user, obtener_permisos_usuario
 from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy
 from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
+from app.services.horario_acceso import HorarioAccesoError
 from app.services.legacy_db import (
     CARPETA_FOTOS_ELIMINADAS,
     asegurar_legacy_en_bd,
@@ -57,6 +58,18 @@ app = FastAPI(
 # Integración de SlowAPI para Rate Limiting
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(HorarioAccesoError)
+async def manejar_horario_acceso_error(_request: Request, exc: HorarioAccesoError):
+    response = JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+    clear_session_cookies(response)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 cors_origins_env = os.getenv("CORS_ORIGINS", "https://dafang.felgve.com")
 cors_origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]

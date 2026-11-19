@@ -6,6 +6,9 @@ import { crearPermisosDefault } from '../composables/permisos'
 let refreshPromise = null
 let bootstrapPromise = null
 
+const esErrorFueraDeHorario = (err) =>
+  String(err?.response?.headers?.['x-token-error'] || '').toLowerCase() === 'fuera_de_horario'
+
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     autenticado: false,
@@ -16,6 +19,10 @@ export const useAuthStore = defineStore('auth', {
     puedeVerFirmas: false,
     permisos: crearPermisosDefault(),
     csrfToken: '',
+    motivoBloqueo: '',
+    horarioRestringido: false,
+    horarioFinTimestamp: 0,
+    horarioResumen: null,
   }),
 
   getters: {
@@ -47,6 +54,18 @@ export const useAuthStore = defineStore('auth', {
   },
 
   actions: {
+    aplicarHorario(horario) {
+      if (horario && horario.restringido && Number(horario.segundos_restantes) > 0) {
+        this.horarioRestringido = true
+        this.horarioFinTimestamp = Date.now() + Number(horario.segundos_restantes) * 1000
+        this.horarioResumen = horario
+      } else {
+        this.horarioRestringido = false
+        this.horarioFinTimestamp = 0
+        this.horarioResumen = null
+      }
+    },
+
     aplicarSesion(data) {
       if (!data) return
       this.autenticado = true
@@ -61,6 +80,8 @@ export const useAuthStore = defineStore('auth', {
       if (data.csrf_token) {
         this.csrfToken = data.csrf_token
       }
+      this.motivoBloqueo = ''
+      this.aplicarHorario(data.horario_acceso)
       this.listo = true
     },
 
@@ -68,7 +89,7 @@ export const useAuthStore = defineStore('auth', {
       this.aplicarSesion(data)
     },
 
-    limpiar() {
+    limpiar(opciones = {}) {
       this.autenticado = false
       this.username = ''
       this.rol = ''
@@ -76,6 +97,12 @@ export const useAuthStore = defineStore('auth', {
       this.puedeVerFirmas = false
       this.permisos = crearPermisosDefault()
       this.csrfToken = ''
+      this.horarioRestringido = false
+      this.horarioFinTimestamp = 0
+      this.horarioResumen = null
+      if (opciones && Object.prototype.hasOwnProperty.call(opciones, 'motivo')) {
+        this.motivoBloqueo = String(opciones.motivo || '')
+      }
       this.listo = true
     },
 
@@ -85,6 +112,12 @@ export const useAuthStore = defineStore('auth', {
         this.aplicarSesion(data)
         return true
       } catch (err) {
+        if (esErrorFueraDeHorario(err)) {
+          this.limpiar({
+            motivo: err?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
+          })
+          return false
+        }
         if (err?.response?.status === 401) {
           const renovado = await this.refrescar()
           if (renovado) {
@@ -93,17 +126,23 @@ export const useAuthStore = defineStore('auth', {
               this.aplicarSesion(data)
               return true
             } catch (retryErr) {
-              if (retryErr?.response?.status === 401 || !this.autenticado) {
-                this.limpiar()
+              if (esErrorFueraDeHorario(retryErr)) {
+                this.limpiar({
+                  motivo: retryErr?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
+                })
+              } else if (retryErr?.response?.status === 401 || !this.autenticado) {
+                this.limpiar({ motivo: '' })
               }
               return false
             }
           }
-          this.limpiar()
+          if (!this.motivoBloqueo) {
+            this.limpiar({ motivo: '' })
+          }
           return false
         }
-        if (!this.autenticado) {
-          this.limpiar()
+        if (!this.autenticado && !this.motivoBloqueo) {
+          this.limpiar({ motivo: '' })
         }
         return this.autenticado
       }
@@ -115,6 +154,12 @@ export const useAuthStore = defineStore('auth', {
         this.aplicarSesion(data)
         return true
       } catch (err) {
+        if (esErrorFueraDeHorario(err)) {
+          this.limpiar({
+            motivo: err?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
+          })
+          throw err
+        }
         if (err?.response?.status === 401) {
           const renovado = await this.refrescar()
           if (renovado) {
@@ -122,7 +167,9 @@ export const useAuthStore = defineStore('auth', {
             this.aplicarSesion(data)
             return true
           }
-          this.limpiar()
+          if (!this.motivoBloqueo) {
+            this.limpiar({ motivo: '' })
+          }
         }
         throw err
       }
@@ -156,12 +203,19 @@ export const useAuthStore = defineStore('auth', {
             }
             this.puedeVerFirmas = Boolean(data.permisos.ver_firmas ?? this.puedeVerFirmas)
           }
+          if (data?.horario_acceso !== undefined) {
+            this.aplicarHorario(data.horario_acceso)
+          }
           this.autenticado = true
           this.listo = true
           return true
         } catch (err) {
-          if (err?.response?.status === 401) {
-            this.limpiar()
+          if (esErrorFueraDeHorario(err)) {
+            this.limpiar({
+              motivo: err?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
+            })
+          } else if (err?.response?.status === 401) {
+            this.limpiar({ motivo: '' })
           }
           return false
         } finally {
@@ -177,7 +231,7 @@ export const useAuthStore = defineStore('auth', {
       } catch {
         // Limpiar estado local incluso si el token ya expiró en servidor
       } finally {
-        this.limpiar()
+        this.limpiar({ motivo: '' })
       }
     },
   },

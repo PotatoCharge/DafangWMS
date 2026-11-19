@@ -43,4 +43,14 @@ export const authService = {
     const { data } = await api.delete(`/api/auth/usuarios/${id}`)
     return data
   },
+
+  async obtenerHorarioVisores() {
+    const { data } = await api.get('/api/auth/horario-visores')
+    return data
+  },
+
+  async actualizarHorarioVisores(payload) {
+    const { data } = await api.put('/api/auth/horario-visores', payload)
+    return data
+  },
 }

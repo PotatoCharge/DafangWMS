@@ -53,6 +53,17 @@ function aplicarInterceptoresAInstancia(instancia, { getAuth, onErrorToast }) {
       }
 
       const detail = String(error?.response?.data?.detail || '')
+      const tokenError = String(error?.response?.headers?.['x-token-error'] || '').toLowerCase()
+      if (status === 403 && tokenError === 'fuera_de_horario' && !url.includes('/api/auth/login')) {
+        const motivo = detail || 'Tu horario de acceso ha finalizado.'
+        auth?.limpiar({ motivo })
+        if (!config.silencioso && !error?._toastMostrado) {
+          error._toastMostrado = true
+          onErrorToast?.(motivo)
+        }
+        return Promise.reject(error)
+      }
+
       if (
         status === 403 &&
         detail.toLowerCase().includes('csrf') &&

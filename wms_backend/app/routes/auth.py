@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
 from fastapi.responses import HTMLResponse
@@ -18,6 +18,12 @@ limiter = Limiter(key_func=get_remote_address)
 
 from app.database import get_db
 from app.models import Usuario, FacturaInventario, Cliente
+from app.services.horario_acceso import (
+    evaluar_acceso_usuario,
+    guardar_config_horario,
+    obtener_config_horario,
+    verificar_horario_acceso,
+)
 from app.services.legacy_db import obtener_firmas_visor_legacy
 from app.utils import formatear_hora_12h
 from app.auth_cookies import (
@@ -57,6 +63,7 @@ class UsuarioCreate(BaseModel):
     puede_ver_firmas: bool = False
     permisos: Optional[Dict[str, bool]] = None
     activo: bool = True
+    exceptuar_horario: bool = False
 
 
 class UsuarioUpdate(BaseModel):
@@ -67,6 +74,14 @@ class UsuarioUpdate(BaseModel):
     puede_ver_firmas: bool = False
     permisos: Optional[Dict[str, bool]] = None
     activo: bool = True
+    exceptuar_horario: bool = False
+
+
+class HorarioVisoresUpdate(BaseModel):
+    habilitado: bool = False
+    hora_inicio: str = "08:00"
+    hora_fin: str = "18:00"
+    dias_semana: List[int] = [0, 1, 2, 3, 4]
 
 def crear_token_temporal_visor(user: Usuario, minutos: int = VISOR_TIMEOUT_MINUTES) -> str:
     """Genera un JWT temporal de 5 minutos exclusivo para mantener viva la sesión por actividad."""
@@ -100,6 +115,8 @@ def login(
     if not user.activo:
         raise HTTPException(status_code=400, detail="Este usuario ha sido desactivado por el administrador.")
 
+    horario_info = verificar_horario_acceso(user, db)
+
     permisos_dict = obtener_permisos_usuario(user)
     permiso_firmas = permisos_dict.get("ver_firmas", False)
 
@@ -126,6 +143,7 @@ def login(
         "codigo_cliente_asignado": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
         "permisos": permisos_dict,
+        "horario_acceso": horario_info,
     }
 
 
@@ -172,6 +190,8 @@ def refrescar_access_token(
     if not user or not user.activo:
         raise HTTPException(status_code=401, detail="Usuario inactivo o no encontrado.")
 
+    horario_info = verificar_horario_acceso(user, db)
+
     permisos_dict = obtener_permisos_usuario(user)
     permiso_firmas = permisos_dict.get("ver_firmas", False)
     nuevo_access_token = create_access_token(data={
@@ -195,6 +215,7 @@ def refrescar_access_token(
         "token_type": "bearer",
         "permisos": permisos_dict,
         "csrf_token": csrf_token,
+        "horario_acceso": horario_info,
     }
 
 
@@ -202,6 +223,7 @@ def refrescar_access_token(
 def obtener_sesion_actual(
     request: Request,
     response: Response,
+    db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
     """Datos de la sesión actual para reconstruir el estado del frontend tras recargar."""
@@ -219,6 +241,7 @@ def obtener_sesion_actual(
         "puede_ver_firmas": permisos_dict.get("ver_firmas", False),
         "permisos": permisos_dict,
         "csrf_token": csrf_token,
+        "horario_acceso": evaluar_acceso_usuario(current_user, db),
     }
 
 
@@ -230,7 +253,10 @@ def cerrar_sesion(response: Response):
 
 
 @router.post("/renovar-token-visor")
-def renovar_token_visor(current_user: Usuario = Depends(get_current_user)):
+def renovar_token_visor(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
     """Renueva por otros 5 minutos el token del visor cuando se detecta actividad del usuario."""
     if not current_user.activo:
         raise HTTPException(status_code=403, detail="Usuario desactivado.")
@@ -240,6 +266,7 @@ def renovar_token_visor(current_user: Usuario = Depends(get_current_user)):
     return {
         "visor_token": crear_token_temporal_visor(current_user, VISOR_TIMEOUT_MINUTES),
         "timeout_seconds": VISOR_TIMEOUT_MINUTES * 60,
+        "horario_acceso": evaluar_acceso_usuario(current_user, db),
     }
 
 
@@ -372,6 +399,7 @@ def obtener_firmas_factura(
         "rol": current_user.rol,
         "firmas": firmas,
         "visor_token_renovado": crear_token_temporal_visor(current_user, VISOR_TIMEOUT_MINUTES),
+        "horario_acceso": evaluar_acceso_usuario(current_user, db),
     }
 
 
@@ -392,6 +420,29 @@ def visor_firmas_html(
 # ==========================================
 # PANEL DE ADMINISTRACIÓN DE USUARIOS (SOLO ADMIN)
 # ==========================================
+@router.get("/horario-visores")
+def obtener_horario_visores(
+    db: Session = Depends(get_db),
+    current_admin: Usuario = Depends(requerir_admin),
+):
+    return obtener_config_horario(db)
+
+
+@router.put("/horario-visores")
+def actualizar_horario_visores(
+    datos: HorarioVisoresUpdate,
+    db: Session = Depends(get_db),
+    current_admin: Usuario = Depends(requerir_admin),
+):
+    return guardar_config_horario(
+        db=db,
+        habilitado=datos.habilitado,
+        hora_inicio=datos.hora_inicio,
+        hora_fin=datos.hora_fin,
+        dias_semana=datos.dias_semana,
+    )
+
+
 @router.get("/usuarios")
 def listar_usuarios(db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
     usuarios = db.query(Usuario).order_by(Usuario.id.asc()).all()
@@ -403,6 +454,7 @@ def listar_usuarios(db: Session = Depends(get_db), current_admin: Usuario = Depe
         "puede_ver_firmas": obtener_permisos_usuario(u).get("ver_firmas", False),
         "permisos": obtener_permisos_usuario(u),
         "activo": u.activo,
+        "exceptuar_horario": bool(getattr(u, "exceptuar_horario", False)),
     } for u in usuarios]
 
 @router.post("/usuarios")
@@ -432,6 +484,7 @@ def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_a
         puede_ver_firmas=permiso_firmas,
         permisos=json.dumps(permisos_dict),
         activo=datos.activo,
+        exceptuar_horario=bool(datos.exceptuar_horario) if datos.rol == "visor" else False,
     )
     db.add(nuevo)
     db.commit()
@@ -452,6 +505,14 @@ def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depe
     if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
         raise HTTPException(400, "Debes asignar un código de cliente para el rol 'cliente'.")
 
+    nueva_excepcion = bool(datos.exceptuar_horario) if datos.rol == "visor" else False
+    if (
+        u.id == current_admin.id
+        and current_admin.rol != "admin"
+        and nueva_excepcion != bool(getattr(u, "exceptuar_horario", False))
+    ):
+        raise HTTPException(403, "No puedes modificar la excepción de horario de tu propio usuario.")
+
     if u.id == current_admin.id and (datos.rol != "admin" or not datos.activo):
         raise HTTPException(400, "No puedes quitarte el permiso de administrador ni desactivar tu propio usuario.")
 
@@ -464,6 +525,7 @@ def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depe
     u.puede_ver_firmas = permiso_firmas
     u.permisos = json.dumps(permisos_dict)
     u.activo = datos.activo
+    u.exceptuar_horario = nueva_excepcion
 
     if datos.password and datos.password.strip():
         if len(datos.password.strip()) < 8:

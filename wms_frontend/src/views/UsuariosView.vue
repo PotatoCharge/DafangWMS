@@ -8,12 +8,15 @@ import AppButton from '../components/ui/AppButton.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import UsuarioFormModal from '../components/usuarios/UsuarioFormModal.vue'
+import HorarioVisoresCard from '../components/usuarios/HorarioVisoresCard.vue'
 
 const { toastSuccess, toastCatch } = useToast()
 const { confirmarEliminar } = useConfirm()
 
 const usuarios = ref([])
 const cargando = ref(false)
+const horarioVisores = ref(null)
+const cargandoHorario = ref(false)
 const modalAbierto = ref(false)
 const modo = ref('crear')
 const usuarioEditando = ref(null)
@@ -28,6 +31,17 @@ async function cargarUsuarios() {
     toastCatch(err, 'No se pudo cargar la lista de usuarios.')
   } finally {
     cargando.value = false
+  }
+}
+
+async function cargarHorario() {
+  cargandoHorario.value = true
+  try {
+    horarioVisores.value = await authService.obtenerHorarioVisores()
+  } catch (err) {
+    toastCatch(err, 'No se pudo cargar la configuración de horario.')
+  } finally {
+    cargandoHorario.value = false
   }
 }
 
@@ -99,6 +113,7 @@ function etiquetaRol(rol) {
 
 onMounted(() => {
   cargarUsuarios()
+  cargarHorario()
 })
 </script>
 
@@ -110,13 +125,19 @@ onMounted(() => {
           Usuarios y Permisos Modulares
         </h2>
         <p class="text-xs sm:text-sm wms-text-muted">
-          Administra accesos por módulo, visualización de firmas y cuentas de clientes o brokers
+          Administra accesos por módulo, horarios para visores y cuentas de clientes o brokers
         </p>
       </div>
       <AppButton variant="primary" icon="plus" @click="abrirCrear">
         Nuevo usuario
       </AppButton>
     </div>
+
+    <HorarioVisoresCard
+      :horario="horarioVisores"
+      :cargando="cargandoHorario"
+      @actualizado="horarioVisores = $event"
+    />
 
     <div v-if="cargando && usuarios.length === 0" class="wms-card p-10 text-center text-sm wms-text-muted">
       Cargando usuarios...
@@ -149,9 +170,23 @@ onMounted(() => {
               <td class="px-4 py-3.5 font-bold wms-text-muted tabular-nums">{{ u.id }}</td>
               <td class="px-4 py-3.5 font-extrabold text-[var(--wms-accent-text)]">{{ u.username }}</td>
               <td class="px-4 py-3.5">
-                <span :class="['inline-flex whitespace-nowrap px-2.5 py-1 rounded-full border text-xs font-bold', etiquetaRol(u.rol).cls]">
-                  {{ etiquetaRol(u.rol).label }}
-                </span>
+                <div class="flex flex-col items-start gap-1">
+                  <span :class="['inline-flex whitespace-nowrap px-2.5 py-1 rounded-full border text-xs font-bold', etiquetaRol(u.rol).cls]">
+                    {{ etiquetaRol(u.rol).label }}
+                  </span>
+                  <span
+                    v-if="u.rol === 'visor' && u.exceptuar_horario"
+                    class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/12 dark:text-sky-300 dark:border-sky-500/35"
+                  >
+                    Sin límite horario
+                  </span>
+                  <span
+                    v-else-if="u.rol === 'visor' && horarioVisores?.habilitado"
+                    class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-[var(--wms-surface-2)] text-[var(--wms-text-muted)] border-[var(--wms-border)]"
+                  >
+                    Con horario
+                  </span>
+                </div>
               </td>
               <td class="px-4 py-3.5">
                 <span v-if="u.rol === 'admin'" class="text-xs font-bold text-violet-700 dark:text-violet-300">
@@ -204,6 +239,18 @@ onMounted(() => {
                 <span class="text-base font-extrabold wms-text">{{ u.username }}</span>
                 <span :class="['inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold', etiquetaRol(u.rol).cls]">
                   {{ etiquetaRol(u.rol).label }}
+                </span>
+                <span
+                  v-if="u.rol === 'visor' && u.exceptuar_horario"
+                  class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/12 dark:text-sky-300 dark:border-sky-500/35"
+                >
+                  Sin límite horario
+                </span>
+                <span
+                  v-else-if="u.rol === 'visor' && horarioVisores?.habilitado"
+                  class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-[var(--wms-surface-2)] text-[var(--wms-text-muted)] border-[var(--wms-border)]"
+                >
+                  Con horario
                 </span>
               </div>
               <p class="text-xs wms-text-muted mt-0.5">ID #{{ u.id }}</p>

@@ -33,6 +33,7 @@ function buildInitialForm() {
         : [],
       permisos: { ...crearPermisosDefault(), ...(props.usuario.permisos || {}) },
       activo: Boolean(props.usuario.activo),
+      exceptuar_horario: Boolean(props.usuario.exceptuar_horario),
     }
   }
 
@@ -44,6 +45,7 @@ function buildInitialForm() {
     codigos_clientes_asignados: [],
     permisos: crearPermisosDefault(),
     activo: true,
+    exceptuar_horario: false,
   }
 }
 
@@ -61,6 +63,9 @@ watch(
 function alCambiarRol() {
   if (form.value.rol === 'cliente') {
     form.value.permisos = permisosParaRol('cliente')
+  }
+  if (form.value.rol !== 'visor') {
+    form.value.exceptuar_horario = false
   }
 }
 
@@ -83,6 +88,8 @@ function enviar() {
       form.value.rol === 'admin' ? true : Boolean(form.value.permisos.ver_firmas),
     permisos: form.value.permisos,
     activo: form.value.activo,
+    exceptuar_horario:
+      form.value.rol === 'visor' ? Boolean(form.value.exceptuar_horario) : false,
   })
 }
 </script>
@@ -137,6 +144,23 @@ function enviar() {
       />
 
       <PermisosCheckboxes v-model="form.permisos" :rol="form.rol" />
+
+      <label
+        v-if="form.rol === 'visor'"
+        class="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--wms-surface-2)] border border-[var(--wms-border)] text-sm cursor-pointer select-none"
+      >
+        <input
+          v-model="form.exceptuar_horario"
+          type="checkbox"
+          class="mt-0.5 w-4 h-4 rounded border-[var(--wms-border-strong)] bg-[var(--wms-input-bg)] text-[var(--wms-accent)]"
+        />
+        <span class="space-y-0.5">
+          <span class="block font-semibold wms-text">Exceptuar de restricción de horario</span>
+          <span class="block text-xs wms-text-muted">
+            Permite que este visor inicie sesión y opere a cualquier hora, incluso fuera del horario general.
+          </span>
+        </span>
+      </label>
 
       <label class="flex items-center gap-2.5 text-sm font-semibold wms-text-secondary cursor-pointer select-none">
         <input

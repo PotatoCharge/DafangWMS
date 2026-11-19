@@ -218,6 +218,16 @@
 
     let ultimoRenovadoBackend = 0;
     let ultimoRegistroActividad = 0;
+    let horarioFinVisorMs = 0;
+    let ultimaComprobacionHorario = 0;
+
+    function actualizarLimiteHorarioVisor(horario) {
+      if (horario && horario.restringido && horario.segundos_restantes > 0) {
+        horarioFinVisorMs = Date.now() + horario.segundos_restantes * 1000;
+      } else {
+        horarioFinVisorMs = 0;
+      }
+    }
 
     document.getElementById('targetInfo').textContent =
       `Factura N° ${factura || '—'} ${cliente ? '• Cliente Cód: ' + cliente : ''}`;
@@ -247,6 +257,7 @@
     function limpiarStorageVisor() {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(LAST_ACTIVE_KEY);
+      horarioFinVisorMs = 0;
     }
 
     function cerrarSesion(motivo = 'Sesión cerrada.') {
@@ -268,6 +279,30 @@
       }
     }
 
+    function validarHorarioConBackend(tokenActual) {
+      fetch('/api/auth/renovar-token-visor', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${tokenActual}` }
+      })
+        .then(async r => {
+          if (r.status === 401 || r.status === 403) {
+            const errData = await r.json().catch(() => ({}));
+            cerrarSesion(errData.detail || 'Tu sesión ya no tiene acceso en este horario.');
+            return null;
+          }
+          return r.ok ? r.json() : null;
+        })
+        .then(data => {
+          if (data && data.visor_token) {
+            localStorage.setItem(TOKEN_KEY, data.visor_token);
+          }
+          if (data && data.horario_acceso) {
+            actualizarLimiteHorarioVisor(data.horario_acceso);
+          }
+        })
+        .catch(() => {});
+    }
+
     // Registrar actividad del usuario (ratón, clic, teclado, scroll o toque)
     function registrarActividadUsuario() {
       const ahora = Date.now();
@@ -282,17 +317,7 @@
       // Si pasó más de 60s desde la última renovación del JWT en el backend, renovarlo en segundo plano
       if (ahora - ultimoRenovadoBackend > 60 * 1000) {
         ultimoRenovadoBackend = ahora;
-        fetch('/api/auth/renovar-token-visor', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${tokenActual}` }
-        })
-          .then(r => r.ok ? r.json() : null)
-          .then(data => {
-            if (data && data.visor_token) {
-              localStorage.setItem(TOKEN_KEY, data.visor_token);
-            }
-          })
-          .catch(() => {});
+        validarHorarioConBackend(tokenActual);
       }
     }
 
@@ -308,7 +333,7 @@
       }
     });
 
-    // Reloj en vivo que verifica cada segundo si se cumplieron los 5 minutos de inactividad
+    // Reloj en vivo que verifica cada segundo si se cumplieron los 5 minutos de inactividad o el fin de horario
     setInterval(() => {
       if (document.getElementById('visorView').style.display === 'none') return;
 
@@ -319,7 +344,13 @@
         return;
       }
 
-      const restanteMs = INACTIVITY_LIMIT_MS - (Date.now() - lastActive);
+      const ahora = Date.now();
+      if (horarioFinVisorMs > 0 && ahora >= horarioFinVisorMs && ahora - ultimaComprobacionHorario > 10 * 1000) {
+        ultimaComprobacionHorario = ahora;
+        validarHorarioConBackend(token);
+      }
+
+      const restanteMs = INACTIVITY_LIMIT_MS - (ahora - lastActive);
       if (restanteMs <= 0) {
         cerrarSesion('🔒 Sesión bloqueada automáticamente por 5 minutos de inactividad.');
         return;
@@ -366,6 +397,7 @@
         const data = await res.json();
         // Abrir un enlace nuevo desde Excel cuenta como actividad y renueva los 5 minutos
         guardarSesionActiva(data.visor_token_renovado || token);
+        actualizarLimiteHorarioVisor(data.horario_acceso);
         renderizarFirmas(data);
       } catch (e) {
         mostrarLogin('Error de conexión con el servidor.');

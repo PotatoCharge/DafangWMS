@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.auth_cookies import ACCESS_COOKIE, ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_TTL_SECONDS
 from app.database import get_db
 from app.models import Usuario
+from app.services.horario_acceso import verificar_horario_acceso
 
 load_dotenv()
 
@@ -133,6 +134,7 @@ def get_current_user(
     user = db.query(Usuario).filter(Usuario.username == username).first()
     if user is None or not user.activo:
         raise credentials_exception
+    verificar_horario_acceso(user, db)
     return user
 
 def requerir_admin(current_user: Usuario = Depends(get_current_user)):

@@ -1,5 +1,5 @@
 from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Text, Boolean, UniqueConstraint, Index
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, false
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.database import Base
@@ -174,6 +174,18 @@ class Usuario(Base):
     puede_ver_firmas = Column(Boolean, default=False)
     permisos = Column(Text, nullable=True, default="{}")
     activo = Column(Boolean, default=True)
+    exceptuar_horario = Column(Boolean, default=False, nullable=False, server_default=false())
+
+
+class ConfiguracionHorarioVisores(Base):
+    """Configuración global del horario de acceso permitido para usuarios con rol visor."""
+    __tablename__ = "configuracion_horario_visores"
+    id = Column(Integer, primary_key=True, default=1)
+    habilitado = Column(Boolean, default=False, nullable=False, server_default=false())
+    hora_inicio = Column(String(5), default="08:00", nullable=False, server_default="08:00")
+    hora_fin = Column(String(5), default="18:00", nullable=False, server_default="18:00")
+    dias_semana = Column(String, default="[0, 1, 2, 3, 4]", nullable=False, server_default="[0, 1, 2, 3, 4]")
+    actualizado_en = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 class PaqueteImportado(Base):
     __tablename__ = "paquetes_importados"
