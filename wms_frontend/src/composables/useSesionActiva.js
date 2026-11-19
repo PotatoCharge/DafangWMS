@@ -43,7 +43,7 @@ export function useSesionActiva({ alExpirar } = {}) {
   };
 
   const verificarHorarioEnServidor = async () => {
-    if (!auth.autenticado || !auth.horarioRestringido) return;
+    if (!auth.autenticado || (!auth.horarioRestringido && !auth.esVisorControlado)) return;
     try {
       await auth.comprobarSesion();
     } catch (error) {
@@ -75,8 +75,8 @@ export function useSesionActiva({ alExpirar } = {}) {
 
     const ahora = Date.now();
 
-    if (auth.horarioRestringido) {
-      if (auth.horarioFinTimestamp > 0 && ahora >= auth.horarioFinTimestamp) {
+    if (auth.horarioRestringido || auth.esVisorControlado) {
+      if (auth.horarioRestringido && auth.horarioFinTimestamp > 0 && ahora >= auth.horarioFinTimestamp) {
         ultimaComprobacionHorario = ahora;
         await verificarHorarioEnServidor();
         return;
@@ -126,6 +126,9 @@ export function useSesionActiva({ alExpirar } = {}) {
     // Volver a la pestaña cuenta como actividad: si aún queda ventana, se
     // renueva; si ya venció, el refresh devolverá 401 y se cierra la sesión.
     marcarActividad();
+    if (auth.esVisorControlado) {
+      ultimaComprobacionHorario = 0;
+    }
     renovarSiCorresponde();
   };
 

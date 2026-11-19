@@ -440,6 +440,84 @@ class TestHorarioVisores(unittest.TestCase):
             )
             self.assertEqual(res_upd.status_code, 403)
 
+    def test_bloqueo_total_restringe_independiente_del_horario_y_respeta_excepcion(self):
+        # Incluso con horario deshabilitado y dentro de jornada laboral (jueves 10:00 AM)
+        jueves_1000 = datetime(2026, 11, 19, 10, 0, 0).astimezone()
+        with patch("app.services.horario_acceso.obtener_hora_servidor", return_value=jueves_1000):
+            # Visor normal sin mod_usuarios no puede activar bloqueo_total
+            res_visor = self._login("visor_normal")
+            self.assertEqual(res_visor.status_code, 200)
+            token_visor = res_visor.json()["access_token"]
+            csrf_visor = res_visor.json()["csrf_token"]
+            self.assertEqual(
+                self.client.patch(
+                    "/api/auth/horario-visores/bloqueo-total",
+                    json={"bloqueo_total": True},
+                    headers={"X-CSRF-Token": csrf_visor},
+                ).status_code,
+                403,
+            )
+            self.client.cookies.clear()
+
+            # Admin activa bloqueo total (con horario general aún deshabilitado)
+            res_admin = self._login("admin")
+            csrf_admin = res_admin.json()["csrf_token"]
+            res_lock = self.client.patch(
+                "/api/auth/horario-visores/bloqueo-total",
+                json={"bloqueo_total": True},
+                headers={"X-CSRF-Token": csrf_admin},
+            )
+            self.assertEqual(res_lock.status_code, 200)
+            self.assertTrue(res_lock.json()["bloqueo_total"])
+            self.assertFalse(res_lock.json()["habilitado"])
+            self.client.cookies.clear()
+
+            # El token previamente activo del visor normal se corta de inmediato
+            res_me = self.client.get(
+                "/api/auth/me",
+                headers={"Authorization": f"Bearer {token_visor}"},
+            )
+            self.assertEqual(res_me.status_code, 403)
+            self.assertEqual(res_me.headers.get("x-token-error"), "fuera_de_horario")
+            self.assertIn("almacén cerrado", res_me.json()["detail"].lower())
+
+            # Nuevo login de visor normal también queda bloqueado aunque esté en horario laboral
+            res_login_bloqueado = self._login("visor_normal")
+            self.assertEqual(res_login_bloqueado.status_code, 403)
+            self.assertEqual(res_login_bloqueado.headers.get("x-token-error"), "fuera_de_horario")
+
+            # Visor exceptuado, admin y cliente siguen entrando sin problema
+            for usr in ("visor_vip", "admin", "cliente_uno"):
+                res_ok = self._login(usr)
+                self.assertEqual(res_ok.status_code, 200)
+                self.client.cookies.clear()
+
+            # Guardar horario sin enviar bloqueo_total conserva bloqueo_total=True
+            res_put = self._configurar_horario_como_admin(
+                habilitado=True, hora_inicio="08:00", hora_fin="18:00", dias_semana=[0, 1, 2, 3, 4]
+            )
+            self.assertEqual(res_put.status_code, 200)
+            self.assertTrue(res_put.json()["bloqueo_total"])
+            self.assertTrue(res_put.json()["habilitado"])
+
+            # Aún dentro del horario 08:00-18:00 sigue bloqueado hasta reabrir
+            self.assertEqual(self._login("visor_normal").status_code, 403)
+
+            # Admin desactiva el cierre total
+            res_admin2 = self._login("admin")
+            csrf_admin2 = res_admin2.json()["csrf_token"]
+            res_unlock = self.client.patch(
+                "/api/auth/horario-visores/bloqueo-total",
+                json={"bloqueo_total": False},
+                headers={"X-CSRF-Token": csrf_admin2},
+            )
+            self.assertEqual(res_unlock.status_code, 200)
+            self.assertFalse(res_unlock.json()["bloqueo_total"])
+            self.client.cookies.clear()
+
+            # Ahora dentro de horario vuelve a ingresar normal
+            self.assertEqual(self._login("visor_normal").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

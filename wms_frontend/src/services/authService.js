@@ -53,4 +53,11 @@ export const authService = {
     const { data } = await api.put('/api/auth/horario-visores', payload)
     return data
   },
+
+  async actualizarBloqueoTotalVisores(bloqueoTotal) {
+    const { data } = await api.patch('/api/auth/horario-visores/bloqueo-total', {
+      bloqueo_total: Boolean(bloqueoTotal),
+    })
+    return data
+  },
 }

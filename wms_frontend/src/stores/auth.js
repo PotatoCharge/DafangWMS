@@ -21,12 +21,15 @@ export const useAuthStore = defineStore('auth', {
     csrfToken: '',
     motivoBloqueo: '',
     horarioRestringido: false,
+    exceptuadoHorario: false,
     horarioFinTimestamp: 0,
     horarioResumen: null,
   }),
 
   getters: {
     esAdmin: (state) => state.rol === 'admin',
+    esVisorControlado: (state) =>
+      Boolean(state.autenticado && state.rol === 'visor' && !state.exceptuadoHorario),
 
     tienePermiso: (state) => (permiso) => {
       if (!state.autenticado) return false
@@ -55,6 +58,7 @@ export const useAuthStore = defineStore('auth', {
 
   actions: {
     aplicarHorario(horario) {
+      this.exceptuadoHorario = Boolean(horario?.exceptuado)
       if (horario && horario.restringido && Number(horario.segundos_restantes) > 0) {
         this.horarioRestringido = true
         this.horarioFinTimestamp = Date.now() + Number(horario.segundos_restantes) * 1000
@@ -62,7 +66,7 @@ export const useAuthStore = defineStore('auth', {
       } else {
         this.horarioRestringido = false
         this.horarioFinTimestamp = 0
-        this.horarioResumen = null
+        this.horarioResumen = horario || null
       }
     },
 
@@ -98,6 +102,7 @@ export const useAuthStore = defineStore('auth', {
       this.permisos = crearPermisosDefault()
       this.csrfToken = ''
       this.horarioRestringido = false
+      this.exceptuadoHorario = false
       this.horarioFinTimestamp = 0
       this.horarioResumen = null
       if (opciones && Object.prototype.hasOwnProperty.call(opciones, 'motivo')) {

@@ -181,6 +181,12 @@ onMounted(() => {
                     Sin límite horario
                   </span>
                   <span
+                    v-else-if="u.rol === 'visor' && horarioVisores?.bloqueo_total"
+                    class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/12 dark:text-rose-300 dark:border-rose-500/35"
+                  >
+                    Acceso bloqueado
+                  </span>
+                  <span
                     v-else-if="u.rol === 'visor' && horarioVisores?.habilitado"
                     class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-[var(--wms-surface-2)] text-[var(--wms-text-muted)] border-[var(--wms-border)]"
                   >
@@ -245,6 +251,12 @@ onMounted(() => {
                   class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/12 dark:text-sky-300 dark:border-sky-500/35"
                 >
                   Sin límite horario
+                </span>
+                <span
+                  v-else-if="u.rol === 'visor' && horarioVisores?.bloqueo_total"
+                  class="inline-flex whitespace-nowrap px-2 py-0.5 rounded-full border text-[11px] font-bold bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/12 dark:text-rose-300 dark:border-rose-500/35"
+                >
+                  Acceso bloqueado
                 </span>
                 <span
                   v-else-if="u.rol === 'visor' && horarioVisores?.habilitado"

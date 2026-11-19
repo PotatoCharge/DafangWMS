@@ -182,6 +182,7 @@ class ConfiguracionHorarioVisores(Base):
     __tablename__ = "configuracion_horario_visores"
     id = Column(Integer, primary_key=True, default=1)
     habilitado = Column(Boolean, default=False, nullable=False, server_default=false())
+    bloqueo_total = Column(Boolean, default=False, nullable=False, server_default=false())
     hora_inicio = Column(String(5), default="08:00", nullable=False, server_default="08:00")
     hora_fin = Column(String(5), default="18:00", nullable=False, server_default="18:00")
     dias_semana = Column(String, default="[0, 1, 2, 3, 4]", nullable=False, server_default="[0, 1, 2, 3, 4]")

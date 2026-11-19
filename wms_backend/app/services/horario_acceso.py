@@ -1,4 +1,4 @@
-"""Control de horario de acceso para usuarios con rol visor."""
+"""Control de horario de acceso y cierre total para usuarios con rol visor."""
 
 from datetime import datetime, time
 import json
@@ -23,6 +23,7 @@ DIAS_SEMANA_LABELS = {
 
 HORARIO_DEFAULT = {
     "habilitado": False,
+    "bloqueo_total": False,
     "hora_inicio": "08:00",
     "hora_fin": "18:00",
     "dias_semana": [0, 1, 2, 3, 4],
@@ -30,7 +31,7 @@ HORARIO_DEFAULT = {
 
 
 class HorarioAccesoError(HTTPException):
-    """Error HTTP 403 cuando un usuario visor opera fuera de su horario permitido."""
+    """Error HTTP 403 cuando un usuario visor opera fuera de su horario permitido o con acceso cerrado."""
 
     def __init__(self, detail: str):
         super().__init__(
@@ -137,6 +138,7 @@ def obtener_config_horario(db: Session, ahora: Optional[datetime] = None) -> dic
 
     if config:
         habilitado = bool(config.habilitado)
+        bloqueo_total = bool(getattr(config, "bloqueo_total", False))
         try:
             hora_inicio = normalizar_hora_hhmm(config.hora_inicio)
         except HTTPException:
@@ -149,6 +151,7 @@ def obtener_config_horario(db: Session, ahora: Optional[datetime] = None) -> dic
         actualizado_en = config.actualizado_en.isoformat() if config.actualizado_en else None
     else:
         habilitado = HORARIO_DEFAULT["habilitado"]
+        bloqueo_total = HORARIO_DEFAULT["bloqueo_total"]
         hora_inicio = HORARIO_DEFAULT["hora_inicio"]
         hora_fin = HORARIO_DEFAULT["hora_fin"]
         dias = list(HORARIO_DEFAULT["dias_semana"])
@@ -157,6 +160,7 @@ def obtener_config_horario(db: Session, ahora: Optional[datetime] = None) -> dic
     hora_srv_hhmm = ahora_dt.strftime("%H:%M")
     return {
         "habilitado": habilitado,
+        "bloqueo_total": bloqueo_total,
         "hora_inicio": hora_inicio,
         "hora_fin": hora_fin,
         "dias_semana": dias,
@@ -175,6 +179,7 @@ def guardar_config_horario(
     hora_inicio: str,
     hora_fin: str,
     dias_semana: list[int],
+    bloqueo_total: Optional[bool] = None,
 ) -> dict:
     """Valida y guarda la configuración global del horario de visores."""
     inicio_norm = normalizar_hora_hhmm(hora_inicio)
@@ -201,6 +206,8 @@ def guardar_config_horario(
         db.add(config)
 
     config.habilitado = bool(habilitado)
+    if bloqueo_total is not None:
+        config.bloqueo_total = bool(bloqueo_total)
     config.hora_inicio = inicio_norm
     config.hora_fin = fin_norm
     config.dias_semana = json.dumps(dias_limpios)
@@ -210,16 +217,38 @@ def guardar_config_horario(
     return obtener_config_horario(db)
 
 
+def guardar_bloqueo_total(db: Session, bloqueo_total: bool) -> dict:
+    """Activa o desactiva el cierre total de acceso para visores sin alterar el horario guardado."""
+    config = _leer_fila_config(db)
+    if not config:
+        config = ConfiguracionHorarioVisores(
+            id=1,
+            habilitado=HORARIO_DEFAULT["habilitado"],
+            bloqueo_total=bool(bloqueo_total),
+            hora_inicio=HORARIO_DEFAULT["hora_inicio"],
+            hora_fin=HORARIO_DEFAULT["hora_fin"],
+            dias_semana=json.dumps(HORARIO_DEFAULT["dias_semana"]),
+        )
+        db.add(config)
+    else:
+        config.bloqueo_total = bool(bloqueo_total)
+
+    db.commit()
+    db.refresh(config)
+    return obtener_config_horario(db)
+
+
 def evaluar_acceso_usuario(
     user: Optional[Usuario],
     db: Session,
     ahora: Optional[datetime] = None,
 ) -> dict:
-    """Evalúa si el usuario puede acceder en la hora actual del servidor."""
+    """Evalúa si el usuario puede acceder según cierre total y horario del servidor."""
     if not user or user.rol != "visor":
         return {
             "permitido": True,
             "restringido": False,
+            "bloqueo_total": False,
             "exceptuado": False,
             "segundos_restantes": None,
         }
@@ -228,15 +257,30 @@ def evaluar_acceso_usuario(
         return {
             "permitido": True,
             "restringido": False,
+            "bloqueo_total": False,
             "exceptuado": True,
             "segundos_restantes": None,
         }
 
     config = _leer_fila_config(db)
+    if config and bool(getattr(config, "bloqueo_total", False)):
+        return {
+            "permitido": False,
+            "restringido": True,
+            "bloqueo_total": True,
+            "exceptuado": False,
+            "segundos_restantes": 0,
+            "mensaje": (
+                "Acceso cerrado temporalmente por el administrador "
+                "(almacén cerrado / sin actividad)."
+            ),
+        }
+
     if not config or not config.habilitado:
         return {
             "permitido": True,
             "restringido": False,
+            "bloqueo_total": False,
             "exceptuado": False,
             "segundos_restantes": None,
         }
@@ -265,6 +309,7 @@ def evaluar_acceso_usuario(
         return {
             "permitido": False,
             "restringido": True,
+            "bloqueo_total": False,
             "exceptuado": False,
             "segundos_restantes": 0,
             "hora_inicio": inicio_norm,
@@ -280,6 +325,7 @@ def evaluar_acceso_usuario(
     return {
         "permitido": True,
         "restringido": True,
+        "bloqueo_total": False,
         "exceptuado": False,
         "segundos_restantes": segundos_restantes,
         "hora_inicio": inicio_norm,
@@ -294,7 +340,7 @@ def verificar_horario_acceso(
     db: Session,
     ahora: Optional[datetime] = None,
 ) -> dict:
-    """Verifica el horario del usuario y lanza HorarioAccesoError si no está permitido."""
+    """Verifica el acceso del usuario y lanza HorarioAccesoError si está restringido."""
     resultado = evaluar_acceso_usuario(user, db, ahora=ahora)
     if not resultado["permitido"]:
         raise HorarioAccesoError(resultado["mensaje"])

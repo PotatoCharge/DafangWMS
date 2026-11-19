@@ -20,6 +20,7 @@ from app.database import get_db
 from app.models import Usuario, FacturaInventario, Cliente
 from app.services.horario_acceso import (
     evaluar_acceso_usuario,
+    guardar_bloqueo_total,
     guardar_config_horario,
     obtener_config_horario,
     verificar_horario_acceso,
@@ -79,9 +80,14 @@ class UsuarioUpdate(BaseModel):
 
 class HorarioVisoresUpdate(BaseModel):
     habilitado: bool = False
+    bloqueo_total: Optional[bool] = None
     hora_inicio: str = "08:00"
     hora_fin: str = "18:00"
     dias_semana: List[int] = [0, 1, 2, 3, 4]
+
+
+class BloqueoTotalVisoresUpdate(BaseModel):
+    bloqueo_total: bool
 
 def crear_token_temporal_visor(user: Usuario, minutos: int = VISOR_TIMEOUT_MINUTES) -> str:
     """Genera un JWT temporal de 5 minutos exclusivo para mantener viva la sesión por actividad."""
@@ -440,7 +446,17 @@ def actualizar_horario_visores(
         hora_inicio=datos.hora_inicio,
         hora_fin=datos.hora_fin,
         dias_semana=datos.dias_semana,
+        bloqueo_total=datos.bloqueo_total,
     )
+
+
+@router.patch("/horario-visores/bloqueo-total")
+def actualizar_bloqueo_total_visores(
+    datos: BloqueoTotalVisoresUpdate,
+    db: Session = Depends(get_db),
+    current_admin: Usuario = Depends(requerir_admin),
+):
+    return guardar_bloqueo_total(db=db, bloqueo_total=datos.bloqueo_total)
 
 
 @router.get("/usuarios")

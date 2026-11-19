@@ -220,8 +220,11 @@
     let ultimoRegistroActividad = 0;
     let horarioFinVisorMs = 0;
     let ultimaComprobacionHorario = 0;
+    let visorControlado = false;
 
-    function actualizarLimiteHorarioVisor(horario) {
+    function actualizarLimiteHorarioVisor(horario, rolUsuario = '') {
+      const esVisor = rolUsuario ? rolUsuario === 'visor' : visorControlado;
+      visorControlado = esVisor && !(horario && horario.exceptuado);
       if (horario && horario.restringido && horario.segundos_restantes > 0) {
         horarioFinVisorMs = Date.now() + horario.segundos_restantes * 1000;
       } else {
@@ -258,6 +261,7 @@
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(LAST_ACTIVE_KEY);
       horarioFinVisorMs = 0;
+      visorControlado = false;
     }
 
     function cerrarSesion(motivo = 'Sesión cerrada.') {
@@ -333,7 +337,7 @@
       }
     });
 
-    // Reloj en vivo que verifica cada segundo si se cumplieron los 5 minutos de inactividad o el fin de horario
+    // Reloj en vivo que verifica cada segundo inactividad, fin de horario o cierre total
     setInterval(() => {
       if (document.getElementById('visorView').style.display === 'none') return;
 
@@ -345,7 +349,9 @@
       }
 
       const ahora = Date.now();
-      if (horarioFinVisorMs > 0 && ahora >= horarioFinVisorMs && ahora - ultimaComprobacionHorario > 10 * 1000) {
+      const vencioHorario = horarioFinVisorMs > 0 && ahora >= horarioFinVisorMs && ahora - ultimaComprobacionHorario > 10 * 1000;
+      const tocaChequeoControl = visorControlado && ahora - ultimaComprobacionHorario >= 120 * 1000;
+      if (vencioHorario || tocaChequeoControl) {
         ultimaComprobacionHorario = ahora;
         validarHorarioConBackend(token);
       }
@@ -397,7 +403,7 @@
         const data = await res.json();
         // Abrir un enlace nuevo desde Excel cuenta como actividad y renueva los 5 minutos
         guardarSesionActiva(data.visor_token_renovado || token);
-        actualizarLimiteHorarioVisor(data.horario_acceso);
+        actualizarLimiteHorarioVisor(data.horario_acceso, data.rol);
         renderizarFirmas(data);
       } catch (e) {
         mostrarLogin('Error de conexión con el servidor.');

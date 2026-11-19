@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { authService } from '../../services/authService'
 import { useToast } from '../../composables/useToast'
+import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../ui/AppButton.vue'
 import AppIcon from '../ui/AppIcon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
@@ -14,6 +15,7 @@ const props = defineProps({
 const emit = defineEmits(['actualizado'])
 
 const { toastSuccess, toastWarning, toastCatch } = useToast()
+const { confirm } = useConfirm()
 
 const DIAS = [
   { id: 0, corto: 'Lun', largo: 'Lunes' },
@@ -27,6 +29,7 @@ const DIAS = [
 
 const editando = ref(false)
 const guardando = ref(false)
+const cambiandoBloqueo = ref(false)
 
 const form = ref({
   habilitado: false,
@@ -66,13 +69,32 @@ function formatearHora12(hhmm) {
   return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${periodo}`
 }
 
+const bloqueoTotalActivo = computed(() => Boolean(props.horario?.bloqueo_total))
+
 const resumenTexto = computed(() => {
   if (!props.horario) return 'Cargando configuración...'
+  if (props.horario.bloqueo_total) {
+    const detalleHorario = props.horario.habilitado
+      ? `Horario guardado: ${props.horario.dias_texto || ''} · ${formatearHora12(props.horario.hora_inicio)} a ${formatearHora12(props.horario.hora_fin)}`
+      : 'Al reabrir volverá al acceso sin horario.'
+    return `Cierre total activo: ningún visor (salvo exceptuados) puede iniciar sesión ni operar. ${detalleHorario}`
+  }
   if (!props.horario.habilitado) {
     return 'Restricción desactivada · Los usuarios visores pueden ingresar a cualquier hora'
   }
   const dias = props.horario.dias_texto || 'Días configurados'
   return `${dias} · ${formatearHora12(props.horario.hora_inicio)} a ${formatearHora12(props.horario.hora_fin)}`
+})
+
+const badgeEstado = computed(() => {
+  if (!props.horario) return null
+  if (props.horario.bloqueo_total) {
+    return { status: 'Cancelado', tone: 'danger', label: 'Cierre total activo' }
+  }
+  if (props.horario.habilitado) {
+    return { status: 'Activo', tone: 'success', label: 'Horario activo' }
+  }
+  return { status: 'Inactivo', tone: 'neutral', label: 'Sin restricción' }
 })
 
 const rangoInvalido = computed(() => {
@@ -98,6 +120,36 @@ function abrirEdicion() {
 function cancelarEdicion() {
   sincronizarFormulario(props.horario)
   editando.value = false
+}
+
+async function alternarBloqueoTotal() {
+  const activar = !bloqueoTotalActivo.value
+  if (activar) {
+    const ok = await confirm({
+      titulo: 'Cerrar acceso a usuarios visores',
+      mensaje:
+        'Se restringirá por completo el inicio de sesión y se cerrarán las sesiones activas de todos los visores (excepto los que tengan marcada la excepción individual), sin importar el horario configurado.',
+      confirmarTexto: 'Sí, cerrar acceso',
+      cancelarTexto: 'Cancelar',
+      variante: 'danger',
+    })
+    if (!ok) return
+  }
+
+  cambiandoBloqueo.value = true
+  try {
+    const actualizado = await authService.actualizarBloqueoTotalVisores(activar)
+    emit('actualizado', actualizado)
+    toastSuccess(
+      activar
+        ? 'Acceso cerrado para visores (almacén cerrado).'
+        : 'Acceso reabierto según la configuración de horario.',
+    )
+  } catch (err) {
+    toastCatch(err, 'No se pudo cambiar el estado de cierre total.')
+  } finally {
+    cambiandoBloqueo.value = false
+  }
 }
 
 async function guardar() {
@@ -134,11 +186,23 @@ async function guardar() {
 </script>
 
 <template>
-  <div class="wms-card p-4 sm:p-5 space-y-4">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+  <div
+    :class="[
+      'wms-card p-4 sm:p-5 space-y-4 transition-colors',
+      bloqueoTotalActivo ? 'border-rose-300 dark:border-rose-500/45' : '',
+    ]"
+  >
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
       <div class="flex items-start gap-3 min-w-0">
-        <div class="w-10 h-10 rounded-xl wms-pill-accent flex items-center justify-center shrink-0">
-          <AppIcon name="clock" :size="19" />
+        <div
+          :class="[
+            'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border',
+            bloqueoTotalActivo
+              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/35'
+              : 'wms-pill-accent',
+          ]"
+        >
+          <AppIcon :name="bloqueoTotalActivo ? 'lock' : 'clock'" :size="19" />
         </div>
         <div class="min-w-0 space-y-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -146,15 +210,20 @@ async function guardar() {
               Horario de Acceso — Usuarios Visores
             </h3>
             <StatusBadge
-              v-if="horario"
-              :status="horario.habilitado ? 'Activo' : 'Inactivo'"
-              :tone="horario.habilitado ? 'success' : 'neutral'"
+              v-if="badgeEstado"
+              :status="badgeEstado.status"
+              :tone="badgeEstado.tone"
               size="xs"
             >
-              {{ horario.habilitado ? 'Restricción activa' : 'Sin restricción' }}
+              {{ badgeEstado.label }}
             </StatusBadge>
           </div>
-          <p class="text-xs sm:text-sm wms-text-muted">
+          <p
+            :class="[
+              'text-xs sm:text-sm',
+              bloqueoTotalActivo ? 'text-rose-700 dark:text-rose-300 font-semibold' : 'wms-text-muted',
+            ]"
+          >
             {{ cargando && !horario ? 'Cargando horario...' : resumenTexto }}
           </p>
           <p v-if="horario?.hora_servidor_12h" class="text-[11px] wms-text-subtle">
@@ -164,7 +233,18 @@ async function guardar() {
         </div>
       </div>
 
-      <div class="shrink-0">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <AppButton
+          :variant="bloqueoTotalActivo ? 'success-soft' : 'danger-soft'"
+          size="sm"
+          :icon="bloqueoTotalActivo ? 'unlock' : 'lock'"
+          :loading="cambiandoBloqueo"
+          :disabled="cargando && !horario"
+          @click="alternarBloqueoTotal"
+        >
+          {{ bloqueoTotalActivo ? 'Reabrir acceso visores' : 'Cerrar acceso (Sin almacén)' }}
+        </AppButton>
+
         <AppButton
           v-if="!editando"
           variant="secondary"
