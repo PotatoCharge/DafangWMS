@@ -327,6 +327,47 @@ No borres `wms_backend/static/images` al actualizar: contiene las fotos y firmas
 - `COOKIE_SECURE=true` y HTTPS.
 - `.env` con `chmod 600`.
 - `SETUP_TOKEN` vacío después de crear el admin.
-- Backups periódicos de Neon **y** de `static/images`.
+- Backups periódicos de Neon **y** de `static/images` (disponible desde el módulo **Respaldos** en `/respaldos`).
 - Mantener el backend en `127.0.0.1:8001`; solo Caddy expone 80/443.
-- Si más adelante usas varios workers, mueve el rate limit de slowapi a Redis.
+- Si más adelante usas varios workers, mueve el rate limit de slowapi a Redis y ejecuta el scheduler de respaldos en un único proceso (`DISABLE_BACKUP_SCHEDULER=1` en workers adicionales).
+
+## 9. Respaldos y Google Drive (`/respaldos`)
+
+El sistema incluye un módulo exclusivo para usuarios con rol **`admin`** (`/respaldos`) que realiza:
+
+- **Snapshots de base de datos** (`.sql.gz` con volcado lógico consistente `REPEATABLE READ READ ONLY`, compatible con PostgreSQL 18 / Neon sin requerir `pg_dump` ni `psql`).
+- **Retención automática** en disco (`/opt/wms/backups` por defecto, configurable vía `BACKUP_DIR`) y en Google Drive.
+- **Sincronización incremental de fotos** (`static/images` y opcionalmente `static/Facturas_Firmadas`) hacia Google Drive por *streaming* en bloques de 2 MiB (bajo consumo de RAM y sin empaquetar gigabytes en el disco del VPS).
+- **Programación automática** configurable desde el frontend en hora local del servidor (`America/Caracas`).
+
+### 9.1 Configurar Google Drive (OAuth 2.0)
+
+1. En [Google Cloud Console](https://console.cloud.google.com/), crea o selecciona un proyecto y habilita **Google Drive API**.
+2. En **Google Auth Platform → Público (Audience)**:
+   - Selecciona **Externo** (para Gmail personal / Google One) o **Interno** (Google Workspace).
+   - **Publica la aplicación** (*In production*) para evitar que los tokens de refresco caduquen cada 7 días (modo *Testing*).
+   - El sistema solicita únicamente el alcance no restringido `https://www.googleapis.com/auth/drive.file` (crea y gestiona solo su propia carpeta `DafangWMS_Backups`).
+3. En **Clientes → Crear cliente OAuth → Aplicación web**, añade el URI de redirección autorizado:
+   ```text
+   https://dafang.felgve.com/api/respaldos/gdrive/oauth/callback
+   ```
+4. Descarga `credentials.json`, entra en `https://dafang.felgve.com/respaldos` como administrador, impórtalo en la tarjeta de Google Drive y pulsa **Conectar con Google Drive**.
+
+> No requiere modificar `/etc/caddy/Caddyfile` porque Caddy ya reenvía `/api/*` al backend. Las credenciales y el `refresh_token` se guardan cifrados con Fernet usando `SECRET_KEY`.
+
+### 9.2 Verificación y restauración de un respaldo de BD
+
+La restauración se realiza por CLI desde el servidor (sin exponer borrados destructivos en la interfaz web):
+
+```bash
+cd /opt/wms/app/wms_backend
+
+# 1. Verificar integridad gzip, SHA-256 interno y manifiesto (solo lectura)
+sudo -u wms .venv/bin/python scripts/restaurar_respaldo.py \
+  /opt/wms/backups/dafang_db_YYYYMMDD_HHMMSS.sql.gz --verificar
+
+# 2. Restaurar dentro de una única transacción (requiere esquema migrado con Alembic)
+sudo -u wms .venv/bin/python scripts/restaurar_respaldo.py \
+  /opt/wms/backups/dafang_db_YYYYMMDD_HHMMSS.sql.gz --confirmar-restauracion
+```
+

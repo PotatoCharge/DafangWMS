@@ -10,6 +10,7 @@ const ContenedoresView = () => import('../views/ContenedoresView.vue')
 const DespachosView = () => import('../views/DespachosView.vue')
 const LegacyView = () => import('../views/LegacyView.vue')
 const UsuariosView = () => import('../views/UsuariosView.vue')
+const RespaldosView = () => import('../views/RespaldosView.vue')
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -78,6 +79,12 @@ const router = createRouter({
           component: UsuariosView,
           meta: { requiresAuth: true, permiso: 'mod_usuarios', title: 'Usuarios' },
         },
+        {
+          path: 'respaldos',
+          name: 'respaldos',
+          component: RespaldosView,
+          meta: { requiresAuth: true, requiresAdmin: true, title: 'Respaldos' },
+        },
       ],
     },
     {
@@ -108,6 +115,10 @@ router.beforeEach(async (to) => {
       name: 'login',
       query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : undefined,
     }
+  }
+
+  if (to.meta.requiresAdmin && !auth.esAdmin) {
+    return `/${auth.primeraVista}`
   }
 
   const permitido = to.meta.permisos

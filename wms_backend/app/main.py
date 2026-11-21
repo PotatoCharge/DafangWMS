@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -15,7 +16,7 @@ from app.auth_cookies import clear_session_cookies, verificar_csrf
 from app.models import Usuario
 from app.rutas_seguras import RutaNoPermitida, ruta_bajo, validar_ruta_relativa
 from app.security import requerir_admin, requerir_permiso, get_current_user, obtener_permisos_usuario
-from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy
+from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy, respaldos
 from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
 from app.services.horario_acceso import HorarioAccesoError
 from app.services.legacy_db import (
@@ -24,13 +25,17 @@ from app.services.legacy_db import (
     legacy_sqlite_disponible,
     obtener_dir_firmas_legacy,
 )
+from app.services.respaldo_manager import (
+    bucle_scheduler_respaldos,
+    recuperar_respaldos_interrumpidos,
+)
 
 load_dotenv()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Deja Legacy listo antes de atender peticiones.
+    """Deja Legacy listo y activa el scheduler ligero de respaldos antes de atender peticiones.
 
     Si las tablas legacy están vacías y existe gestor_despachos.db, la migración
     ocurre aquí (una sola vez) en lugar de bloquear la primera visita a la pestaña.
@@ -45,7 +50,30 @@ async def lifespan(_app: FastAPI):
             print(f"AVISO: no se pudo preparar el módulo Legacy al iniciar: {exc}", file=sys.stderr)
         finally:
             db.close()
-    yield
+
+    # Marcar respaldos interrumpidos por reinicios previos sin bloquear si la tabla aún no fue migrada.
+    db_resp = SessionLocal()
+    try:
+        recuperar_respaldos_interrumpidos(db_resp)
+    except Exception:
+        db_resp.rollback()
+    finally:
+        db_resp.close()
+
+    scheduler_task = None
+    deshabilitar_scheduler = os.getenv("DISABLE_BACKUP_SCHEDULER", "").strip().lower() in {"1", "true", "yes"}
+    if not deshabilitar_scheduler and "pytest" not in sys.modules:
+        scheduler_task = asyncio.create_task(bucle_scheduler_respaldos())
+
+    try:
+        yield
+    finally:
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
 
 
 # El esquema se gestiona con Alembic: ejecutar `alembic upgrade head` antes de arrancar.
@@ -197,6 +225,7 @@ def obtener_archivo_protegido(
 app.include_router(auth.router)
 app.include_router(facturas.router)
 app.include_router(legacy.router)
+app.include_router(respaldos.router)
 
 app.include_router(importacion.router, dependencies=[Depends(requerir_permiso("crear", "editar"))])
 app.include_router(clientes.router, dependencies=[Depends( get_current_user )])

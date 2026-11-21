@@ -142,6 +142,16 @@ def requerir_admin(current_user: Usuario = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Acceso denegado. Se requiere permiso de Administrador.")
     return current_user
 
+
+def requerir_rol_admin(current_user: Usuario = Depends(get_current_user)):
+    """Acceso estricto solo para usuarios con rol 'admin' (no delegable vía mod_usuarios)."""
+    if current_user.rol != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Acceso denegado. Esta sección es exclusiva para Administradores.",
+        )
+    return current_user
+
 def requerir_permiso(*claves_permiso: str):
     """Permite el paso si el usuario es Admin o tiene AL MENOS UNO de los permisos indicados."""
     def Validador(current_user: Usuario = Depends(get_current_user)):

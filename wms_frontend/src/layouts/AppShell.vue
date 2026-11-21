@@ -78,12 +78,23 @@ const MODULOS = computed(() => [
     subtitle: 'Gestión de accesos, roles y permisos granulares',
     mobilePriority: 6,
   },
+  {
+    key: 'respaldos',
+    label: 'Respaldos',
+    shortLabel: 'Respaldos',
+    to: '/respaldos',
+    icon: 'cloud',
+    onlyAdmin: true,
+    subtitle: 'Copias de seguridad de BD, Google Drive y programación automática',
+    mobilePriority: 7,
+  },
 ])
 
 const modulosPermitidos = computed(() =>
-  MODULOS.value.filter((m) =>
-    m.permisos ? m.permisos.some((p) => auth.tienePermiso(p)) : auth.tienePermiso(m.permiso),
-  ),
+  MODULOS.value.filter((m) => {
+    if (m.onlyAdmin) return auth.esAdmin
+    return m.permisos ? m.permisos.some((p) => auth.tienePermiso(p)) : auth.tienePermiso(m.permiso)
+  }),
 )
 
 const moduloActivo = computed(() => {

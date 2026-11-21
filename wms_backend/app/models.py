@@ -1,5 +1,5 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Text, Boolean, UniqueConstraint, Index
-from sqlalchemy.sql import func, false
+from sqlalchemy import BigInteger, Column, Integer, String, Float, ForeignKey, DateTime, Text, Boolean, UniqueConstraint, Index
+from sqlalchemy.sql import func, false, true
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.database import Base
@@ -241,3 +241,91 @@ class LegacyDespacho(Base):
     foto_firma_url = Column(String, nullable=True)
 
     factura = relationship("LegacyFactura", back_populates="despachos")
+
+
+class ConfiguracionRespaldos(Base):
+    """Configuración global de respaldos locales, programación y conexión OAuth 2.0 con Google Drive."""
+    __tablename__ = "configuracion_respaldos"
+    id = Column(Integer, primary_key=True, default=1)
+    programacion_habilitada = Column(Boolean, default=False, nullable=False, server_default=false())
+    dias_semana = Column(String, default="[0, 1, 2, 3, 4, 5, 6]", nullable=False, server_default="[0, 1, 2, 3, 4, 5, 6]")
+    hora_programada = Column(String(5), default="03:00", nullable=False, server_default="03:00")
+    ultima_fecha_programada = Column(String(10), nullable=True)
+    proxima_ejecucion_utc = Column(DateTime, nullable=True)
+
+    subir_a_gdrive = Column(Boolean, default=True, nullable=False, server_default=true())
+    sincronizar_imagenes = Column(Boolean, default=True, nullable=False, server_default=true())
+    sincronizar_firmas_legacy = Column(Boolean, default=False, nullable=False, server_default=false())
+    retencion_local = Column(Integer, default=14, nullable=False, server_default="14")
+    retencion_gdrive = Column(Integer, default=30, nullable=False, server_default="30")
+
+    gdrive_client_id = Column(String, nullable=True)
+    gdrive_client_secret_enc = Column(Text, nullable=True)
+    gdrive_refresh_token_enc = Column(Text, nullable=True)
+    gdrive_conectado = Column(Boolean, default=False, nullable=False, server_default=false())
+    gdrive_email = Column(String, nullable=True)
+    gdrive_folder_name = Column(String, default="DafangWMS_Backups", nullable=False, server_default="DafangWMS_Backups")
+    gdrive_folder_id = Column(String, nullable=True)
+    gdrive_db_folder_id = Column(String, nullable=True)
+    gdrive_archivos_folder_id = Column(String, nullable=True)
+    gdrive_conectado_en = Column(DateTime, nullable=True)
+    actualizado_en = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class HistorialRespaldo(Base):
+    """Registro de cada ejecución manual o programada de respaldo."""
+    __tablename__ = "historial_respaldos"
+    id = Column(Integer, primary_key=True, index=True)
+    tipo = Column(String(20), default="manual", nullable=False)
+    iniciado_por = Column(String, default="sistema", nullable=False)
+    estado = Column(String(20), default="en_progreso", nullable=False, index=True)
+    fase_actual = Column(String, nullable=True)
+    iniciado_en = Column(DateTime, default=utcnow, nullable=False, index=True)
+    finalizado_en = Column(DateTime, nullable=True)
+    duracion_segundos = Column(Float, nullable=True)
+
+    incluye_bd = Column(Boolean, default=True, nullable=False, server_default=true())
+    archivo_local = Column(String, nullable=True)
+    tamano_bd_bytes = Column(BigInteger, default=0, nullable=False, server_default="0")
+    sha256_bd = Column(String(64), nullable=True)
+    alembic_revision = Column(String(64), nullable=True)
+    tablas_respaldadas = Column(Integer, default=0, nullable=False, server_default="0")
+    filas_respaldadas = Column(Integer, default=0, nullable=False, server_default="0")
+    subido_gdrive_bd = Column(Boolean, default=False, nullable=False, server_default=false())
+    gdrive_bd_file_id = Column(String, nullable=True)
+
+    incluye_imagenes = Column(Boolean, default=False, nullable=False, server_default=false())
+    incluye_firmas_legacy = Column(Boolean, default=False, nullable=False, server_default=false())
+    archivos_totales = Column(Integer, default=0, nullable=False, server_default="0")
+    archivos_subidos = Column(Integer, default=0, nullable=False, server_default="0")
+    archivos_omitidos = Column(Integer, default=0, nullable=False, server_default="0")
+    archivos_error = Column(Integer, default=0, nullable=False, server_default="0")
+    bytes_subidos = Column(BigInteger, default=0, nullable=False, server_default="0")
+    detalle = Column(Text, nullable=True)
+
+
+class RespaldoArchivoSync(Base):
+    """Índice incremental de archivos multimedia sincronizados hacia Google Drive."""
+    __tablename__ = "respaldos_archivos_sync"
+    id = Column(Integer, primary_key=True, index=True)
+    ambito = Column(String(32), nullable=False, index=True)
+    ruta_relativa = Column(String, nullable=False)
+    tamano_bytes = Column(BigInteger, default=0, nullable=False)
+    mtime_ns = Column(BigInteger, default=0, nullable=False)
+    drive_file_id = Column(String, nullable=False, index=True)
+    drive_folder_id = Column(String, nullable=True)
+    sincronizado_en = Column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("ambito", "ruta_relativa", name="uq_respaldo_archivo_ambito_ruta"),
+    )
+
+
+class RespaldoDriveCarpeta(Base):
+    """Caché persistente de subcarpetas creadas en Google Drive para la sincronización incremental."""
+    __tablename__ = "respaldos_drive_carpetas"
+    id = Column(Integer, primary_key=True, index=True)
+    clave_ruta = Column(String, unique=True, index=True, nullable=False)
+    drive_folder_id = Column(String, nullable=False)
+    actualizado_en = Column(DateTime, default=utcnow, onupdate=utcnow)
+
