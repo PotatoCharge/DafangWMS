@@ -27,6 +27,16 @@ const MODULOS = computed(() => [
     mobilePriority: 1,
   },
   {
+    key: 'clientes',
+    label: 'Clientes',
+    shortLabel: 'Clientes',
+    to: '/clientes',
+    icon: 'clientes',
+    permiso: 'mod_clientes',
+    subtitle: 'Directorio de clientes y cuenta corriente',
+    mobilePriority: 2,
+  },
+  {
     key: 'contenedores',
     label: 'Contenedores',
     shortLabel: 'Contenedores',
@@ -36,7 +46,7 @@ const MODULOS = computed(() => [
     subtitle: auth.tienePermiso('mod_inventario')
       ? 'Cargas Yiwu, Enping, manifiesto y recepción física por contenedor'
       : 'Cargas Yiwu, Enping y manifiestos de carga por contenedor',
-    mobilePriority: 2,
+    mobilePriority: 3,
   },
   {
     key: 'despachos',
@@ -46,16 +56,6 @@ const MODULOS = computed(() => [
     icon: 'despachos',
     permiso: 'mod_despachos',
     subtitle: 'Hojas de ruta, choferes y captura de firmas',
-    mobilePriority: 3,
-  },
-  {
-    key: 'clientes',
-    label: 'Clientes',
-    shortLabel: 'Clientes',
-    to: '/clientes',
-    icon: 'clientes',
-    permiso: 'mod_clientes',
-    subtitle: 'Directorio de clientes y cuenta corriente',
     mobilePriority: 4,
   },
   {
