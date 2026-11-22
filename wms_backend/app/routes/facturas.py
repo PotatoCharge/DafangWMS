@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 from typing import Optional, List
-from app.pagination import normalizar_limit, patron_like
+from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
 from app.services.recalcular import recalcular_estado_factura, recalcular_estado_factura_por_items
 from app.database import get_db
@@ -151,21 +151,21 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
 
 
 def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None, para_despacho=False):
-    patron = patron_like(q)
+    patron = patron_like_sin_acentos(q)
     if patron:
         condiciones = [
-            FacturaInventario.numero_factura.ilike(patron, escape="\\"),
+            coincide_sin_acentos(FacturaInventario.numero_factura, patron),
             FacturaInventario.cliente.has(or_(
-                Cliente.nombre.ilike(patron, escape="\\"),
-                Cliente.codigo_cliente.ilike(patron, escape="\\"),
+                coincide_sin_acentos(Cliente.nombre, patron),
+                coincide_sin_acentos(Cliente.codigo_cliente, patron),
             )),
             FacturaInventario.contenedor.has(
-                Contenedor.numero_interno.ilike(patron, escape="\\")
+                coincide_sin_acentos(Contenedor.numero_interno, patron)
             ),
             # NUEVA CONDICIÓN: Buscar dentro de la lista de ítems de la factura
             FacturaInventario.items.any(or_(
-                ItemFactura.descripcion_traducida.ilike(patron, escape="\\"),
-                ItemFactura.descripcion_original.ilike(patron, escape="\\")
+                coincide_sin_acentos(ItemFactura.descripcion_traducida, patron),
+                coincide_sin_acentos(ItemFactura.descripcion_original, patron),
             )),
         ]
 

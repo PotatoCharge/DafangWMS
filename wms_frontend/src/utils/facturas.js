@@ -1,26 +1,36 @@
 /**
- * Utilidades compartidas para cálculo y agrupación de facturas dentro de contenedores.
+ * Utilidades compartidas para cálculo, búsqueda sin acentos y agrupación de facturas.
  */
 
+export function normalizarTextoBusqueda(valor) {
+  return String(valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
 export function pesoFacturaKg(fac) {
-  return (fac?.items || []).reduce(
+  const suma = (fac?.items || []).reduce(
     (sum, item) =>
       sum +
       (Number(item.peso_total) || (Number(item.peso_unitario) || 0) * (Number(item.cantidad) || 0)),
     0,
   )
+  return Math.round(suma * 100) / 100
 }
 
 export function coincideFiltroFactura(fac, qNormalizado) {
-  if (!qNormalizado) return true
+  const q = normalizarTextoBusqueda(qNormalizado)
+  if (!q) return true
   return (
-    String(fac.numero_factura || '').toLowerCase().includes(qNormalizado) ||
-    String(fac.cliente || '').toLowerCase().includes(qNormalizado) ||
-    String(fac.codigo_cliente || '').toLowerCase().includes(qNormalizado) ||
+    normalizarTextoBusqueda(fac.numero_factura).includes(q) ||
+    normalizarTextoBusqueda(fac.cliente).includes(q) ||
+    normalizarTextoBusqueda(fac.codigo_cliente).includes(q) ||
     (fac.items || []).some(
       (item) =>
-        String(item.descripcion_traducida || '').toLowerCase().includes(qNormalizado) ||
-        String(item.descripcion_original || '').toLowerCase().includes(qNormalizado),
+        normalizarTextoBusqueda(item.descripcion_traducida).includes(q) ||
+        normalizarTextoBusqueda(item.descripcion_original).includes(q),
     )
   )
 }
@@ -30,7 +40,7 @@ export function agruparFacturasPorCliente(
   { filtroTexto = '', soloPendientes = false } = {},
 ) {
   const mapa = {}
-  const q = String(filtroTexto || '').trim().toLowerCase()
+  const q = normalizarTextoBusqueda(filtroTexto)
 
   for (const fac of facturas) {
     const clave = `${fac.codigo_cliente || 'SIN'}::${fac.cliente || 'Sin nombre'}`

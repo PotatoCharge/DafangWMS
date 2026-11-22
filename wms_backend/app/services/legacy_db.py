@@ -11,7 +11,7 @@ from sqlalchemy import String, and_, cast, func, or_, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import LegacyCliente, LegacyDespacho, LegacyFactura
-from app.pagination import patron_like
+from app.pagination import coincide_sin_acentos, patron_like, patron_like_sin_acentos
 from app.rutas_seguras import RutaNoPermitida, ruta_bajo
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -491,15 +491,15 @@ def _aplicar_filtros_facturas(
 
     if q and q.strip():
         termino = q.strip()
-        patron = patron_like(termino)
+        patron = patron_like_sin_acentos(termino)
         condiciones = [
-            LegacyFactura.numero_factura.ilike(patron, escape="\\"),
-            LegacyCliente.nombre.ilike(patron, escape="\\"),
-            cast(LegacyFactura.container, String).ilike(patron, escape="\\"),
+            coincide_sin_acentos(LegacyFactura.numero_factura, patron),
+            coincide_sin_acentos(LegacyCliente.nombre, patron),
+            coincide_sin_acentos(cast(LegacyFactura.container, String), patron),
             LegacyFactura.despachos.any(
                 or_(
-                    cast(LegacyDespacho.container, String).ilike(patron, escape="\\"),
-                    LegacyDespacho.fecha_despacho.ilike(patron, escape="\\"),
+                    coincide_sin_acentos(cast(LegacyDespacho.container, String), patron),
+                    coincide_sin_acentos(LegacyDespacho.fecha_despacho, patron),
                 )
             ),
         ]
@@ -510,11 +510,11 @@ def _aplicar_filtros_facturas(
             else termino
         )
         if termino_sin_prefijo and termino_sin_prefijo.upper() != termino.upper():
-            condiciones.append(
-                LegacyFactura.numero_factura.ilike(
-                    patron_like(termino_sin_prefijo), escape="\\"
+            patron_sin_prefijo = patron_like_sin_acentos(termino_sin_prefijo)
+            if patron_sin_prefijo:
+                condiciones.append(
+                    coincide_sin_acentos(LegacyFactura.numero_factura, patron_sin_prefijo)
                 )
-            )
 
         query = query.filter(or_(*condiciones))
 

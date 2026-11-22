@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useAuthStore } from '../../stores/auth'
 import { useDataStore } from '../../stores/data'
 import { despachosService } from '../../services/despachosService'
+import { normalizarTextoBusqueda } from '../../utils/facturas'
 import { useDebouncedValue } from '../../composables/useDebouncedValue'
 import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
@@ -81,11 +82,11 @@ watch([qDebounced, fechaSeleccionada], () => {
 })
 
 const despachosConCoincidencias = computed(() => {
-  const q = qDebounced.value.trim().toLowerCase()
+  const q = normalizarTextoBusqueda(qDebounced.value)
   return historial.value.map((d) => {
     if (!q) return { ...d, info_busqueda: null }
-    const facturas = (d.facturas || []).filter((f) => String(f).toLowerCase().includes(q))
-    const clientes = (d.clientes || []).filter((c) => String(c).toLowerCase().includes(q))
+    const facturas = (d.facturas || []).filter((f) => normalizarTextoBusqueda(f).includes(q))
+    const clientes = (d.clientes || []).filter((c) => normalizarTextoBusqueda(c).includes(q))
     return {
       ...d,
       info_busqueda: facturas.length || clientes.length ? { facturas, clientes } : null,

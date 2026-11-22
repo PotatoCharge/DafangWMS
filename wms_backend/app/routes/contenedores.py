@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from typing import Optional
 from app.database import get_db
 from app.models import Contenedor, FacturaInventario, FotoComprobanteHuerfana, Usuario
-from app.pagination import normalizar_limit, patron_like
+from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import borrar_foto_segura, borrar_huerfana_segura, borrar_imagen_segura
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant
@@ -34,11 +34,11 @@ def obtener_contenedores(
     current_user: Usuario = Depends(get_current_user)
 ):
     query = aplicar_filtro_tenant(db.query(Contenedor), current_user, join_model=Contenedor)
-    patron = patron_like(q)
+    patron = patron_like_sin_acentos(q)
     if patron:
         query = query.filter(or_(
-            Contenedor.numero_interno.ilike(patron, escape="\\"),
-            Contenedor.serial.ilike(patron, escape="\\"),
+            coincide_sin_acentos(Contenedor.numero_interno, patron),
+            coincide_sin_acentos(Contenedor.serial, patron),
         ))
 
     if grupo:

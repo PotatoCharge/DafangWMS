@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ESTADOS_FACTURA } from '../../config'
 import { facturasService } from '../../services/facturasService'
+import { pesoFacturaKg } from '../../utils/facturas'
 import { useAuthStore } from '../../stores/auth'
 import { useDataStore } from '../../stores/data'
 import { useUiStore } from '../../stores/ui'
@@ -19,6 +20,7 @@ const props = defineProps({
   abrirItemEdicion: { type: Number, default: null },
   puedeEditar: { type: Boolean, default: true },
   puedeEliminar: { type: Boolean, default: true },
+  modoEmbebido: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['recargar', 'abrir-modal', 'ir-cliente', 'ir-contenedor'])
@@ -36,15 +38,7 @@ function invalidarCachesFactura() {
   dataStore.facturasLoaded = false
 }
 
-const pesoTotalFactura = computed(() => {
-  if (!props.factura.items?.length) return 0
-  const suma = props.factura.items.reduce(
-    (acc, it) =>
-      acc + (Number(it.peso_total) || (Number(it.peso_unitario) || 0) * (Number(it.cantidad) || 0)),
-    0,
-  )
-  return Math.round(suma * 100) / 100
-})
+const pesoTotalFactura = computed(() => pesoFacturaKg(props.factura))
 
 const sobrantes = computed(() => {
   const esp = Number(props.factura.cantidad_esperada) || 0
@@ -55,6 +49,16 @@ const sobrantes = computed(() => {
 const puedeVerFotoFactura = computed(() => auth.tienePermiso('ver_foto_factura'))
 const puedeVerFotoItem = computed(() => auth.tienePermiso('ver_foto_item'))
 const puedeVerFirmas = computed(() => auth.tienePermiso('ver_firmas'))
+
+const tieneAdjuntosHeader = computed(
+  () =>
+    Boolean(props.factura.foto_factura_url && puedeVerFotoFactura.value) ||
+    Boolean(
+      puedeVerFirmas.value &&
+        ((props.factura.firmas && props.factura.firmas.length > 0) ||
+          props.factura.foto_guia_firmada_url),
+    ),
+)
 
 function verImagen(ruta, titulo) {
   const url = obtenerUrlMedia(ruta)
@@ -315,9 +319,15 @@ watch(
 <template>
   <article class="wms-invoice-card">
     <!-- Header -->
-    <div class="px-4 sm:px-6 py-3.5 wms-invoice-header flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-2.5 min-w-0">
-        <div class="flex items-center gap-2 min-w-0">
+    <div
+      v-if="!modoEmbebido || tieneAdjuntosHeader || (puedeEditar && !isEditing)"
+      :class="[
+        'wms-invoice-header flex flex-wrap items-center justify-between gap-2.5',
+        modoEmbebido ? 'px-4 py-2.5' : 'px-4 sm:px-5 py-3',
+      ]"
+    >
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <div v-if="!modoEmbebido" class="flex items-center gap-2 min-w-0">
           <span class="px-2.5 py-1 rounded-lg wms-pill-accent text-xs sm:text-sm font-extrabold tracking-wide tabular-nums">
             #{{ factura.numero_factura }}
           </span>
@@ -329,7 +339,7 @@ watch(
             v-if="factura.foto_factura_url && puedeVerFotoFactura"
             type="button"
             @click="verImagen(factura.foto_factura_url, `Factura ${factura.numero_factura}`)"
-            class="wms-btn-photo inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition active:scale-[0.98]"
+            class="wms-btn-photo inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition active:scale-[0.98]"
           >
             <AppIcon name="photo" :size="14" />
             <span>Foto factura</span>
@@ -356,10 +366,14 @@ watch(
             <AppIcon name="check-circle" :size="14" class="text-amber-600 dark:text-amber-400" />
             <span>Ver firma</span>
           </button>
+
+          <span v-else-if="modoEmbebido && !tieneAdjuntosHeader" class="text-xs wms-text-subtle">
+            Sin fotos ni firmas adjuntas
+          </span>
         </div>
       </div>
 
-      <div v-if="puedeEditar && !isEditing" class="flex flex-wrap items-center gap-2 shrink-0">
+      <div v-if="puedeEditar && !isEditing" class="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
         <AppButton variant="secondary" size="xs" icon="edit" @click="iniciarEdicion">
           Editar factura
         </AppButton>
@@ -367,7 +381,7 @@ watch(
     </div>
 
     <!-- Body Summary / Edit Mode -->
-    <div class="p-4 sm:p-6 space-y-5">
+    <div class="p-3.5 sm:p-5 space-y-4">
       <!-- Edit Mode -->
       <div
         v-if="isEditing && puedeEditar"
@@ -466,69 +480,70 @@ watch(
       </div>
 
       <!-- Read Mode Metadata -->
-      <div v-else class="space-y-4">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-          <!-- Client & Container -->
-          <div class="md:col-span-5 space-y-2">
-            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-              <span class="wms-text-muted font-medium">Cliente:</span>
-              <button
-                type="button"
-                @click="navegarCliente(factura.codigo_cliente)"
-                class="font-bold wms-link hover:underline text-left cursor-pointer"
-              >
-                {{ factura.cliente }} ({{ factura.codigo_cliente }})
-              </button>
-            </div>
-            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-              <span class="wms-text-muted font-medium">Contenedor:</span>
-              <button
-                type="button"
-                @click="navegarContenedor(factura.contenedor)"
-                class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[var(--wms-surface-2)] border border-[var(--wms-border-strong)] hover:border-[var(--wms-accent-border)] text-[var(--wms-accent-text)] hover:bg-[var(--wms-accent-soft)] font-bold text-xs cursor-pointer transition"
-              >
-                <AppIcon name="ship" :size="13" />
-                <span>{{ factura.contenedor || '—' }}</span>
-              </button>
-            </div>
+      <div v-else class="space-y-3.5">
+        <!-- Client & Container (solo cuando no está embebido bajo una fila que ya los muestra) -->
+        <div
+          v-if="!modoEmbebido"
+          class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm"
+        >
+          <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+            <span class="wms-text-muted font-medium">Cliente:</span>
+            <button
+              type="button"
+              @click="navegarCliente(factura.codigo_cliente)"
+              class="font-bold wms-link hover:underline text-left cursor-pointer"
+            >
+              {{ factura.cliente }} ({{ factura.codigo_cliente }})
+            </button>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="wms-text-muted font-medium">Contenedor:</span>
+            <button
+              type="button"
+              @click="navegarContenedor(factura.contenedor)"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[var(--wms-surface-2)] border border-[var(--wms-border-strong)] hover:border-[var(--wms-accent-border)] text-[var(--wms-accent-text)] hover:bg-[var(--wms-accent-soft)] font-bold text-xs cursor-pointer transition"
+            >
+              <AppIcon name="ship" :size="13" />
+              <span>{{ factura.contenedor || '—' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Unified Metrics Strip -->
+        <div class="wms-subcard grid grid-cols-2 sm:grid-cols-4 overflow-hidden">
+          <div class="px-3.5 py-2.5 border-b sm:border-b-0 border-r border-[var(--wms-divider)]">
+            <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Cajas</p>
+            <p class="mt-0.5 text-sm font-extrabold wms-text tabular-nums">
+              {{ factura.cantidad_recibida || 0 }}
+              <span class="text-xs font-medium wms-text-subtle">/ {{ factura.cantidad_esperada || 0 }}</span>
+              <span v-if="sobrantes > 0" class="ml-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                +{{ sobrantes }}
+              </span>
+            </p>
           </div>
 
-          <!-- Boxes & Financial Metrics -->
-          <div class="md:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div class="wms-stat-box">
-              <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Cajas</p>
-              <p class="mt-0.5 text-sm font-extrabold wms-text tabular-nums">
-                {{ factura.cantidad_recibida || 0 }}
-                <span class="text-xs font-medium wms-text-subtle">/ {{ factura.cantidad_esperada || 0 }}</span>
-              </p>
-              <p v-if="sobrantes > 0" class="text-[11px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                +{{ sobrantes }} sobrantes
-              </p>
-            </div>
+          <div class="px-3.5 py-2.5 border-b sm:border-b-0 sm:border-r border-[var(--wms-divider)]">
+            <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Despachadas</p>
+            <p class="mt-0.5 text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+              {{ factura.cantidad_despachada || 0 }}
+            </p>
+          </div>
 
-            <div class="wms-stat-box">
-              <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Despachadas</p>
-              <p class="mt-0.5 text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {{ factura.cantidad_despachada || 0 }}
-              </p>
-            </div>
+          <div class="px-3.5 py-2.5 border-r border-[var(--wms-divider)]">
+            <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Deuda Flete</p>
+            <p class="mt-0.5 text-sm font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
+              ${{ Number(factura.monto_mercancia || 0).toFixed(2) }}
+            </p>
+          </div>
 
-            <div class="wms-stat-box">
-              <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Deuda Flete</p>
-              <p class="mt-0.5 text-sm font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
-                ${{ Number(factura.monto_mercancia || 0).toFixed(2) }}
-              </p>
-            </div>
-
-            <div class="wms-stat-box">
-              <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Volumen / Peso</p>
-              <p class="mt-0.5 text-sm font-extrabold wms-text tabular-nums">
-                {{ factura.cbm_total || 0 }} m³
-              </p>
-              <p v-if="pesoTotalFactura > 0" class="text-[11px] font-semibold wms-text-muted tabular-nums">
-                {{ pesoTotalFactura }} kg
-              </p>
-            </div>
+          <div class="px-3.5 py-2.5">
+            <p class="text-[11px] font-bold uppercase tracking-wide wms-text-muted">Volumen / Peso</p>
+            <p class="mt-0.5 text-sm font-extrabold wms-text tabular-nums">
+              {{ factura.cbm_total || 0 }} m³
+              <span v-if="pesoTotalFactura > 0" class="text-xs font-semibold wms-text-muted">
+                · {{ pesoTotalFactura }} kg
+              </span>
+            </p>
           </div>
         </div>
 
@@ -562,240 +577,266 @@ watch(
         <div class="px-3.5 py-2 wms-invoice-header flex items-center justify-between gap-2 text-xs">
           <span class="font-extrabold wms-text uppercase tracking-wide inline-flex items-center gap-1.5">
             <AppIcon name="box" :size="14" class="text-[var(--wms-accent-text)]" />
-            Artículos de la factura ({{ factura.items.length }})
+            Artículos / Cajas ({{ factura.items.length }})
           </span>
-          <span class="font-bold text-[var(--wms-accent-text)] tabular-nums">
-            Factura #{{ factura.numero_factura }}
+          <span v-if="pesoTotalFactura > 0" class="font-semibold wms-text-muted tabular-nums">
+            Peso total: {{ pesoTotalFactura }} kg
           </span>
         </div>
 
-        <!-- Items List: Desktop Table -->
+        <!-- Items List: Desktop Table (Descripción primero + Peso consolidado) -->
         <div class="hidden md:block overflow-x-auto bg-[var(--wms-surface)]">
           <table class="min-w-full wms-divide-y text-sm">
             <thead class="wms-thead">
               <tr>
+                <th class="px-3.5 py-2.5 text-left">Descripción</th>
                 <th class="px-3 py-2.5 text-center w-16">Cant.</th>
                 <th class="px-3 py-2.5 text-center w-28">Medidas</th>
-                <th class="px-3 py-2.5 text-right w-24">Peso/u</th>
-                <th class="px-3 py-2.5 text-right w-24">Peso Total</th>
+                <th class="px-3 py-2.5 text-right w-28">Peso</th>
                 <th class="px-3 py-2.5 text-right w-24">CBM</th>
                 <th class="px-3 py-2.5 text-center w-28">Foto</th>
-                <th class="px-3 py-2.5 text-left">Descripción</th>
-                <th v-if="puedeEditar" class="px-3 py-2.5 text-right w-28">Acción</th>
+                <th v-if="puedeEditar" class="px-3 py-2.5 text-right w-24">Acción</th>
               </tr>
             </thead>
             <tbody class="wms-divide-y bg-[var(--wms-surface)]">
               <tr v-for="item in factura.items" :key="item.id" class="wms-row-hover">
-              <template v-if="itemEditandoId === item.id && puedeEditar">
-                <td class="p-2">
-                  <input v-model.number="datosItem.cantidad" type="number" class="wms-input-sm text-center tabular-nums" @input="recalcularPesoTotalEdicion" />
-                </td>
-                <td class="p-2">
-                  <input v-model="datosItem.medidas" type="text" class="wms-input-sm text-center" />
-                </td>
-                <td class="p-2">
-                  <input v-model.number="datosItem.peso_unitario" type="number" step="0.01" class="wms-input-sm text-right tabular-nums" @input="recalcularPesoTotalEdicion" />
-                </td>
-                <td class="p-2">
-                  <input v-model.number="datosItem.peso_total" type="number" step="0.01" class="wms-input-sm text-right tabular-nums" />
-                </td>
-                <td class="p-2">
-                  <input v-model.number="datosItem.cbm" type="number" step="0.0001" class="wms-input-sm text-right tabular-nums" />
-                </td>
-                <td class="p-2">
-                  <div class="flex items-center gap-1">
+                <template v-if="itemEditandoId === item.id && puedeEditar">
+                  <td class="p-2 min-w-[220px]">
+                    <input v-model="datosItem.descripcion" type="text" class="wms-input-sm" placeholder="Descripción" />
+                  </td>
+                  <td class="p-2">
                     <input
-                      type="file"
-                      accept="image/*"
-                      @change="(e) => { datosItem.foto = e.target.files[0] || null }"
-                      class="w-24 text-[11px] wms-text-secondary"
+                      v-model.number="datosItem.cantidad"
+                      type="number"
+                      class="wms-input-sm text-center tabular-nums"
+                      @input="recalcularPesoTotalEdicion"
                     />
-                    <button
-                      v-if="item.foto_articulo_url && puedeEliminar"
-                      type="button"
-                      @click="eliminarFotoItem(item.id)"
-                      class="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 cursor-pointer"
-                      title="Borrar foto"
-                    >
-                      <AppIcon name="trash" :size="13" />
-                    </button>
-                  </div>
-                </td>
-                <td class="p-2">
-                  <input v-model="datosItem.descripcion" type="text" class="wms-input-sm" />
-                </td>
-                <td class="p-2 text-right whitespace-nowrap">
-                  <div class="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      :disabled="guardandoItem"
-                      @click="guardarEdicionItem(item.id)"
-                      class="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
-                      title="Guardar"
-                    >
-                      <AppIcon name="check" :size="14" />
-                    </button>
-                    <button
-                      type="button"
-                      @click="itemEditandoId = null"
-                      class="p-1.5 rounded-lg bg-[var(--wms-surface-3)] wms-text-secondary hover:opacity-80 cursor-pointer"
-                      title="Cancelar"
-                    >
-                      <AppIcon name="x" :size="14" />
-                    </button>
-                    <button
-                      v-if="puedeEliminar"
-                      type="button"
-                      @click="eliminarItem(item.id)"
-                      class="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 cursor-pointer"
-                      title="Eliminar"
-                    >
-                      <AppIcon name="trash" :size="14" />
-                    </button>
-                  </div>
-                </td>
-              </template>
+                  </td>
+                  <td class="p-2">
+                    <input v-model="datosItem.medidas" type="text" class="wms-input-sm text-center" placeholder="50*40*30" />
+                  </td>
+                  <td class="p-2">
+                    <div class="space-y-1">
+                      <input
+                        v-model.number="datosItem.peso_total"
+                        type="number"
+                        step="0.01"
+                        class="wms-input-sm text-right tabular-nums"
+                        placeholder="Total kg"
+                        title="Peso total (kg)"
+                      />
+                      <input
+                        v-model.number="datosItem.peso_unitario"
+                        type="number"
+                        step="0.01"
+                        class="wms-input-sm text-right tabular-nums"
+                        placeholder="Unit. kg"
+                        title="Peso por caja (kg)"
+                        @input="recalcularPesoTotalEdicion"
+                      />
+                    </div>
+                  </td>
+                  <td class="p-2">
+                    <input v-model.number="datosItem.cbm" type="number" step="0.0001" class="wms-input-sm text-right tabular-nums" />
+                  </td>
+                  <td class="p-2">
+                    <div class="flex items-center gap-1">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        @change="(e) => { datosItem.foto = e.target.files[0] || null }"
+                        class="w-24 text-[11px] wms-text-secondary"
+                      />
+                      <button
+                        v-if="item.foto_articulo_url && puedeEliminar"
+                        type="button"
+                        @click="eliminarFotoItem(item.id)"
+                        class="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 cursor-pointer"
+                        title="Borrar foto"
+                      >
+                        <AppIcon name="trash" :size="13" />
+                      </button>
+                    </div>
+                  </td>
+                  <td class="p-2 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        :disabled="guardandoItem"
+                        @click="guardarEdicionItem(item.id)"
+                        class="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
+                        title="Guardar"
+                      >
+                        <AppIcon name="check" :size="14" />
+                      </button>
+                      <button
+                        type="button"
+                        @click="itemEditandoId = null"
+                        class="p-1.5 rounded-lg bg-[var(--wms-surface-3)] wms-text-secondary hover:opacity-80 cursor-pointer"
+                        title="Cancelar"
+                      >
+                        <AppIcon name="x" :size="14" />
+                      </button>
+                      <button
+                        v-if="puedeEliminar"
+                        type="button"
+                        @click="eliminarItem(item.id)"
+                        class="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 cursor-pointer"
+                        title="Eliminar"
+                      >
+                        <AppIcon name="trash" :size="14" />
+                      </button>
+                    </div>
+                  </td>
+                </template>
 
-              <template v-else>
-                <td class="px-3 py-2.5 text-center font-extrabold wms-text tabular-nums">{{ item.cantidad }}</td>
-                <td class="px-3 py-2.5 text-center text-xs wms-text-muted tabular-nums">{{ item.medidas_caja || '—' }}</td>
-                <td class="px-3 py-2.5 text-right text-xs wms-text-muted tabular-nums">{{ item.peso_unitario ? `${item.peso_unitario} kg` : '—' }}</td>
-                <td class="px-3 py-2.5 text-right text-xs font-bold text-[var(--wms-accent-text)] tabular-nums">{{ item.peso_total ? `${item.peso_total} kg` : '—' }}</td>
-                <td class="px-3 py-2.5 text-right text-xs font-bold wms-text-secondary tabular-nums">{{ item.cbm_caja ? `${item.cbm_caja} m³` : '—' }}</td>
-                <td class="px-3 py-2.5 text-center">
-                  <button
-                    v-if="item.foto_articulo_url && puedeVerFotoItem"
-                    type="button"
-                    @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
-                    class="wms-btn-photo inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition active:scale-[0.98]"
-                  >
-                    <AppIcon name="photo" :size="13" />
-                    <span>Ver foto</span>
-                  </button>
-                  <span v-else class="text-xs wms-text-subtle">—</span>
-                </td>
-                <td class="px-3 py-2.5">
-                  <p class="font-medium wms-text leading-snug">{{ item.descripcion_traducida || 'Sin descripción' }}</p>
-                  <p v-if="item.descripcion_original" class="text-xs wms-text-subtle mt-0.5">{{ item.descripcion_original }}</p>
-                </td>
-                <td v-if="puedeEditar" class="px-3 py-2.5 text-right">
-                  <AppButton variant="ghost" size="xs" icon="edit" @click="iniciarEdicionItem(item)">
-                    Editar
-                  </AppButton>
-                </td>
-              </template>
-            </tr>
-          </tbody>
+                <template v-else>
+                  <td class="px-3.5 py-2.5 min-w-[220px]">
+                    <p class="font-medium wms-text leading-snug">{{ item.descripcion_traducida || 'Sin descripción' }}</p>
+                    <p v-if="item.descripcion_original" class="text-xs wms-text-subtle mt-0.5">{{ item.descripcion_original }}</p>
+                  </td>
+                  <td class="px-3 py-2.5 text-center font-extrabold wms-text tabular-nums">{{ item.cantidad }}</td>
+                  <td class="px-3 py-2.5 text-center text-xs wms-text-muted tabular-nums">{{ item.medidas_caja || '—' }}</td>
+                  <td class="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <p class="text-xs font-bold text-[var(--wms-accent-text)]">
+                      {{ item.peso_total ? `${item.peso_total} kg` : '—' }}
+                    </p>
+                    <p v-if="item.peso_unitario" class="text-[11px] wms-text-subtle">
+                      {{ item.peso_unitario }} kg/u
+                    </p>
+                  </td>
+                  <td class="px-3 py-2.5 text-right text-xs font-bold wms-text-secondary tabular-nums whitespace-nowrap">
+                    {{ item.cbm_caja ? `${item.cbm_caja} m³` : '—' }}
+                  </td>
+                  <td class="px-3 py-2.5 text-center">
+                    <button
+                      v-if="item.foto_articulo_url && puedeVerFotoItem"
+                      type="button"
+                      @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
+                      class="wms-btn-photo inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition active:scale-[0.98]"
+                    >
+                      <AppIcon name="photo" :size="13" />
+                      <span>Ver foto</span>
+                    </button>
+                    <span v-else class="text-xs wms-text-subtle">—</span>
+                  </td>
+                  <td v-if="puedeEditar" class="px-3 py-2.5 text-right">
+                    <AppButton variant="ghost" size="xs" icon="edit" @click="iniciarEdicionItem(item)">
+                      Editar
+                    </AppButton>
+                  </td>
+                </template>
+              </tr>
+            </tbody>
           </table>
         </div>
 
-        <!-- Items List: Mobile List -->
+        <!-- Items List: Mobile Compact List -->
         <div class="md:hidden wms-divide-y bg-[var(--wms-surface)]">
           <div
             v-for="item in factura.items"
             :key="`mob-${item.id}`"
             class="px-3.5 py-3 space-y-2"
           >
-          <!-- Mobile Item Edit -->
-          <div v-if="itemEditandoId === item.id && puedeEditar" class="space-y-3">
-            <div>
-              <label class="wms-label">Descripción</label>
-              <input v-model="datosItem.descripcion" type="text" class="wms-input" />
-            </div>
-            <div class="grid grid-cols-2 gap-2.5">
+            <!-- Mobile Item Edit -->
+            <div v-if="itemEditandoId === item.id && puedeEditar" class="space-y-3">
               <div>
-                <label class="wms-label">Cantidad</label>
-                <input v-model.number="datosItem.cantidad" type="number" class="wms-input tabular-nums" @input="recalcularPesoTotalEdicion" />
+                <label class="wms-label">Descripción</label>
+                <input v-model="datosItem.descripcion" type="text" class="wms-input" />
               </div>
-              <div>
-                <label class="wms-label">Medidas</label>
-                <input v-model="datosItem.medidas" type="text" class="wms-input" />
+              <div class="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label class="wms-label">Cantidad</label>
+                  <input v-model.number="datosItem.cantidad" type="number" class="wms-input tabular-nums" @input="recalcularPesoTotalEdicion" />
+                </div>
+                <div>
+                  <label class="wms-label">Medidas</label>
+                  <input v-model="datosItem.medidas" type="text" class="wms-input" />
+                </div>
+                <div>
+                  <label class="wms-label">Peso/u (kg)</label>
+                  <input v-model.number="datosItem.peso_unitario" type="number" step="0.01" class="wms-input tabular-nums" @input="recalcularPesoTotalEdicion" />
+                </div>
+                <div>
+                  <label class="wms-label">Peso Total</label>
+                  <input v-model.number="datosItem.peso_total" type="number" step="0.01" class="wms-input tabular-nums" />
+                </div>
+                <div>
+                  <label class="wms-label">CBM (m³)</label>
+                  <input v-model.number="datosItem.cbm" type="number" step="0.0001" class="wms-input tabular-nums" />
+                </div>
+                <div>
+                  <label class="wms-label">Foto artículo</label>
+                  <input type="file" accept="image/*" @change="(e) => { datosItem.foto = e.target.files[0] || null }" class="wms-input text-xs" />
+                </div>
               </div>
-              <div>
-                <label class="wms-label">Peso/u (kg)</label>
-                <input v-model.number="datosItem.peso_unitario" type="number" step="0.01" class="wms-input tabular-nums" @input="recalcularPesoTotalEdicion" />
-              </div>
-              <div>
-                <label class="wms-label">Peso Total</label>
-                <input v-model.number="datosItem.peso_total" type="number" step="0.01" class="wms-input tabular-nums" />
-              </div>
-              <div>
-                <label class="wms-label">CBM (m³)</label>
-                <input v-model.number="datosItem.cbm" type="number" step="0.0001" class="wms-input tabular-nums" />
-              </div>
-              <div>
-                <label class="wms-label">Foto artículo</label>
-                <input type="file" accept="image/*" @change="(e) => { datosItem.foto = e.target.files[0] || null }" class="wms-input text-xs" />
-              </div>
-            </div>
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--wms-divider)]">
-              <div class="flex gap-1.5">
-                <AppButton v-if="puedeEliminar" variant="danger-soft" size="xs" icon="trash" @click="eliminarItem(item.id)">
-                  Eliminar
-                </AppButton>
-                <AppButton v-if="item.foto_articulo_url && puedeEliminar" variant="danger-soft" size="xs" @click="eliminarFotoItem(item.id)">
-                  Borrar foto
-                </AppButton>
-              </div>
-              <div class="flex gap-1.5 ml-auto">
-                <AppButton variant="secondary" size="xs" @click="itemEditandoId = null">Cancelar</AppButton>
-                <AppButton variant="success" size="xs" :loading="guardandoItem" @click="guardarEdicionItem(item.id)">Guardar</AppButton>
-              </div>
-            </div>
-          </div>
-
-          <!-- Mobile Item View -->
-          <template v-else>
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-bold wms-text leading-snug">
-                  {{ item.descripcion_traducida || 'Sin descripción' }}
-                </p>
-                <p v-if="item.descripcion_original" class="text-xs wms-text-muted mt-0.5 truncate">
-                  {{ item.descripcion_original }}
-                </p>
-              </div>
-              <span class="shrink-0 px-2 py-0.5 rounded-md bg-[var(--wms-surface-3)] text-[var(--wms-text)] border border-[var(--wms-border)] text-xs font-bold tabular-nums">
-                {{ item.cantidad }} cj
-              </span>
-            </div>
-
-            <div class="grid grid-cols-3 gap-2 text-xs pt-1">
-              <div>
-                <p class="text-[10px] uppercase font-semibold wms-text-subtle">Medidas</p>
-                <p class="font-semibold wms-text-secondary tabular-nums">{{ item.medidas_caja || '—' }}</p>
-              </div>
-              <div>
-                <p class="text-[10px] uppercase font-semibold wms-text-subtle">Peso</p>
-                <p class="font-bold text-[var(--wms-accent-text)] tabular-nums">{{ item.peso_total ? `${item.peso_total} kg` : '—' }}</p>
-              </div>
-              <div>
-                <p class="text-[10px] uppercase font-semibold wms-text-subtle">CBM</p>
-                <p class="font-bold wms-text-secondary tabular-nums">{{ item.cbm_caja ? `${item.cbm_caja} m³` : '—' }}</p>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--wms-divider)]">
+                <div class="flex gap-1.5">
+                  <AppButton v-if="puedeEliminar" variant="danger-soft" size="xs" icon="trash" @click="eliminarItem(item.id)">
+                    Eliminar
+                  </AppButton>
+                  <AppButton v-if="item.foto_articulo_url && puedeEliminar" variant="danger-soft" size="xs" @click="eliminarFotoItem(item.id)">
+                    Borrar foto
+                  </AppButton>
+                </div>
+                <div class="flex gap-1.5 ml-auto">
+                  <AppButton variant="secondary" size="xs" @click="itemEditandoId = null">Cancelar</AppButton>
+                  <AppButton variant="success" size="xs" :loading="guardandoItem" @click="guardarEdicionItem(item.id)">Guardar</AppButton>
+                </div>
               </div>
             </div>
 
-            <div v-if="(item.foto_articulo_url && puedeVerFotoItem) || puedeEditar" class="flex items-center justify-end gap-2 pt-1">
-              <AppButton
-                v-if="item.foto_articulo_url && puedeVerFotoItem"
-                variant="photo"
-                size="xs"
-                icon="photo"
-                @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
-              >
-                Ver foto
-              </AppButton>
-              <AppButton
-                v-if="puedeEditar"
-                variant="ghost"
-                size="xs"
-                icon="edit"
-                @click="iniciarEdicionItem(item)"
-              >
-                Editar
-              </AppButton>
-            </div>
-          </template>
+            <!-- Mobile Item View -->
+            <template v-else>
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-bold wms-text leading-snug">
+                    {{ item.descripcion_traducida || 'Sin descripción' }}
+                  </p>
+                  <p v-if="item.descripcion_original" class="text-xs wms-text-muted mt-0.5 truncate">
+                    {{ item.descripcion_original }}
+                  </p>
+                </div>
+                <span class="shrink-0 px-2 py-0.5 rounded-md bg-[var(--wms-surface-3)] text-[var(--wms-text)] border border-[var(--wms-border)] text-xs font-bold tabular-nums">
+                  {{ item.cantidad }} cj
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs tabular-nums">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 wms-text-muted">
+                  <span>{{ item.medidas_caja || '—' }}</span>
+                  <span>·</span>
+                  <span class="font-bold text-[var(--wms-accent-text)]">
+                    {{ item.peso_total ? `${item.peso_total} kg` : '—' }}
+                  </span>
+                  <span>·</span>
+                  <span class="font-semibold wms-text-secondary">
+                    {{ item.cbm_caja ? `${item.cbm_caja} m³` : '—' }}
+                  </span>
+                </div>
+
+                <div v-if="(item.foto_articulo_url && puedeVerFotoItem) || puedeEditar" class="flex items-center gap-1.5 ml-auto">
+                  <AppButton
+                    v-if="item.foto_articulo_url && puedeVerFotoItem"
+                    variant="photo"
+                    size="xs"
+                    icon="photo"
+                    @click="verImagen(item.foto_articulo_url, item.descripcion_traducida || 'Artículo')"
+                  >
+                    Foto
+                  </AppButton>
+                  <AppButton
+                    v-if="puedeEditar"
+                    variant="ghost"
+                    size="xs"
+                    icon="edit"
+                    @click="iniciarEdicionItem(item)"
+                  >
+                    Editar
+                  </AppButton>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </div>

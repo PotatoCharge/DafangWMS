@@ -18,7 +18,7 @@ from sqlalchemy import cast, Date, String, or_
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 from app.database import get_db
 from app.models import DespachoCamion, DetalleDespacho, FacturaInventario, Chofer, Contenedor, Cliente, Usuario
-from app.pagination import normalizar_limit, patron_like
+from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import RutaNoPermitida, borrar_foto_segura, ruta_de_foto
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
@@ -428,7 +428,7 @@ def historial_despachos(
             DespachoCamion.fecha < inicio + timedelta(days=1),
         )
 
-    patron = patron_like(q)
+    patron = patron_like_sin_acentos(q)
     if patron:
         DetalleBusqueda = aliased(DetalleDespacho)
         FacturaBusqueda = aliased(FacturaInventario)
@@ -440,9 +440,9 @@ def historial_despachos(
             .filter(
                 DetalleBusqueda.despacho_id == DespachoCamion.id,
                 or_(
-                    FacturaBusqueda.numero_factura.ilike(patron, escape="\\"),
-                    ClienteBusqueda.codigo_cliente.ilike(patron, escape="\\"),
-                    ClienteBusqueda.nombre.ilike(patron, escape="\\"),
+                    coincide_sin_acentos(FacturaBusqueda.numero_factura, patron),
+                    coincide_sin_acentos(ClienteBusqueda.codigo_cliente, patron),
+                    coincide_sin_acentos(ClienteBusqueda.nombre, patron),
                 )
             )
         )
@@ -451,10 +451,10 @@ def historial_despachos(
                 ClienteBusqueda.codigo_cliente.in_(obtener_codigos_tenant(current_user))
             )
         query = query.filter(or_(
-            DespachoCamion.codigo_despacho.ilike(patron, escape="\\"),
-            DespachoCamion.ruta.ilike(patron, escape="\\"),
-            cast(DespachoCamion.fecha, String).ilike(patron, escape="\\"),
-            DespachoCamion.chofer.has(Chofer.nombre.ilike(patron, escape="\\")),
+            coincide_sin_acentos(DespachoCamion.codigo_despacho, patron),
+            coincide_sin_acentos(DespachoCamion.ruta, patron),
+            coincide_sin_acentos(cast(DespachoCamion.fecha, String), patron),
+            DespachoCamion.chofer.has(coincide_sin_acentos(Chofer.nombre, patron)),
             sub_facturas.exists(),
         ))
 

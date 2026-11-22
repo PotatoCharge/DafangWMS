@@ -126,5 +126,86 @@ class TestBusquedaFacturaConRuidoDeCliente(unittest.TestCase):
         self.assertEqual(ids, sorted(ids, reverse=True))
 
 
+class TestBusquedaInsensibleAcentos(unittest.TestCase):
+    """Verifica que buscar con o sin tildes/diacríticos devuelva los mismos resultados."""
+
+    def setUp(self):
+        self.db = nueva_sesion()
+        self.admin = Usuario(
+            username="admin",
+            password_hash="x",
+            rol="admin",
+            activo=True,
+            permisos="{}",
+        )
+        self.cliente = Cliente(codigo_cliente="63218", nombre="Ferretería José Peña")
+        self.contenedor = Contenedor(numero_interno="ÁGUILA-01", estado="Recibida")
+        self.db.add_all([self.admin, self.cliente, self.contenedor])
+        self.db.flush()
+
+        from app.models import ItemFactura
+
+        self.factura = FacturaInventario(
+            cliente_id=self.cliente.id,
+            contenedor_id=self.contenedor.id,
+            numero_factura="9942",
+            cantidad_esperada=10,
+            cantidad_recibida=10,
+            cantidad_despachada=0,
+            estado_llegada="Recibida",
+        )
+        self.db.add(self.factura)
+        self.db.flush()
+
+        self.db.add(ItemFactura(
+            factura_id=self.factura.id,
+            cantidad=10,
+            descripcion_traducida="Lámparas LED solares batería recargable",
+            descripcion_original="太阳能LED路灯",
+        ))
+        self.db.commit()
+
+    def tearDown(self):
+        cerrar_sesion(self.db)
+
+    def test_buscar_cliente_e_item_sin_acentos(self):
+        for termino in ("ferreteria", "FERRETERÍA", "jose", "pena", "lamparas", "bateria", "aguila", "ÁGUILA"):
+            with self.subTest(termino=termino):
+                res = obtener_todas_las_facturas(
+                    q=termino,
+                    db=self.db,
+                    current_user=self.admin,
+                    limit=10,
+                )
+                self.assertEqual(res["total"], 1)
+                self.assertEqual(res["items"][0]["numero_factura"], "9942")
+
+    def test_buscar_con_acento_encuentra_texto_sin_acento(self):
+        from app.routes.clientes import obtener_todos_los_clientes
+
+        cliente_sin_tilde = Cliente(codigo_cliente="70001", nombre="Comercial Aragon")
+        self.db.add(cliente_sin_tilde)
+        self.db.commit()
+
+        res = obtener_todos_los_clientes(
+            q="Aragón",
+            db=self.db,
+            current_user=self.admin,
+            limit=10,
+        )
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["items"][0]["codigo"], "70001")
+
+    def test_compilacion_postgresql_usa_translate_lower(self):
+        from sqlalchemy.dialects import postgresql
+        from app.pagination import coincide_sin_acentos, patron_like_sin_acentos
+
+        expr = coincide_sin_acentos(Cliente.nombre, patron_like_sin_acentos("Ferretería"))
+        sql = str(expr.compile(dialect=postgresql.dialect()))
+        self.assertIn("translate(lower(coalesce(", sql)
+        self.assertIn("LIKE", sql)
+
+
 if __name__ == "__main__":
     unittest.main()
+

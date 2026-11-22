@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from typing import Optional
 from app.database import get_db
 from app.models import Cliente, FacturaInventario, PagoFactura, Usuario
-from app.pagination import normalizar_limit, patron_like
+from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import reubicar_archivos_factura, revertir_archivos_movidos
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
@@ -113,11 +113,11 @@ def obtener_todos_los_clientes(
     current_user: Usuario = Depends(get_current_user)
 ):
     query = aplicar_filtro_tenant(db.query(Cliente), current_user, join_model=Cliente)
-    patron = patron_like(q)
+    patron = patron_like_sin_acentos(q)
     if patron:
         query = query.filter(or_(
-            Cliente.codigo_cliente.ilike(patron, escape="\\"),
-            Cliente.nombre.ilike(patron, escape="\\"),
+            coincide_sin_acentos(Cliente.codigo_cliente, patron),
+            coincide_sin_acentos(Cliente.nombre, patron),
         ))
     total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)

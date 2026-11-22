@@ -6,6 +6,7 @@ import { useAuthStore } from '../stores/auth'
 import { useDataStore } from '../stores/data'
 import { useUiStore } from '../stores/ui'
 import { clientesService } from '../services/clientesService'
+import { normalizarTextoBusqueda } from '../utils/facturas'
 import { useDebouncedValue } from '../composables/useDebouncedValue'
 import { useToast } from '../composables/useToast'
 import AppIcon from '../components/ui/AppIcon.vue'
@@ -149,12 +150,12 @@ const contenedoresUnicos = computed(() => {
 })
 
 const facturasFiltradas = computed(() => {
-  const q = filtroFacturasTexto.value.trim().toLowerCase()
+  const q = normalizarTextoBusqueda(filtroFacturasTexto.value)
   return facturasCliente.value.filter((fac) => {
     const matchQ =
       !q ||
-      String(fac.numero_factura || '').toLowerCase().includes(q) ||
-      String(fac.contenedor || '').toLowerCase().includes(q)
+      normalizarTextoBusqueda(fac.numero_factura).includes(q) ||
+      normalizarTextoBusqueda(fac.contenedor).includes(q)
     const matchCont = !filtroContenedorCliente.value || fac.contenedor === filtroContenedorCliente.value
     return matchQ && matchCont
   })

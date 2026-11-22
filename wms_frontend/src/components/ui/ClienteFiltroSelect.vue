@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { normalizarTextoBusqueda } from '../../utils/facturas'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps({
@@ -20,7 +21,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 const raiz = ref(null)
+const inputEl = ref(null)
 const abierto = ref(false)
+const editando = ref(false)
 const texto = ref('')
 const indiceActivo = ref(0)
 
@@ -29,72 +32,105 @@ function formatoCliente(c) {
   return c.nombre ? `${c.codigo} — ${c.nombre}` : c.codigo
 }
 
+function sincronizarTextoDesdeModel() {
+  if (!props.modelValue) {
+    texto.value = ''
+    return
+  }
+  const encontrado = (props.clientes || []).find((c) => c.codigo === props.modelValue)
+  texto.value = encontrado ? formatoCliente(encontrado) : props.modelValue
+}
+
 watch(
-  () => [props.modelValue, props.clientes],
+  () => props.modelValue,
   () => {
-    if (!props.modelValue) {
-      if (!abierto.value) texto.value = ''
-      return
+    if (!editando.value) {
+      sincronizarTextoDesdeModel()
     }
-    const encontrado = props.clientes.find((c) => c.codigo === props.modelValue)
-    texto.value = encontrado ? formatoCliente(encontrado) : props.modelValue
   },
   { immediate: true },
 )
 
+watch(
+  () => props.clientes,
+  () => {
+    if (!editando.value && props.modelValue) {
+      sincronizarTextoDesdeModel()
+    }
+  },
+)
+
 const filtrados = computed(() => {
-  const q = texto.value.trim().toLowerCase()
+  const q = normalizarTextoBusqueda(texto.value)
   const lista = props.clientes || []
-  if (!q || (props.modelValue && formatoCliente(lista.find((c) => c.codigo === props.modelValue)).toLowerCase() === q)) {
+  const seleccionado = props.modelValue
+    ? lista.find((c) => c.codigo === props.modelValue)
+    : null
+
+  if (!q || (seleccionado && normalizarTextoBusqueda(formatoCliente(seleccionado)) === q)) {
     return lista.slice(0, 60)
   }
+
+  const tokens = q.split(/\s+/).filter(Boolean)
   return lista
-    .filter(
-      (c) =>
-        String(c.codigo || '').toLowerCase().includes(q) ||
-        String(c.nombre || '').toLowerCase().includes(q),
-    )
+    .filter((c) => {
+      const combinado = normalizarTextoBusqueda(`${c.codigo || ''} ${c.nombre || ''}`)
+      return tokens.every((t) => combinado.includes(t))
+    })
     .slice(0, 60)
 })
 
-function abrir() {
+watch(filtrados, (nuevaLista) => {
+  if (indiceActivo.value >= nuevaLista.length) {
+    indiceActivo.value = 0
+  }
+})
+
+function abrir(e) {
   abierto.value = true
   indiceActivo.value = 0
+  if (props.modelValue && e?.target && typeof e.target.select === 'function') {
+    // Permite escribir otro cliente encima de inmediato sin tener que borrar carácter por carácter
+    e.target.select()
+  }
 }
 
 function cerrar() {
   abierto.value = false
-  if (props.modelValue) {
-    const encontrado = props.clientes.find((c) => c.codigo === props.modelValue)
-    texto.value = encontrado ? formatoCliente(encontrado) : props.modelValue
-  } else {
-    texto.value = ''
-  }
+  editando.value = false
+  sincronizarTextoDesdeModel()
 }
 
-function alEscribir() {
+function alEscribir(e) {
+  const nuevoValor = e.target.value
+  texto.value = nuevoValor
+  editando.value = true
   abierto.value = true
   indiceActivo.value = 0
-  if (!texto.value.trim() && props.modelValue) {
+  if (!nuevoValor.trim() && props.modelValue) {
     emit('update:modelValue', '')
   }
 }
 
 function seleccionar(cliente) {
-  emit('update:modelValue', cliente.codigo)
-  texto.value = formatoCliente(cliente)
+  editando.value = false
   abierto.value = false
+  texto.value = formatoCliente(cliente)
+  emit('update:modelValue', cliente.codigo)
+  inputEl.value?.blur()
 }
 
 function limpiar() {
+  editando.value = false
+  abierto.value = false
   texto.value = ''
   emit('update:modelValue', '')
-  abierto.value = false
 }
 
 function mover(delta) {
   if (!abierto.value) {
-    abrir()
+    abierto.value = true
+    indiceActivo.value = 0
     return
   }
   const max = filtrados.value.length - 1
@@ -108,14 +144,14 @@ function elegirActual() {
   if (item) seleccionar(item)
 }
 
-function onClickOutside(e) {
+function onPointerDownOutside(e) {
   if (abierto.value && raiz.value && !raiz.value.contains(e.target)) {
     cerrar()
   }
 }
 
-onMounted(() => document.addEventListener('mousedown', onClickOutside))
-onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
+onMounted(() => document.addEventListener('pointerdown', onPointerDownOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownOutside))
 </script>
 
 <template>
@@ -123,7 +159,8 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
     <div class="relative flex items-center">
       <AppIcon name="users" :size="16" class="absolute left-3 text-[var(--wms-text-muted)] pointer-events-none" />
       <input
-        v-model="texto"
+        ref="inputEl"
+        :value="texto"
         type="text"
         autocomplete="off"
         :placeholder="placeholder"
@@ -139,6 +176,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
       <button
         v-if="modelValue || texto"
         type="button"
+        @mousedown.prevent
         @click="limpiar"
         class="absolute right-2 p-1.5 rounded-lg text-[var(--wms-text-muted)] hover:text-[var(--wms-text)] hover:bg-[var(--wms-surface-3)] cursor-pointer"
         title="Limpiar filtro"
@@ -159,6 +197,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onClickOutside))
         :key="cliente.codigo"
         type="button"
         @mouseenter="indiceActivo = idx"
+        @mousedown.prevent
         @click="seleccionar(cliente)"
         :class="[
           'w-full text-left px-3.5 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-2 cursor-pointer transition',
