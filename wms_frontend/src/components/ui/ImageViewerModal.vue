@@ -6,19 +6,30 @@ import AppIcon from './AppIcon.vue'
 const ui = useUiStore()
 const visor = computed(() => ui.visor)
 
+const viewportRef = ref(null)
 const zoom = ref(1)
 const panX = ref(0)
 const panY = ref(0)
 const rotacion = ref(0)
 const cargando = ref(false)
 const errorCarga = ref(false)
+const arrastrando = ref(false)
 
-let arrastrando = false
+let pointerIdActivo = null
 let inicioX = 0
 let inicioY = 0
 let basePanX = 0
 let basePanY = 0
+let tuvoPointerDown = false
+let inicioEnFondo = false
+let huboArrastrePuntero = false
+let ultimoEventoMov = null
+let listenersArrastreActivos = false
 
+let touchInicioX = 0
+let touchInicioY = 0
+let touchBasePanX = 0
+let touchBasePanY = 0
 let touchDistInicial = 0
 let touchZoomInicial = 1
 let swipeStartY = 0
@@ -28,12 +39,76 @@ let ultimoTapX = 0
 let ultimoTapY = 0
 let tuvoArrastre = false
 let tuvoPinch = false
+let ignorarClickTouch = false
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    finalizarArrastre()
+  }
+}
+
+function onWindowMouseUp(e) {
+  if (e && typeof e.button === 'number' && e.button !== 0) return
+  if (arrastrando.value) {
+    finalizarArrastre()
+  }
+}
+
+function agregarListenersArrastre() {
+  if (listenersArrastreActivos || typeof window === 'undefined') return
+  listenersArrastreActivos = true
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
+  window.addEventListener('mouseup', onWindowMouseUp)
+  window.addEventListener('blur', finalizarArrastre)
+  window.addEventListener('contextmenu', finalizarArrastre)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+
+function quitarListenersArrastre() {
+  if (!listenersArrastreActivos || typeof window === 'undefined') return
+  listenersArrastreActivos = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerUp)
+  window.removeEventListener('mouseup', onWindowMouseUp)
+  window.removeEventListener('blur', finalizarArrastre)
+  window.removeEventListener('contextmenu', finalizarArrastre)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+}
+
+function finalizarArrastre() {
+  const idLiberar = pointerIdActivo
+  arrastrando.value = false
+  pointerIdActivo = null
+  ultimoEventoMov = null
+  quitarListenersArrastre()
+  if (idLiberar !== null && viewportRef.value) {
+    try {
+      if (viewportRef.value.hasPointerCapture?.(idLiberar)) {
+        viewportRef.value.releasePointerCapture(idLiberar)
+      }
+    } catch {
+      // Ignorar si el puntero ya fue liberado
+    }
+  }
+}
 
 function resetVista() {
+  finalizarArrastre()
   zoom.value = 1
   panX.value = 0
   panY.value = 0
   rotacion.value = 0
+  tuvoPointerDown = false
+  inicioEnFondo = false
+  huboArrastrePuntero = false
+  touchDistInicial = 0
+  tuvoArrastre = false
+  tuvoPinch = false
+  ignorarClickTouch = false
+  swipeDeltaY = 0
 }
 
 function zoomIn() {
@@ -71,21 +146,86 @@ function onWheel(e) {
 
 function onPointerDown(e) {
   if (e.pointerType === 'touch') return
-  arrastrando = true
+  if (e.isPrimary === false) return
+  if (e.button !== 0) return
+
+  if (arrastrando.value) {
+    finalizarArrastre()
+  }
+
+  arrastrando.value = true
+  pointerIdActivo = e.pointerId
   inicioX = e.clientX
   inicioY = e.clientY
   basePanX = panX.value
   basePanY = panY.value
+  tuvoPointerDown = true
+  inicioEnFondo = e.target === viewportRef.value
+  huboArrastrePuntero = false
+  ultimoEventoMov = null
+
+  try {
+    viewportRef.value?.setPointerCapture?.(e.pointerId)
+  } catch {
+    // Algunos entornos sintéticos pueden no soportar setPointerCapture
+  }
+
+  agregarListenersArrastre()
 }
 
 function onPointerMove(e) {
-  if (!arrastrando) return
-  panX.value = basePanX + (e.clientX - inicioX)
-  panY.value = basePanY + (e.clientY - inicioY)
+  if (!arrastrando.value) return
+  if (e === ultimoEventoMov) return
+  ultimoEventoMov = e
+
+  if (e.pointerType === 'touch') return
+  if (pointerIdActivo !== null && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+    return
+  }
+
+  // Si el botón principal se soltó fuera del visor o sobre un menú, detener el arrastre de inmediato.
+  if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+    finalizarArrastre()
+    return
+  }
+
+  const dx = e.clientX - inicioX
+  const dy = e.clientY - inicioY
+  if (!huboArrastrePuntero && Math.hypot(dx, dy) > 5) {
+    huboArrastrePuntero = true
+  }
+  panX.value = basePanX + dx
+  panY.value = basePanY + dy
 }
 
-function onPointerUp() {
-  arrastrando = false
+function onPointerUp(e) {
+  if (!arrastrando.value) return
+  if (e && e.pointerType === 'touch') return
+  if (pointerIdActivo !== null && e && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+    return
+  }
+  finalizarArrastre()
+}
+
+function onLostPointerCapture(e) {
+  if (!arrastrando.value) return
+  if (pointerIdActivo !== null && e && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+    return
+  }
+  finalizarArrastre()
+}
+
+function onCanvasClick(e) {
+  const ignorarPorPointer = huboArrastrePuntero || (tuvoPointerDown && !inicioEnFondo)
+  const ignorarPorTouch = ignorarClickTouch
+  tuvoPointerDown = false
+  inicioEnFondo = false
+  huboArrastrePuntero = false
+  ignorarClickTouch = false
+
+  if (e.target !== viewportRef.value) return
+  if (ignorarPorPointer || ignorarPorTouch) return
+  ui.cerrarVisor()
 }
 
 function distanciaTouches(t1, t2) {
@@ -95,6 +235,8 @@ function distanciaTouches(t1, t2) {
 }
 
 function onTouchStart(e) {
+  finalizarArrastre()
+  ignorarClickTouch = false
   if (e.touches.length === 2) {
     tuvoArrastre = true
     tuvoPinch = true
@@ -103,10 +245,10 @@ function onTouchStart(e) {
   } else if (e.touches.length === 1) {
     tuvoArrastre = false
     tuvoPinch = false
-    inicioX = e.touches[0].clientX
-    inicioY = e.touches[0].clientY
-    basePanX = panX.value
-    basePanY = panY.value
+    touchInicioX = e.touches[0].clientX
+    touchInicioY = e.touches[0].clientY
+    touchBasePanX = panX.value
+    touchBasePanY = panY.value
     swipeStartY = e.touches[0].clientY
     swipeDeltaY = 0
   }
@@ -126,15 +268,15 @@ function onTouchMove(e) {
       panY.value = 0
     }
   } else if (e.touches.length === 1) {
-    const dy = e.touches[0].clientY - inicioY
-    const dx = e.touches[0].clientX - inicioX
+    const dy = e.touches[0].clientY - touchInicioY
+    const dx = e.touches[0].clientX - touchInicioX
     if (Math.hypot(dx, dy) > 8) {
       tuvoArrastre = true
     }
     if (zoom.value > 1.05) {
       e.preventDefault()
-      panX.value = basePanX + dx
-      panY.value = basePanY + dy
+      panX.value = touchBasePanX + dx
+      panY.value = touchBasePanY + dy
     } else if (!tuvoPinch) {
       swipeDeltaY = e.touches[0].clientY - swipeStartY
     }
@@ -144,14 +286,17 @@ function onTouchMove(e) {
 function onTouchEnd(e) {
   if (e.touches.length === 1) {
     // Recalibrar referencia de arrastre al soltar uno de los dos dedos del pellizco.
-    inicioX = e.touches[0].clientX
-    inicioY = e.touches[0].clientY
-    basePanX = panX.value
-    basePanY = panY.value
+    touchInicioX = e.touches[0].clientX
+    touchInicioY = e.touches[0].clientY
+    touchBasePanX = panX.value
+    touchBasePanY = panY.value
     swipeStartY = e.touches[0].clientY
     swipeDeltaY = 0
   }
   if (e.touches.length === 0) {
+    if (tuvoArrastre || tuvoPinch) {
+      ignorarClickTouch = true
+    }
     if (zoom.value <= 1.05 && !tuvoPinch && swipeDeltaY > 110) {
       ui.cerrarVisor()
       touchDistInicial = 0
@@ -179,6 +324,14 @@ function onTouchEnd(e) {
   }
 }
 
+function onTouchCancel() {
+  touchDistInicial = 0
+  tuvoPinch = false
+  tuvoArrastre = false
+  ignorarClickTouch = false
+  swipeDeltaY = 0
+}
+
 function onKeydown(e) {
   if (!visor.value.visible) return
   if (e.key === 'Escape') ui.cerrarVisor()
@@ -198,6 +351,7 @@ watch(
       window.addEventListener('keydown', onKeydown)
       document.body.style.overflow = 'hidden'
     } else {
+      finalizarArrastre()
       window.removeEventListener('keydown', onKeydown)
       if (!Number(document.body.dataset.modalLocks || 0)) {
         document.body.style.overflow = ''
@@ -218,7 +372,11 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  finalizarArrastre()
   window.removeEventListener('keydown', onKeydown)
+  if (visor.value.visible && !Number(document.body.dataset.modalLocks || 0)) {
+    document.body.style.overflow = ''
+  }
 })
 </script>
 
@@ -253,17 +411,22 @@ onBeforeUnmount(() => {
 
         <!-- Viewport -->
         <div
+          ref="viewportRef"
           data-visor-fotos-canvas
-          class="relative flex-1 overflow-hidden flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
-          @click.self="ui.cerrarVisor()"
+          class="relative flex-1 overflow-hidden flex items-center justify-center touch-none"
+          :class="arrastrando ? 'cursor-grabbing' : 'cursor-grab'"
+          @click="onCanvasClick"
           @wheel="onWheel"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="onPointerUp"
           @pointercancel="onPointerUp"
+          @lostpointercapture="onLostPointerCapture"
+          @dragstart.prevent
           @touchstart="onTouchStart"
           @touchmove="onTouchMove"
           @touchend="onTouchEnd"
+          @touchcancel="onTouchCancel"
           @dblclick="toggleDobleClick"
         >
           <div
@@ -289,12 +452,16 @@ onBeforeUnmount(() => {
             :src="visor.src"
             :alt="visor.titulo || 'Imagen'"
             draggable="false"
+            @dragstart.prevent
             @load="cargando = false"
             @error="cargando = false; errorCarga = true"
             :style="{
               transform: `translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rotacion}deg)`,
             }"
-            class="max-w-[92vw] max-h-[75dvh] md:max-h-[80vh] object-contain rounded-lg shadow-2xl transition-transform duration-75"
+            :class="[
+              'max-w-[92vw] max-h-[75dvh] md:max-h-[80vh] object-contain rounded-lg shadow-2xl',
+              arrastrando ? '' : 'transition-transform duration-75',
+            ]"
           />
         </div>
 
