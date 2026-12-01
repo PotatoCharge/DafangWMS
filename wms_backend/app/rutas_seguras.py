@@ -180,9 +180,12 @@ def sanitizar_carpeta_ruta(valor: object, fallback: str) -> str:
 def mover_archivo_bajo_imagenes(
     origen: Path,
     carpeta_destino: Path,
+    nombre_destino: Optional[str] = None,
 ) -> Optional[tuple[Path, str]]:
     """Mueve ``origen`` a ``carpeta_destino`` (bajo ``static/images``) evitando colisiones.
 
+    Si se indica ``nombre_destino``, debe ser un único nombre de archivo válido
+    (sin separadores de ruta) y se usa en lugar de ``origen.name``.
     Devuelve ``(destino_resuelto, ruta_relativa_pos_unix)`` o ``None`` si no se
     pudo mover.
     """
@@ -193,7 +196,12 @@ def mover_archivo_bajo_imagenes(
         raise RutaNoPermitida("La carpeta de destino no es segura.") from exc
 
     os.makedirs(base_dst, exist_ok=True)
-    nombre = origen.name
+    if nombre_destino is not None:
+        nombre = validar_ruta_relativa(nombre_destino)
+        if "/" in nombre:
+            raise RutaNoPermitida("El nombre de archivo destino no puede incluir subcarpetas.")
+    else:
+        nombre = origen.name
     ruta_dst = os.path.join(base_dst, nombre)
 
     if os.path.exists(ruta_dst) and os.path.realpath(ruta_dst) != str(origen):

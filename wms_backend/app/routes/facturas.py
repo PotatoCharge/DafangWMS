@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from uuid import uuid4
 from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
 from app.models import Usuario
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -825,7 +826,7 @@ def _slug(raw, fallback="sin_nombre"):
 def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factura: str) -> str:
     """
     Mueve un archivo de `static/images/_huerfanas/<contenedor>/...`
-    a `static/images/<cliente>/<factura>/<mismo_nombre>`.
+    a `static/images/<cliente>/<factura>/INV_<factura>_<hex><ext>`.
     Devuelve la nueva ruta relativa (con `/`). Si el archivo origen no existe,
     devuelve la ruta original sin tocar nada.
     """
@@ -837,13 +838,20 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
     if not origen.is_file():
         return ruta_origen  # nada que mover
 
+    ext = origen.suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        ext = ".jpg"
+
+    num_seg = _slug(numero_factura, "factura")
+    nombre_destino = f"INV_{num_seg}_{uuid4().hex[:8]}{ext}"
+
     base_dst = Path(
         "static",
         "images",
         _slug(codigo_cliente, "cliente"),
-        _slug(numero_factura, "factura"),
+        num_seg,
     )
-    resultado = mover_archivo_bajo_imagenes(origen, base_dst)
+    resultado = mover_archivo_bajo_imagenes(origen, base_dst, nombre_destino=nombre_destino)
     if resultado is None:
         return ruta_origen  # no se pudo mover, devuelve la original
     return resultado[1]
@@ -854,13 +862,15 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
     """
     Vincula una foto huérfana a una factura como su foto de comprobante:
       1. MUEVE el archivo físico de `_huerfanas/<contenedor>/` a la carpeta
-         propia del cliente/factura: `static/images/<cliente>/<factura>/`.
+         propia del cliente/factura: `static/images/<cliente>/<factura>/`
+         renombrándolo como `INV_<factura>_<hex><ext>`.
       2. Guarda esa nueva ruta en `factura.foto_factura_url`.
       3. ELIMINA el registro de la tabla de huérfanas.
 
     SWAP: si la factura ya tenía una foto asignada (típicamente puesta por el
     OCR mal) — esa foto anterior se MUEVE DE VUELTA a `_huerfanas/<contenedor>/`
-    y se inserta como huérfana disponible para reasignarla a la factura correcta.
+    renombrada como `HUERFANA_SWAP_<hex><ext>` y se inserta como huérfana
+    disponible para reasignarla a la factura correcta.
     """
     if FotoComprobanteHuerfana is None:
         raise HTTPException(501, "Modelo de huérfanas no disponible")
@@ -878,7 +888,8 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
     ruta_origen_huerfana = huerfana_nueva.ruta_foto
 
     # La ruta viene de la base de datos (o de un manifiesto): solo se acepta una
-    # huérfana real dentro de static/images/_huerfanas y con nombre del servidor.
+    # huérfana real dentro de static/images/_huerfanas y con prefijo generado por
+    # el servidor (incluidos los INV_/PDF_INV_ devueltos por un swap previo).
     try:
         ruta_de_huerfana(ruta_origen_huerfana)
     except RutaNoPermitida as exc:
@@ -887,7 +898,7 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
             detail="La foto huérfana tiene una ruta no permitida.",
         ) from exc
     nombre_huerfana = str(ruta_origen_huerfana).replace("\\", "/").rsplit("/", 1)[-1].upper()
-    if not nombre_huerfana.startswith(("HUERFANA_", "PDF_HUERFANA_PAG_")):
+    if not nombre_huerfana.startswith(("HUERFANA_", "PDF_HUERFANA_PAG_", "INV_", "PDF_INV_")):
         raise HTTPException(
             status_code=400,
             detail="La foto huérfana no tiene un nombre generado por el servidor.",
@@ -919,7 +930,10 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
         os.makedirs(base_huerf, exist_ok=True)
 
         if origen_previa is not None and origen_previa.is_file():
-            nombre = origen_previa.name
+            ext_previa = origen_previa.suffix.lower()
+            if ext_previa not in {".jpg", ".jpeg", ".png", ".webp"}:
+                ext_previa = ".jpg"
+            nombre = f"HUERFANA_SWAP_{uuid4().hex[:8]}{ext_previa}"
             dst = os.path.join(base_huerf, nombre)
             if os.path.exists(dst) and os.path.realpath(dst) != str(origen_previa):
                 raiz, ext = os.path.splitext(nombre)

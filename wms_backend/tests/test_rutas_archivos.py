@@ -111,17 +111,19 @@ class TestRutasDeArchivosEnBaseDeDatos(unittest.TestCase):
             b"foto-valida",
         )
         h = self._huerfana(contenedor.id, origen)
-        destino = BASE_IMAGENES / cliente.codigo_cliente / "F-04" / "HUERFANA_1_abcd.jpg"
-        self.rutas_creadas.append(destino)
 
         resultado = asignar_foto_huerfana(factura.id, h.id, self.db)
+        destino = Path(resultado["url"])
+        self.rutas_creadas.append(destino)
 
         self.assertTrue(destino.is_file())
         self.assertEqual(destino.read_bytes(), b"foto-valida")
-        self.assertEqual(resultado["url"], destino.as_posix())
+        self.assertEqual(destino.parent, BASE_IMAGENES / cliente.codigo_cliente / "F-04")
+        self.assertTrue(destino.name.startswith("INV_F-04_"))
+        self.assertEqual(destino.suffix, ".jpg")
         self.assertFalse(origen.exists())
         self.db.refresh(factura)
-        self.assertEqual(factura.foto_factura_url, destino.as_posix())
+        self.assertEqual(factura.foto_factura_url, resultado["url"])
         self.assertIsNone(
             self.db.query(FotoComprobanteHuerfana).filter_by(id=h.id).first()
         )
@@ -139,21 +141,62 @@ class TestRutasDeArchivosEnBaseDeDatos(unittest.TestCase):
             b"foto-nueva",
         )
         h = self._huerfana(contenedor.id, origen)
-        destino = BASE_IMAGENES / cliente.codigo_cliente / "S1" / "HUERFANA_2_efgh.jpg"
-        self.rutas_creadas.append(destino)
 
         resultado = asignar_foto_huerfana(factura.id, h.id, self.db)
+        destino = Path(resultado["url"])
+        self.rutas_creadas.append(destino)
         ruta_previa = resultado["ruta_foto_anterior"]
         if ruta_previa:
             self.rutas_creadas.append(Path(ruta_previa))
 
         self.assertTrue(resultado["foto_anterior_devuelta_a_huerfanas"])
         self.assertTrue(destino.is_file())
+        self.assertTrue(destino.name.startswith("INV_S1_"))
         self.assertFalse(previa.exists())
         self.assertIsNotNone(ruta_previa)
         self.assertTrue(Path(ruta_previa).is_file())
-        self.assertIsNotNone(
-            self.db.query(FotoComprobanteHuerfana).filter_by(ruta_foto=ruta_previa).first()
+        self.assertTrue(Path(ruta_previa).name.startswith("HUERFANA_SWAP_"))
+        h_devuelta = self.db.query(FotoComprobanteHuerfana).filter_by(ruta_foto=ruta_previa).first()
+        self.assertIsNotNone(h_devuelta)
+
+        # La foto devuelta por swap debe poder reasignarse inmediatamente a otra factura
+        factura2 = FacturaInventario(
+            cliente_id=cliente.id,
+            contenedor_id=contenedor.id,
+            numero_factura="S2",
+            cantidad_esperada=5,
+            cantidad_recibida=0,
+        )
+        self.db.add(factura2)
+        self.db.flush()
+        res2 = asignar_foto_huerfana(factura2.id, h_devuelta.id, self.db)
+        destino2 = Path(res2["url"])
+        self.rutas_creadas.append(destino2)
+        self.assertTrue(destino2.is_file())
+        self.assertEqual(destino2.read_bytes(), b"foto-previa")
+        self.assertTrue(destino2.name.startswith("INV_S2_"))
+
+    def test_asignar_huerfana_pdf_inv_previo_de_swap_la_renombra(self):
+        factura, contenedor, cliente = crear_factura(self.db, "5859")
+        origen = self._crear_archivo(
+            "static/images/_huerfanas/275/PDF_INV_5985_04104fe469cb.jpg",
+            b"foto-pdf-swappeada",
+        )
+        h = self._huerfana(contenedor.id, origen)
+
+        resultado = asignar_foto_huerfana(factura.id, h.id, self.db)
+        destino = Path(resultado["url"])
+        self.rutas_creadas.append(destino)
+
+        self.assertTrue(destino.is_file())
+        self.assertEqual(destino.read_bytes(), b"foto-pdf-swappeada")
+        self.assertEqual(destino.parent, BASE_IMAGENES / cliente.codigo_cliente / "5859")
+        self.assertTrue(destino.name.startswith("INV_5859_"))
+        self.assertFalse(origen.exists())
+        self.db.refresh(factura)
+        self.assertEqual(factura.foto_factura_url, resultado["url"])
+        self.assertIsNone(
+            self.db.query(FotoComprobanteHuerfana).filter_by(id=h.id).first()
         )
 
     def test_eliminar_factura_no_borra_archivo_externo(self):
