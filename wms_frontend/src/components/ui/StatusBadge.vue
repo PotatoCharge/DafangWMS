@@ -68,6 +68,7 @@ const STATUS_MAP = {
   Borrador: NEUTRAL_STYLE,
   Confirmado: SUCCESS_STYLE,
   Entregado: BRAND_STYLE,
+  Mixto: INFO_STYLE,
   Cancelado: DANGER_STYLE,
   Firmado: SUCCESS_STYLE,
   'Sin Firma': WARNING_STYLE,

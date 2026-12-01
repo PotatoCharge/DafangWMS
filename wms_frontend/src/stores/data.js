@@ -31,6 +31,7 @@ export const useDataStore = defineStore('data', {
       estado: '',
       contenedor: '',
       cliente: '',
+      agrupar: true,
     },
 
     clientes: [],
@@ -85,15 +86,16 @@ export const useDataStore = defineStore('data', {
       const estado = opciones.estado !== undefined ? opciones.estado : this.facturasFiltros.estado
       const contenedor = opciones.contenedor !== undefined ? opciones.contenedor : this.facturasFiltros.contenedor
       const cliente = opciones.cliente !== undefined ? opciones.cliente : this.facturasFiltros.cliente
+      const agrupar = opciones.agrupar !== undefined ? Boolean(opciones.agrupar) : Boolean(this.facturasFiltros.agrupar)
 
-      this.facturasFiltros = { q, estado, contenedor, cliente }
+      this.facturasFiltros = { q, estado, contenedor, cliente, agrupar }
       this.facturasSkip = skip
       this.facturasLimit = limit
       this.facturasLoading = true
       const seq = ++this._seqFacturas
 
       try {
-        const params = { skip, limit }
+        const params = { skip, limit, agrupar }
         if (q?.trim()) params.q = q.trim()
         if (estado) params.estado = estado
         if (contenedor) params.contenedor = contenedor

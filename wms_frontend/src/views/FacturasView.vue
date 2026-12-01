@@ -71,6 +71,7 @@ const filtroQ = ref(facturasFiltros.value.q || '')
 const filtroCliente = ref(facturasFiltros.value.cliente || '')
 const filtroContenedor = ref(facturasFiltros.value.contenedor || '')
 const filtroEstado = ref(facturasFiltros.value.estado || '')
+const agruparFacturas = ref(facturasFiltros.value.agrupar ?? true)
 
 const qDebounced = useDebouncedValue(filtroQ, 320)
 
@@ -82,8 +83,12 @@ const hayFiltros = computed(() =>
   Boolean(filtroQ.value.trim() || filtroCliente.value || filtroContenedor.value || filtroEstado.value),
 )
 
+function claveFila(f) {
+  return f?.clave_grupo || String(f?.id)
+}
+
 const expandidasVisiblesCount = computed(() => {
-  const idsPagina = new Set(facturas.value.map((f) => f.id))
+  const idsPagina = new Set(facturas.value.map(claveFila))
   return facturasExpandidas.value.filter((id) => idsPagina.has(id)).length
 })
 
@@ -94,23 +99,29 @@ async function cargar(skip = 0, { conservarExpandidas = false } = {}) {
     cliente: filtroCliente.value,
     contenedor: filtroContenedor.value,
     estado: filtroEstado.value,
+    agrupar: agruparFacturas.value,
   })
   if (conservarExpandidas) {
-    const idsPagina = new Set(facturas.value.map((f) => f.id))
+    const idsPagina = new Set(facturas.value.map(claveFila))
     facturasExpandidas.value = facturasExpandidas.value.filter((id) => idsPagina.has(id))
   } else {
     facturasExpandidas.value = []
   }
 }
 
-watch([qDebounced, filtroCliente, filtroContenedor, filtroEstado], () => {
+watch([qDebounced, filtroCliente, filtroContenedor, filtroEstado, agruparFacturas], () => {
   if (!facturasLoaded.value) return
-  cargar(0)
+  cargar(0, { conservarExpandidas: false })
 })
 
 function limpiarFiltros() {
   filtroQ.value = ''
   filtroCliente.value = ''
+  filtroContenedor.value = ''
+  filtroEstado.value = ''
+}
+
+function verTodosContenedores() {
   filtroContenedor.value = ''
   filtroEstado.value = ''
 }
@@ -126,9 +137,10 @@ async function alGuardarManual() {
 }
 
 onMounted(async () => {
+  const cambioModo = Boolean(facturasFiltros.value.agrupar) !== Boolean(agruparFacturas.value)
   await Promise.all([
     dataStore.cargarOpcionesFacturas().catch(() => {}),
-    facturasLoaded.value ? Promise.resolve() : cargar(facturasSkip.value || 0),
+    facturasLoaded.value && !cambioModo ? Promise.resolve() : cargar(facturasSkip.value || 0),
   ])
 })
 </script>
@@ -144,13 +156,45 @@ onMounted(async () => {
         <p class="text-xs sm:text-sm wms-text-muted">
           {{
             subVista === 'lista'
-              ? `${facturasTotal} factura(s) encontradas${hayFiltros ? ' según filtros activos' : ''}`
+              ? `${facturasTotal} ${agruparFacturas ? 'factura(s) unificadas' : 'registro(s) por contenedor'}${hayFiltros ? ' según filtros activos' : ''}`
               : 'Carga una factura directamente sin subir hoja de Excel'
           }}
         </p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <div
+          v-if="subVista === 'lista'"
+          class="inline-flex items-center p-1 rounded-xl bg-[var(--wms-surface)] border border-[var(--wms-border)]"
+          role="group"
+          aria-label="Modo de visualización de facturas"
+        >
+          <button
+            type="button"
+            @click="agruparFacturas = true"
+            :class="[
+              'px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition',
+              agruparFacturas
+                ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-2xs'
+                : 'wms-text-muted hover:text-[var(--wms-text)]',
+            ]"
+          >
+            Unificadas
+          </button>
+          <button
+            type="button"
+            @click="agruparFacturas = false"
+            :class="[
+              'px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition',
+              !agruparFacturas
+                ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-2xs'
+                : 'wms-text-muted hover:text-[var(--wms-text)]',
+            ]"
+          >
+            Por contenedor
+          </button>
+        </div>
+
         <AppButton
           v-if="subVista === 'lista' && expandidasVisiblesCount > 0"
           variant="secondary"
@@ -215,6 +259,7 @@ onMounted(async () => {
           :puede-editar="puedeEditar"
           :puede-eliminar="puedeEliminar"
           @recargar="recargarActual"
+          @ver-todos-contenedores="verTodosContenedores"
         />
 
         <div class="px-4 pb-4">

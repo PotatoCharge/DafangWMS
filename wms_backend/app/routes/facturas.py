@@ -75,19 +75,14 @@ def _variantes_numero_factura(q_norm: str) -> tuple[str, ...]:
     )
 
 
-def _orden_busqueda_facturas(q: Optional[str]):
-    """Prioriza número exacto, luego prefijo, luego 'contiene' y al final el resto.
-
-    Sin esto, buscar '487' devuelve primero todas las facturas del cliente 48793
-    (su código contiene '487') y la factura 487 queda fuera del límite del modal.
-    """
+def _prioridad_busqueda_facturas(q: Optional[str]):
     q_norm = _normalizar_numero_factura(q)
     if not q_norm.isdigit():
-        return (FacturaInventario.id.desc(),)
+        return None
 
     numero_limpio = func.trim(FacturaInventario.numero_factura)
     numero_norm = func.ltrim(numero_limpio, "0")
-    prioridad = case(
+    return case(
         (
             or_(
                 numero_norm == q_norm,
@@ -99,6 +94,17 @@ def _orden_busqueda_facturas(q: Optional[str]):
         (numero_limpio.ilike(f"%{q_norm}%", escape="\\"), 2),
         else_=3,
     )
+
+
+def _orden_busqueda_facturas(q: Optional[str]):
+    """Prioriza número exacto, luego prefijo, luego 'contiene' y al final el resto.
+
+    Sin esto, buscar '487' devuelve primero todas las facturas del cliente 48793
+    (su código contiene '487') y la factura 487 queda fuera del límite del modal.
+    """
+    prioridad = _prioridad_busqueda_facturas(q)
+    if prioridad is None:
+        return (FacturaInventario.id.desc(),)
     return (prioridad, FacturaInventario.id.desc())
 
 
@@ -147,6 +153,94 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
             "peso_total": getattr(item, "peso_total", 0.0) or 0.0,
             "foto_articulo_url": item.foto_articulo_url if ver_foto_it else None
         } for item in fac.items]
+    }
+
+
+def _clave_orden_contenedor(numero: str):
+    texto = str(numero or "").strip()
+    m = re.search(r"\d+", texto)
+    if m:
+        return (0, int(m.group()), texto.lower())
+    return (1, 0, texto.lower())
+
+
+def _filtro_pares_grupo(pares):
+    condiciones = []
+    for cid, num in pares:
+        if cid is None:
+            condiciones.append(and_(
+                FacturaInventario.cliente_id.is_(None),
+                FacturaInventario.numero_factura == num,
+            ))
+        else:
+            condiciones.append(and_(
+                FacturaInventario.cliente_id == cid,
+                FacturaInventario.numero_factura == num,
+            ))
+    return or_(*condiciones)
+
+
+def _serializar_grupo_factura(
+    cliente_id: Optional[int],
+    numero_factura: str,
+    partes_orm: List[FacturaInventario],
+    permisos: dict,
+    total_partes_factura: Optional[int] = None,
+) -> dict:
+    partes = [_serializar_factura(f, permisos) for f in partes_orm]
+    partes.sort(key=lambda p: (_clave_orden_contenedor(p["contenedor"]), p["id"]))
+
+    estados = [p["estado_llegada"] or "En Tránsito" for p in partes]
+    estados_resumen = {}
+    for est in estados:
+        estados_resumen[est] = estados_resumen.get(est, 0) + 1
+    estado_consolidado = next(iter(estados_resumen)) if len(estados_resumen) == 1 else "Mixto"
+
+    estados_pago = {p.get("estado_pago") or "Pendiente" for p in partes}
+    if estados_pago == {"Pagada"}:
+        estado_pago_consolidado = "Pagada"
+    elif "Parcial" in estados_pago or len(estados_pago) > 1:
+        estado_pago_consolidado = "Parcial"
+    else:
+        estado_pago_consolidado = next(iter(estados_pago), "Pendiente")
+
+    contenedores = [p["contenedor"] for p in partes]
+    firmas = [f for p in partes for f in (p.get("firmas") or [])]
+
+    return {
+        "clave_grupo": f"{cliente_id or 0}::{numero_factura}",
+        "id": partes[0]["id"],
+        "numero_factura": numero_factura,
+        "cliente": partes[0]["cliente"],
+        "codigo_cliente": partes[0]["codigo_cliente"],
+        "contenedor": contenedores[0] if len(contenedores) == 1 else ", ".join(contenedores),
+        "contenedores": contenedores,
+        "estado_contenedor": partes[0]["estado_contenedor"] if len(partes) == 1 else None,
+        "cantidad_partes": len(partes),
+        "total_partes_factura": total_partes_factura or len(partes),
+        "es_unificada": len(partes) > 1,
+        "estado_llegada": estado_consolidado,
+        "estados_resumen": estados_resumen,
+        "estado_pago": estado_pago_consolidado,
+        "cantidad_esperada": sum((p.get("cantidad_esperada") or 0) for p in partes),
+        "cantidad_recibida": sum((p.get("cantidad_recibida") or 0) for p in partes),
+        "cantidad_despachada": sum((p.get("cantidad_despachada") or 0) for p in partes),
+        "monto_mercancia": round(sum((p.get("monto_mercancia") or 0.0) for p in partes), 2),
+        "cbm_total": round(sum((p.get("cbm_total") or 0.0) for p in partes), 4),
+        "total_items": sum(len(p.get("items") or []) for p in partes),
+        "tiene_foto_factura": any(bool(p.get("foto_factura_url")) for p in partes),
+        "tiene_firma": any(bool(p.get("foto_guia_firmada_url") or p.get("firmas")) for p in partes),
+        "tiene_notas": any(bool((p.get("notas_faltante") or "").strip()) for p in partes),
+        "foto_factura_url": (
+            partes[0]["foto_factura_url"]
+            if len(partes) == 1
+            else next((p["foto_factura_url"] for p in partes if p.get("foto_factura_url")), None)
+        ),
+        "foto_guia_firmada_url": partes[0]["foto_guia_firmada_url"] if len(partes) == 1 else None,
+        "firmas": firmas,
+        "notas_faltante": partes[0]["notas_faltante"] if len(partes) == 1 else None,
+        "items": partes[0]["items"] if len(partes) == 1 else [],
+        "partes": partes,
     }
 
 
@@ -232,6 +326,7 @@ def obtener_todas_las_facturas(
     solo_disponibles: bool = False,
     para_despacho: bool = False,
     cliente: Optional[str] = None,
+    agrupar: bool = False,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
@@ -244,16 +339,118 @@ def obtener_todas_las_facturas(
         query, q, estado, contenedor, solo_disponibles, cliente=cliente, para_despacho=para_despacho
     )
 
-    total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)
     skip = max(skip, 0)
+    permisos = obtener_permisos_usuario(current_user)
+
+    if agrupar:
+        prioridad_expr = _prioridad_busqueda_facturas(q)
+        columnas_grupo = [
+            FacturaInventario.cliente_id.label("cliente_id"),
+            FacturaInventario.numero_factura.label("numero_factura"),
+            func.max(FacturaInventario.id).label("max_id"),
+        ]
+        if prioridad_expr is not None:
+            columnas_grupo.append(func.min(prioridad_expr).label("prio"))
+
+        grupos_q = query.with_entities(*columnas_grupo).group_by(
+            FacturaInventario.cliente_id,
+            FacturaInventario.numero_factura,
+        )
+        total = db.query(func.count()).select_from(grupos_q.subquery()).scalar() or 0 if limit > 0 else 0
+
+        if prioridad_expr is not None:
+            grupos_q = grupos_q.order_by(
+                func.min(prioridad_expr).asc(),
+                func.max(FacturaInventario.id).desc(),
+            )
+        else:
+            grupos_q = grupos_q.order_by(func.max(FacturaInventario.id).desc())
+
+        if limite > 0:
+            grupos_pagina = grupos_q.offset(skip).limit(limite).all()
+        else:
+            grupos_pagina = grupos_q.all()
+
+        pares = [(g.cliente_id, g.numero_factura) for g in grupos_pagina]
+        if not pares:
+            if limite > 0:
+                return {"items": [], "total": total, "skip": skip, "limit": limite}
+            return []
+
+        hay_filtro_parte = bool(
+            (contenedor and contenedor.strip())
+            or (estado and estado.strip())
+            or solo_disponibles
+            or para_despacho
+        )
+
+        base_tenant_q = aplicar_filtro_tenant(
+            db.query(FacturaInventario),
+            current_user,
+            join_model=FacturaInventario,
+        )
+        filas_detalle = []
+        totales_por_grupo = {}
+        tamano_lote = 80
+        for idx in range(0, len(pares), tamano_lote):
+            lote = pares[idx:idx + tamano_lote]
+            filtro_lote = _filtro_pares_grupo(lote)
+            if hay_filtro_parte:
+                filas_detalle.extend(
+                    query.filter(filtro_lote)
+                    .options(*_carga_factura_completa())
+                    .all()
+                )
+                conteos_lote = (
+                    base_tenant_q
+                    .filter(filtro_lote)
+                    .with_entities(
+                        FacturaInventario.cliente_id,
+                        FacturaInventario.numero_factura,
+                        func.count(FacturaInventario.id),
+                    )
+                    .group_by(FacturaInventario.cliente_id, FacturaInventario.numero_factura)
+                    .all()
+                )
+                for cid, num, cnt in conteos_lote:
+                    totales_por_grupo[(cid, num)] = cnt
+            else:
+                filas_detalle.extend(
+                    base_tenant_q
+                    .filter(filtro_lote)
+                    .options(*_carga_factura_completa())
+                    .all()
+                )
+
+        partes_por_grupo = {par: [] for par in pares}
+        for fac in filas_detalle:
+            clave = (fac.cliente_id, fac.numero_factura)
+            if clave in partes_por_grupo:
+                partes_por_grupo[clave].append(fac)
+
+        data = [
+            _serializar_grupo_factura(
+                cid,
+                num,
+                partes_por_grupo[(cid, num)],
+                permisos,
+                total_partes_factura=totales_por_grupo.get((cid, num)),
+            )
+            for cid, num in pares
+            if partes_por_grupo[(cid, num)]
+        ]
+        if limite > 0:
+            return {"items": data, "total": total, "skip": skip, "limit": limite}
+        return data
+
+    total = query.count() if limit > 0 else 0
     query = query.order_by(*_orden_busqueda_facturas(q)).options(*_carga_factura_completa())
     if limite > 0:
         facturas = query.offset(skip).limit(limite).all()
     else:
         facturas = query.all()
 
-    permisos = obtener_permisos_usuario(current_user)
     data = [_serializar_factura(fac, permisos) for fac in facturas]
 
     if limite > 0:

@@ -6,7 +6,7 @@ import { useAuthStore } from '../stores/auth'
 import { useDataStore } from '../stores/data'
 import { useUiStore } from '../stores/ui'
 import { clientesService } from '../services/clientesService'
-import { normalizarTextoBusqueda } from '../utils/facturas'
+import { agruparFacturasPorNumero, normalizarTextoBusqueda } from '../utils/facturas'
 import { useDebouncedValue } from '../composables/useDebouncedValue'
 import { useToast } from '../composables/useToast'
 import AppIcon from '../components/ui/AppIcon.vue'
@@ -16,6 +16,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import Paginador from '../components/ui/Paginador.vue'
 import BaseModal from '../components/ui/BaseModal.vue'
 import TarjetaFactura from '../components/facturas/TarjetaFactura.vue'
+import FacturaUnificadaDetalle from '../components/facturas/FacturaUnificadaDetalle.vue'
 import FormularioFacturaManual from '../components/facturas/FormularioFacturaManual.vue'
 
 const route = useRoute()
@@ -53,7 +54,7 @@ const facturasCliente = ref([])
 const cargandoPerfil = ref(false)
 const filtroFacturasTexto = ref('')
 const filtroContenedorCliente = ref('')
-const facturaSeleccionada = ref(null)
+const claveFacturaSeleccionada = ref('')
 const subVistaPerfil = ref('detalle')
 
 // Create/Edit Modal
@@ -84,7 +85,7 @@ async function cargarPerfil(codigo) {
   if (!codigo) {
     clienteActual.value = null
     facturasCliente.value = []
-    facturaSeleccionada.value = null
+    claveFacturaSeleccionada.value = ''
     return
   }
   cargandoPerfil.value = true
@@ -99,12 +100,13 @@ async function cargarPerfil(codigo) {
       cliente: fac.cliente || nombreCliente,
     }))
     subVistaPerfil.value = 'detalle'
-    if (facturasCliente.value.length > 0) {
-      const actualId = facturaSeleccionada.value?.id
-      facturaSeleccionada.value =
-        facturasCliente.value.find((f) => f.id === actualId) || facturasCliente.value[0]
+    const agrupadas = agruparFacturasPorNumero(facturasCliente.value)
+    if (agrupadas.length > 0) {
+      const actualClave = claveFacturaSeleccionada.value
+      claveFacturaSeleccionada.value =
+        agrupadas.find((f) => f.clave_grupo === actualClave)?.clave_grupo || agrupadas[0].clave_grupo
     } else {
-      facturaSeleccionada.value = null
+      claveFacturaSeleccionada.value = ''
     }
   } catch (err) {
     toastCatch(err, 'No se pudo cargar el perfil del cliente.')
@@ -133,7 +135,7 @@ watch(
     } else {
       clienteActual.value = null
       facturasCliente.value = []
-      facturaSeleccionada.value = null
+      claveFacturaSeleccionada.value = ''
       if (!clientesLoaded.value) cargarDirectorio(0)
     }
   },
@@ -149,16 +151,28 @@ const contenedoresUnicos = computed(() => {
   return [...set].sort()
 })
 
+const facturasAgrupadas = computed(() =>
+  agruparFacturasPorNumero(facturasCliente.value, {
+    contenedorFiltro: filtroContenedorCliente.value,
+  }),
+)
+
 const facturasFiltradas = computed(() => {
   const q = normalizarTextoBusqueda(filtroFacturasTexto.value)
-  return facturasCliente.value.filter((fac) => {
-    const matchQ =
-      !q ||
+  if (!q) return facturasAgrupadas.value
+  return facturasAgrupadas.value.filter(
+    (fac) =>
       normalizarTextoBusqueda(fac.numero_factura).includes(q) ||
-      normalizarTextoBusqueda(fac.contenedor).includes(q)
-    const matchCont = !filtroContenedorCliente.value || fac.contenedor === filtroContenedorCliente.value
-    return matchQ && matchCont
-  })
+      (fac.contenedores || []).some((c) => normalizarTextoBusqueda(c).includes(q)),
+  )
+})
+
+const facturaSeleccionada = computed(() => {
+  if (facturasFiltradas.value.length === 0) return null
+  return (
+    facturasFiltradas.value.find((f) => f.clave_grupo === claveFacturaSeleccionada.value) ||
+    facturasFiltradas.value[0]
+  )
 })
 
 const resumenCliente = computed(() => {
@@ -171,7 +185,7 @@ const resumenCliente = computed(() => {
     cajas += Number(f.cantidad_esperada) || 0
   }
   return {
-    totalFacturas: facturasCliente.value.length,
+    totalFacturas: agruparFacturasPorNumero(facturasCliente.value).length,
     deuda: deuda.toFixed(2),
     cbm: cbm.toFixed(3),
     cajas,
@@ -477,21 +491,31 @@ onMounted(() => {
             <div class="flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto lg:max-h-[560px] pb-1 lg:pb-0">
               <button
                 v-for="fac in facturasFiltradas"
-                :key="fac.id"
+                :key="fac.clave_grupo"
                 type="button"
-                @click="facturaSeleccionada = fac; subVistaPerfil = 'detalle'"
+                @click="claveFacturaSeleccionada = fac.clave_grupo; subVistaPerfil = 'detalle'"
                 :class="[
-                  'shrink-0 lg:w-full text-left p-3 rounded-xl border transition cursor-pointer flex items-center justify-between gap-3 min-w-[200px] lg:min-w-0',
-                  facturaSeleccionada?.id === fac.id
+                  'shrink-0 lg:w-full text-left p-3 rounded-xl border transition cursor-pointer flex items-center justify-between gap-3 min-w-[210px] lg:min-w-0',
+                  facturaSeleccionada?.clave_grupo === fac.clave_grupo
                     ? 'wms-pill-accent shadow-xs'
                     : 'bg-[var(--wms-surface-2)] border-[var(--wms-border)] hover:bg-[var(--wms-surface-3)]',
                 ]"
               >
                 <div class="min-w-0">
-                  <p :class="['text-sm font-extrabold', facturaSeleccionada?.id === fac.id ? 'text-[var(--wms-accent-text)]' : 'wms-text']">
-                    #{{ fac.numero_factura }}
+                  <div class="flex items-center gap-1.5">
+                    <p :class="['text-sm font-extrabold', facturaSeleccionada?.clave_grupo === fac.clave_grupo ? 'text-[var(--wms-accent-text)]' : 'wms-text']">
+                      #{{ fac.numero_factura }}
+                    </p>
+                    <span
+                      v-if="fac.es_unificada"
+                      class="px-1.5 py-0.5 rounded bg-[var(--wms-surface)] border border-[var(--wms-accent-border)] text-[10px] font-extrabold text-[var(--wms-accent-text)]"
+                    >
+                      {{ fac.cantidad_partes }} cont.
+                    </span>
+                  </div>
+                  <p class="text-xs wms-text-muted truncate max-w-[160px]">
+                    Cont: {{ fac.contenedores.join(', ') || '—' }}
                   </p>
-                  <p class="text-xs wms-text-muted">Cont: {{ fac.contenedor || '—' }}</p>
                 </div>
                 <StatusBadge :status="fac.estado_llegada" size="xs" />
               </button>
@@ -500,9 +524,17 @@ onMounted(() => {
 
           <!-- Selected Invoice Detail -->
           <div class="lg:col-span-8">
+            <FacturaUnificadaDetalle
+              v-if="facturaSeleccionada && facturaSeleccionada.es_unificada"
+              :grupo="facturaSeleccionada"
+              :puede-editar="puedeEditar"
+              :puede-eliminar="puedeEliminar"
+              @recargar="cargarPerfil(codigoRuta)"
+              @ver-todos-contenedores="filtroContenedorCliente = ''"
+            />
             <TarjetaFactura
-              v-if="facturaSeleccionada"
-              :factura="facturaSeleccionada"
+              v-else-if="facturaSeleccionada"
+              :factura="facturaSeleccionada.partes?.[0] || facturaSeleccionada"
               :puede-editar="puedeEditar"
               :puede-eliminar="puedeEliminar"
               @recargar="cargarPerfil(codigoRuta)"
