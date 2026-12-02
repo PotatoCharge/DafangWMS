@@ -29,8 +29,3 @@ fpdf2>=2.7.8
 fonttools>=4.50.0
 Pillow>=10.0.0
 tzdata>=2024.1
-
-# OCR y Traducción ligera (excel_processor.py; OCR requiere binario tesseract-ocr en el SO)
-# Nota: argostranslate y PySide6 quedan fuera intencionalmente (uso local de escritorio, alto consumo de RAM)
-pytesseract>=0.3.10
-deep-translator>=1.11.4

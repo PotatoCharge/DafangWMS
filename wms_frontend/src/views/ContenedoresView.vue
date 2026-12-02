@@ -427,7 +427,7 @@ function progresoBarra(c) {
 
 <template>
   <div class="space-y-5">
-    <!-- Importador Excel / ZIP -->
+    <!-- Importador ZIP -->
     <ImportarExcel
       v-if="mostrarImportacion"
       @cerrar="mostrarImportacion = false"
@@ -452,7 +452,7 @@ function progresoBarra(c) {
 
         <div v-if="puedeGestionContenedores && puedeCrear" class="flex flex-wrap items-center gap-2">
           <AppButton variant="secondary" size="sm" icon="upload" @click="mostrarImportacion = true">
-            Importar Excel / ZIP
+            Importar paquete ZIP
           </AppButton>
           <AppButton variant="primary" size="sm" icon="plus" @click="abrirCrear">
             Nuevo contenedor

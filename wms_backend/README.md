@@ -149,7 +149,6 @@ app/
     importacion.py
     pagos.py
   services/
-    excel_processor.py # procesamiento de Excel/PDF (no modificar)
     recalcular.py      # recálculo central de estados
 alembic/
   versions/            # revisiones del esquema
@@ -192,7 +191,7 @@ Un pago se registra contra la **factura comercial** (`cliente_id + numero_factur
 
 ## Notas
 
-- `excel_processor.py` y `excel_processor_local.py` son intocables: cualquier cambio en sus contratos rompe la importación.
+- `excel_processor_local.py` es intocable: cualquier cambio en su contrato de paquete rompe la importación.
 - Las facturas pueden crearse sin ítems; no agregar validaciones que lo impidan.
 - El esquema se gestiona con Alembic (`alembic upgrade head`); `main.py` ya no crea tablas.
 - Al arrancar, si las tablas Legacy están vacías y existe `gestor_despachos.db`, se migra automáticamente (serializado) para que la pestaña Legacy no bloquee la primera visita.

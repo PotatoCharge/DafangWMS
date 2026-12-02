@@ -10,12 +10,7 @@ const emit = defineEmits(['cerrar', 'recargar'])
 const { toastSuccess } = useToast()
 
 const MAX_MB = 1000
-const modoImportacion = ref('zip')
-const contenedorManual = ref('')
-const archivo = ref(null)
-const archivoPdf = ref(null)
 const archivoZip = ref(null)
-const procesarFotosComprobantes = ref(true)
 const cargando = ref(false)
 const resultado = ref(null)
 const error = ref('')
@@ -25,12 +20,6 @@ function formatoTamano(bytes) {
   const mb = bytes / (1024 * 1024)
   if (mb >= 1) return `${mb.toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
-}
-
-function cambiarModo(nuevoModo) {
-  modoImportacion.value = nuevoModo
-  error.value = ''
-  resultado.value = null
 }
 
 function onZipChange(e) {
@@ -51,42 +40,6 @@ function onZipChange(e) {
   resultado.value = null
 }
 
-function onExcelChange(e) {
-  const file = e.target.files[0]
-  if (!file) return
-  if (file.size > MAX_MB * 1024 * 1024) {
-    error.value = `El Excel excede el límite de ${MAX_MB} MB.`
-    archivo.value = null
-    return
-  }
-  const ext = file.name.toLowerCase().split('.').pop()
-  if (!['xlsx', 'xlsm'].includes(ext)) {
-    error.value = `Extensión '${ext}' no permitida. Usa .xlsx o .xlsm.`
-    archivo.value = null
-    return
-  }
-  archivo.value = file
-  error.value = ''
-  resultado.value = null
-}
-
-function onPdfChange(e) {
-  const file = e.target.files[0]
-  if (!file) {
-    archivoPdf.value = null
-    procesarFotosComprobantes.value = true
-    return
-  }
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    error.value = 'El archivo de comprobantes debe ser un PDF.'
-    e.target.value = ''
-    return
-  }
-  archivoPdf.value = file
-  procesarFotosComprobantes.value = false
-  error.value = ''
-}
-
 async function subirPaqueteZip() {
   if (!archivoZip.value) return
   cargando.value = true
@@ -105,78 +58,21 @@ async function subirPaqueteZip() {
     cargando.value = false
   }
 }
-
-async function subirExcel() {
-  if (!archivo.value || !contenedorManual.value.trim()) {
-    error.value = 'Ingresa el N° de contenedor y selecciona un archivo Excel.'
-    return
-  }
-  cargando.value = true
-  error.value = ''
-  resultado.value = null
-  try {
-    const formData = new FormData()
-    formData.append('file', archivo.value)
-    formData.append('contenedor_manual', contenedorManual.value.trim())
-    formData.append('col_desc', 5)
-    formData.append('col_qty', 6)
-    formData.append('procesar_fotos_comprobantes', String(procesarFotosComprobantes.value))
-    if (archivoPdf.value) {
-      formData.append('pdf_file', archivoPdf.value)
-    }
-    const data = await importacionService.subirExcel(formData)
-    resultado.value = data
-    toastSuccess(data.mensaje || 'Manifiesto procesado correctamente')
-    emit('recargar')
-  } catch (err) {
-    error.value = extraerMensajeError(err, 'Error al procesar el archivo Excel.')
-  } finally {
-    cargando.value = false
-  }
-}
 </script>
 
 <template>
   <div class="wms-card p-4 sm:p-6 space-y-5">
     <div class="flex items-center justify-between gap-3 border-b border-[var(--wms-divider)] pb-4">
       <div>
-        <h2 class="text-lg font-extrabold wms-text">Importar Manifiesto de China</h2>
+        <h2 class="text-lg font-extrabold wms-text">Importar Paquete de Manifiesto (.ZIP)</h2>
         <p class="text-xs sm:text-sm wms-text-muted">
-          Carga un paquete pre-procesado (.zip) o un libro Excel directo con comprobantes
+          Carga un paquete pre-procesado (.zip) generado con el procesador local
         </p>
       </div>
       <AppButton variant="secondary" size="sm" icon="x" @click="emit('cerrar')">
         Cerrar
       </AppButton>
     </div>
-
-    <!-- Mode Switch -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[var(--wms-surface-2)] border border-[var(--wms-border)] p-1.5 rounded-2xl">
-      <button
-        type="button"
-        @click="cambiarModo('zip')"
-          :class="[
-            'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
-            modoImportacion === 'zip'
-              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-xs'
-              : 'wms-text-muted hover:text-[var(--wms-text)]',
-          ]"
-        >
-          Paquete Pre-procesado (.ZIP)
-        </button>
-        <button
-          type="button"
-          @click="cambiarModo('excel')"
-          :class="[
-            'px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer',
-            modoImportacion === 'excel'
-              ? 'bg-[var(--wms-accent)] text-[var(--wms-accent-fg)] shadow-xs'
-              : 'wms-text-muted hover:text-[var(--wms-text)]',
-          ]"
-        >
-          Excel Directo (.XLSX / .XLSM)
-        </button>
-      </div>
 
     <div
       v-if="error"
@@ -187,13 +83,13 @@ async function subirExcel() {
     </div>
 
     <!-- ZIP Mode -->
-    <div v-if="modoImportacion === 'zip'" class="space-y-4">
+    <div class="space-y-4">
       <div class="rounded-2xl border-2 border-dashed border-[var(--wms-accent-border)] bg-[var(--wms-surface-2)] p-6 text-center space-y-3">
         <AppIcon name="upload" :size="32" class="mx-auto text-[var(--wms-accent-text)]" />
         <div>
           <p class="text-sm font-bold wms-text">Seleccionar paquete (.zip)</p>
           <p class="text-xs wms-text-muted mt-0.5">
-            Generado localmente con preprocesar_local.py para importación instantánea
+            Generado localmente con el procesador local para importación instantánea
           </p>
         </div>
         <input
@@ -217,68 +113,6 @@ async function subirExcel() {
         @click="subirPaqueteZip"
       >
         {{ cargando ? 'Importando paquete...' : 'Importar paquete ZIP' }}
-      </AppButton>
-    </div>
-
-    <!-- Excel Mode -->
-    <div v-else class="space-y-4">
-      <div>
-        <label class="wms-label">N° Contenedor Interno *</label>
-        <input
-          v-model="contenedorManual"
-          type="text"
-          class="wms-input"
-          placeholder="Ej: 105, 208..."
-        />
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div class="rounded-2xl border-2 border-dashed border-[var(--wms-accent-border)] bg-[var(--wms-surface-2)] p-5 text-center space-y-2.5">
-          <p class="text-sm font-bold wms-text">Archivo Excel (.xlsx / .xlsm) *</p>
-          <input
-            type="file"
-            accept=".xlsx,.xlsm"
-            @change="onExcelChange"
-            class="mx-auto block w-full text-xs wms-text-secondary file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[var(--wms-accent)] file:text-[var(--wms-accent-fg)] cursor-pointer"
-          />
-          <p v-if="archivo" class="text-xs font-bold text-[var(--wms-accent-text)]">
-            {{ archivo.name }} ({{ formatoTamano(archivo.size) }})
-          </p>
-        </div>
-
-        <div class="rounded-2xl border-2 border-dashed border-[var(--wms-border-strong)] bg-[var(--wms-surface-2)] p-5 text-center space-y-2.5">
-          <p class="text-sm font-bold wms-text">(Opcional) PDF de comprobantes</p>
-          <input
-            type="file"
-            accept=".pdf"
-            @change="onPdfChange"
-            class="mx-auto block w-full text-xs wms-text-secondary file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[var(--wms-border-strong)] file:text-xs file:font-bold file:bg-[var(--wms-surface)] file:text-[var(--wms-text-secondary)] cursor-pointer"
-          />
-          <p v-if="archivoPdf" class="text-xs font-bold text-amber-700 dark:text-amber-300">
-            {{ archivoPdf.name }} ({{ formatoTamano(archivoPdf.size) }})
-          </p>
-        </div>
-      </div>
-
-      <label class="flex items-center gap-2.5 text-sm wms-text-secondary cursor-pointer select-none">
-        <input
-          v-model="procesarFotosComprobantes"
-          type="checkbox"
-          class="w-4 h-4 rounded border-[var(--wms-border-strong)] bg-[var(--wms-input-bg)] text-[var(--wms-accent)]"
-        />
-        <span>Extraer fotos-comprobante incrustadas en el Excel mediante OCR</span>
-      </label>
-
-      <AppButton
-        variant="primary"
-        size="lg"
-        block
-        icon="upload"
-        :loading="cargando"
-        :disabled="!archivo || !contenedorManual.trim()"
-        @click="subirExcel"
-      >
-        {{ cargando ? 'Procesando manifiesto...' : 'Subir y procesar Excel' }}
       </AppButton>
     </div>
 

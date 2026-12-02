@@ -7,11 +7,4 @@ export const importacionService = {
     })
     return data
   },
-
-  async subirExcel(formData) {
-    const { data } = await api.post('/api/inventario/upload-excel/', formData, {
-      timeout: 10 * 60 * 1000,
-    })
-    return data
-  },
 }

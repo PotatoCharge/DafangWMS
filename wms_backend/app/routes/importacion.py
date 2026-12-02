@@ -4,17 +4,23 @@ import os
 import zipfile
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
-from starlette.concurrency import run_in_threadpool
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import FacturaInventario, Contenedor, ItemFactura, Cliente, FotoComprobanteHuerfana, PaqueteImportado
 from app.rutas_seguras import RutaNoPermitida, ruta_bajo, ruta_bajo_prefijo, ruta_de_huerfana
-from app.services.excel_processor import procesar_excel_china, _huella_items, _huella_items_db
 from app.utils import guardar_uploadfile
 
-router = APIRouter(prefix="/api/inventario", tags=["Importación y Excel"])
+router = APIRouter(prefix="/api/inventario", tags=["Importación"])
+
+
+def _huella_items(items: list[dict]) -> tuple:
+    return tuple(sorted((it.get("descripcion_original") or "", it.get("cantidad", 0), it.get("medida") or "") for it in items))
+
+
+def _huella_items_db(items_db) -> tuple:
+    return tuple(sorted((it.descripcion_original or "", it.cantidad, it.medidas_caja or "") for it in items_db))
 
 BASE_IMAGENES = Path("static", "images")
 PREFIJO_IMAGENES = "static/images"
@@ -301,49 +307,6 @@ async def upload_paquete_preprocesado(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Error al importar paquete: {str(e)}")
-
-
-@router.post("/upload-excel/")
-async def upload_china_excel(
-    file: UploadFile = File(...),
-    contenedor_manual: str = Form(...),
-    col_desc: int = Form(5),
-    col_qty: int = Form(6),
-    procesar_fotos_comprobantes: str = Form("true"),
-    pdf_file: Optional[UploadFile] = File(None),
-    db: Session = Depends(get_db)
-):
-    if not file.filename.endswith(('.xlsx', '.xls', '.xlsm')):
-        raise HTTPException(status_code=400, detail="El archivo debe ser un formato Excel (.xlsx, .xls, .xlsm)")
-    try:
-        contents = await file.read()
-        pdf_content = None
-        if pdf_file and pdf_file.filename.lower().endswith('.pdf'):
-            pdf_content = await pdf_file.read()
-        procesar_fotos_ocr = procesar_fotos_comprobantes.lower() == 'true'
-        resultado = await run_in_threadpool(
-            procesar_excel_china,
-            file_content=contents,
-            filename=file.filename,
-            db=db,
-            col_desc=col_desc,
-            col_qty=col_qty,
-            contenedor_manual=contenedor_manual,
-            procesar_fotos_comprobantes=procesar_fotos_ocr,
-            pdf_content=pdf_content
-        )
-        # Alias de compatibilidad: el resto del sistema ya usa numero_interno.
-        if isinstance(resultado, dict) and resultado.get("n_interno_contenedor") is not None:
-            resultado.setdefault("numero_interno", resultado["n_interno_contenedor"])
-        return resultado
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="Conflicto de duplicidad: una factura ya existe en este contenedor."
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al procesar el archivo: {str(e)}")
 
 
 def safe_float(val):
