@@ -1,5 +1,6 @@
+import math
 import os
-import shutil
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -8,8 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import FacturaInventario, PagoFactura, Usuario, Cliente
+from app.rutas_seguras import (
+    EXTENSIONES_IMAGEN_PERMITIDAS,
+    borrar_imagen_segura,
+    sanitizar_carpeta_ruta,
+    validar_bytes_imagen,
+)
 from app.security import get_current_user, requerir_permiso
 from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
+from app.utils import MAX_UPLOAD_IMAGE_BYTES, leer_upload_con_limite
 
 router = APIRouter(
     prefix="/api/pagos",
@@ -19,13 +27,22 @@ router = APIRouter(
 TOLERANCIA = 0.1
 
 
-def _grupo_factura(db: Session, current_user: Usuario, numero_factura: str, codigo_cliente: str = None):
+def _grupo_factura(
+    db: Session,
+    current_user: Usuario,
+    numero_factura: str,
+    codigo_cliente: str = None,
+    *,
+    for_update: bool = False,
+):
     """Devuelve las filas (una por contenedor) y el cliente de la factura comercial."""
     query = aplicar_filtro_tenant(
         db.query(FacturaInventario).filter(FacturaInventario.numero_factura == numero_factura),
         current_user,
         join_model=FacturaInventario
-    )
+    ).order_by(FacturaInventario.id.asc())
+    if for_update:
+        query = query.with_for_update()
     filas = query.all()
     if not filas:
         if es_usuario_tenant(current_user):
@@ -70,7 +87,10 @@ def _totales(db: Session, filas, cliente):
             PagoFactura.numero_factura == filas[0].numero_factura,
         ).scalar()
 
-    return total, round(float(pagado or 0.0), 2)
+    pagado_f = float(pagado or 0.0)
+    if not math.isfinite(pagado_f):
+        pagado_f = 0.0
+    return total, round(pagado_f, 2)
 
 
 def _estado(total: float, pagado: float) -> str:
@@ -88,7 +108,7 @@ def _recalcular_estado_grupo(db: Session, cliente_id: int, numero_factura: str):
     filas = db.query(FacturaInventario).filter(
         FacturaInventario.cliente_id == cliente_id,
         FacturaInventario.numero_factura == numero_factura
-    ).all()
+    ).order_by(FacturaInventario.id.asc()).all()
     if not filas:
         return None, 0.0, 0.0
 
@@ -97,7 +117,10 @@ def _recalcular_estado_grupo(db: Session, cliente_id: int, numero_factura: str):
         PagoFactura.cliente_id == cliente_id,
         PagoFactura.numero_factura == numero_factura
     ).scalar()
-    pagado = round(float(pagado or 0.0), 2)
+    pagado_f = float(pagado or 0.0)
+    if not math.isfinite(pagado_f):
+        pagado_f = 0.0
+    pagado = round(pagado_f, 2)
     estado = _estado(total, pagado)
     _marcar_estado(filas, estado)
     return estado, total, pagado
@@ -171,15 +194,46 @@ async def registrar_pago(
 
     Si el mismo número existe para varios clientes, indica ?codigo_cliente=CODIGO.
     """
-    filas, cliente = _grupo_factura(db, current_user, numero_factura, codigo_cliente)
+    if not math.isfinite(monto) or monto <= 0:
+        raise HTTPException(status_code=400, detail="El monto debe ser un número válido mayor a 0.")
+
+    metodo_limpio = (metodo_pago or "").strip()
+    if not metodo_limpio:
+        raise HTTPException(status_code=400, detail="El método de pago es obligatorio.")
+
+    # Leer y validar el comprobante ANTES de abrir bloqueos FOR UPDATE en BD.
+    datos_img = None
+    ext = None
+    if comprobante and getattr(comprobante, "filename", None):
+        ext = Path(comprobante.filename).suffix.lower()
+        if ext not in EXTENSIONES_IMAGEN_PERMITIDAS:
+            raise HTTPException(
+                status_code=415,
+                detail="Formato de comprobante no permitido: sube una imagen JPG, PNG o WEBP.",
+            )
+        datos_img = await leer_upload_con_limite(
+            comprobante, MAX_UPLOAD_IMAGE_BYTES, "El comprobante"
+        )
+        if not validar_bytes_imagen(datos_img, ext):
+            raise HTTPException(
+                status_code=415,
+                detail="El archivo adjunto no es una imagen válida (JPG, PNG o WEBP).",
+            )
+
+    filas, cliente = _grupo_factura(
+        db, current_user, numero_factura, codigo_cliente, for_update=True
+    )
     if not cliente:
         raise HTTPException(status_code=400, detail="La factura no tiene un cliente asignado.")
 
     total, pagado_previo = _totales(db, filas, cliente)
     deuda = round(total - pagado_previo, 2)
 
-    if monto <= 0:
-        raise HTTPException(status_code=400, detail="El monto debe ser mayor a 0.")
+    if total <= 0 or deuda <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="La factura no tiene deuda pendiente para registrar pagos.",
+        )
     if monto > deuda + TOLERANCIA:
         raise HTTPException(
             status_code=400,
@@ -188,43 +242,9 @@ async def registrar_pago(
 
     ruta_web = None
     ruta_fisica = None
-    if comprobante and getattr(comprobante, "filename", None):
-        from pathlib import Path
-        from app.rutas_seguras import (
-            EXTENSIONES_IMAGEN_PERMITIDAS,
-            validar_bytes_imagen,
-        )
-
-        ext = Path(comprobante.filename).suffix.lower()
-        if ext not in EXTENSIONES_IMAGEN_PERMITIDAS:
-            raise HTTPException(
-                status_code=415,
-                detail="Formato de comprobante no permitido: sube una imagen JPG, PNG o WEBP.",
-            )
-
-        max_bytes = 15 * 1024 * 1024
-        contenido = bytearray()
-        while True:
-            trozo = await comprobante.read(1024 * 1024)
-            if not trozo:
-                break
-            contenido.extend(trozo)
-            if len(contenido) > max_bytes:
-                raise HTTPException(
-                    status_code=413,
-                    detail="El comprobante supera el tamaño máximo permitido (15 MB).",
-                )
-        datos_img = bytes(contenido)
-        if not validar_bytes_imagen(datos_img, ext):
-            raise HTTPException(
-                status_code=415,
-                detail="El archivo adjunto no es una imagen válida (JPG, PNG o WEBP).",
-            )
-
-        cliente_limpio = "".join(c for c in str(cliente.codigo_cliente) if c.isalnum() or c in " -_").strip()
-        if not cliente_limpio or cliente_limpio.casefold() == "_huerfanas":
-            cliente_limpio = "cliente"
-        factura_limpia = "".join(c for c in str(filas[0].numero_factura) if c.isalnum() or c in " -_").strip() or "factura"
+    if datos_img is not None and ext is not None:
+        cliente_limpio = sanitizar_carpeta_ruta(cliente.codigo_cliente, "cliente")
+        factura_limpia = sanitizar_carpeta_ruta(filas[0].numero_factura, "factura")
 
         base_path = os.path.join("static", "images", cliente_limpio, factura_limpia)
         os.makedirs(base_path, exist_ok=True)
@@ -240,13 +260,13 @@ async def registrar_pago(
     db.add(PagoFactura(
         cliente_id=cliente.id,
         numero_factura=filas[0].numero_factura,
-        monto=monto,
-        metodo_pago=metodo_pago,
-        referencia=referencia,
+        monto=round(monto, 2),
+        metodo_pago=metodo_limpio,
+        referencia=(referencia.strip() if isinstance(referencia, str) and referencia.strip() else None),
         comprobante_url=ruta_web,
     ))
 
-    pagado_nuevo = round(pagado_previo + monto, 2)
+    pagado_nuevo = round(pagado_previo + round(monto, 2), 2)
     estado = _estado(total, pagado_nuevo)
     _marcar_estado(filas, estado)
     try:
@@ -266,7 +286,7 @@ async def registrar_pago(
         "cliente": cliente.codigo_cliente,
         "contenedores": _contenedores(filas),
         "monto_total": total,
-        "monto_abonado": monto,
+        "monto_abonado": round(monto, 2),
         "pagado_total": pagado_nuevo,
         "deuda_restante": round(max(0.0, total - pagado_nuevo), 2),
         "estado_actual": estado,
@@ -294,12 +314,16 @@ def eliminar_pago(
 
     cliente_id = pago.cliente_id
     numero_factura = pago.numero_factura
+    comprobante_a_borrar = pago.comprobante_url
 
     db.delete(pago)
     db.flush()
 
     estado, total, pagado = _recalcular_estado_grupo(db, cliente_id, numero_factura)
     db.commit()
+
+    if comprobante_a_borrar:
+        borrar_imagen_segura(comprobante_a_borrar)
 
     return {
         "mensaje": "Pago eliminado correctamente.",

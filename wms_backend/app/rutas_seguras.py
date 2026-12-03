@@ -205,6 +205,13 @@ def sanitizar_carpeta_ruta(valor: object, fallback: str) -> str:
     return limpio
 
 
+def sanitizar_prefijo_archivo(prefijo: object, fallback: str = "IMG") -> str:
+    """Normaliza un prefijo de archivo eliminando separadores de ruta y caracteres inseguros."""
+    texto = str(prefijo or "").strip().replace("\\", "_").replace("/", "_")
+    limpio = "".join(c if (c.isalnum() or c in "-_") else "_" for c in texto).strip("._")
+    return limpio or fallback
+
+
 def mover_archivo_bajo_imagenes(
     origen: Path,
     carpeta_destino: Path,
@@ -272,8 +279,11 @@ def reubicar_archivos_factura(
     factura,
     codigo_cliente: Optional[str],
     numero_factura: Optional[str],
+    *,
+    pagos_factura: Optional[list] = None,
+    rutas_mapeadas: Optional[dict[str, str]] = None,
 ) -> list[tuple[Path, Path]]:
-    """Mueve las fotos de una factura e ítems bajo ``static/images`` a la carpeta actual del cliente.
+    """Mueve las fotos y comprobantes de una factura bajo ``static/images`` a la carpeta actual del cliente.
 
     Se usa al cambiar el cliente o número de una factura (o el código de un cliente)
     para que ``/archivos`` siga autorizando al tenant propietario sin dejar rutas
@@ -293,8 +303,13 @@ def reubicar_archivos_factura(
         objetivos.append((item, "foto_articulo_url"))
     for det in getattr(factura, "detalles_despacho", None) or []:
         objetivos.append((det, "foto_firma_url"))
+    for pago in getattr(factura, "pagos", None) or []:
+        objetivos.append((pago, "comprobante_url"))
+    for pago_fac in pagos_factura or []:
+        objetivos.append((pago_fac, "comprobante_url"))
 
-    rutas_mapeadas: dict[str, str] = {}
+    if rutas_mapeadas is None:
+        rutas_mapeadas = {}
     movidos: list[tuple[Path, Path]] = []
     carpetas_origen: set[Path] = set()
 

@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, sessionmaker
+
+_PG_BACKUP_ADVISORY_LOCK_KEY = 742091847
 
 from app.database import SessionLocal
 from app.models import (
@@ -395,12 +397,13 @@ def asegurar_estructura_carpetas_drive(
     """Asegura DafangWMS_Backups/, db/ y archivos/ en Google Drive y guarda sus IDs."""
     root_name = (cfg.gdrive_folder_name or DEFAULT_FOLDER_NAME).strip() or DEFAULT_FOLDER_NAME
     root_id = cfg.gdrive_folder_id
+    reiniciar_sync = False
     if not root_id or not drive.verificar_carpeta_existe(root_id):
         root_id = drive.asegurar_carpeta(root_name, parent_id=None)
         cfg.gdrive_folder_id = root_id
         cfg.gdrive_db_folder_id = None
         cfg.gdrive_archivos_folder_id = None
-        db.query(RespaldoDriveCarpeta).delete()
+        reiniciar_sync = True
 
     db_folder_id = cfg.gdrive_db_folder_id
     if not db_folder_id or not drive.verificar_carpeta_existe(db_folder_id):
@@ -411,6 +414,11 @@ def asegurar_estructura_carpetas_drive(
     if not archivos_folder_id or not drive.verificar_carpeta_existe(archivos_folder_id):
         archivos_folder_id = drive.asegurar_carpeta("archivos", parent_id=root_id)
         cfg.gdrive_archivos_folder_id = archivos_folder_id
+        reiniciar_sync = True
+
+    if reiniciar_sync:
+        db.query(RespaldoDriveCarpeta).delete()
+        db.query(RespaldoArchivoSync).delete()
 
     db.commit()
     return root_id, db_folder_id, archivos_folder_id
@@ -875,6 +883,38 @@ def _sincronizar_archivos_incremental(
     cache_carpetas: Dict[str, str] = {
         c.clave_ruta: c.drive_folder_id for c in db.query(RespaldoDriveCarpeta).all()
     }
+    # Caché por ejecución de archivos ya presentes en cada carpeta remota para evitar
+    # duplicados masivos en Drive cuando el índice local fue reiniciado (prev is None).
+    remotos_por_carpeta: Dict[str, Dict[str, str]] = {}
+
+    def _buscar_remoto_existente(folder_id: str, nombre_archivo: str) -> Optional[str]:
+        if folder_id not in remotos_por_carpeta:
+            mapa: Dict[str, str] = {}
+            try:
+                for item_remoto in drive.listar_archivos_carpeta(folder_id):
+                    nom = str(item_remoto.get("name") or "")
+                    fid = str(item_remoto.get("id") or "")
+                    if nom and fid and nom not in mapa:
+                        mapa[nom] = fid
+            except ErrorGoogleDrive:
+                # Si la carpeta acaba de borrarse, el intento de subida activará recuperación 404
+                return None
+            remotos_por_carpeta[folder_id] = mapa
+        return remotos_por_carpeta[folder_id].get(nombre_archivo)
+
+    def _invalidar_cadena_carpetas(partes_dir: List[str]) -> None:
+        acum = ""
+        claves_a_borrar: List[str] = []
+        for parte in partes_dir:
+            acum = f"{acum}/{parte}" if acum else parte
+            claves_a_borrar.append(acum)
+            fid_viejo = cache_carpetas.pop(acum, None)
+            if fid_viejo:
+                remotos_por_carpeta.pop(fid_viejo, None)
+        if claves_a_borrar:
+            db.query(RespaldoDriveCarpeta).filter(
+                RespaldoDriveCarpeta.clave_ruta.in_(claves_a_borrar)
+            ).delete(synchronize_session=False)
 
     subidos = 0
     omitidos = 0
@@ -897,13 +937,12 @@ def _sincronizar_archivos_incremental(
             partes = [p for p in rel_posix.split("/") if p]
             nombre_archivo = partes[-1]
             partes_dir = [carpeta_raiz_ambito, *partes[:-1]]
-            clave_dir = "/".join(partes_dir)
 
             try:
                 folder_id = _asegurar_ruta_carpeta_drive(
                     db, drive, archivos_root_id, cache_carpetas, partes_dir
                 )
-                prev_file_id = prev.drive_file_id if prev else None
+                prev_file_id = prev.drive_file_id if prev else _buscar_remoto_existente(folder_id, nombre_archivo)
                 try:
                     subido = drive.subir_archivo_streaming(
                         abs_path,
@@ -914,11 +953,9 @@ def _sincronizar_archivos_incremental(
                     )
                 except ErrorGoogleDrive as exc_up:
                     if exc_up.status_code == 404:
-                        # El archivo o carpeta cacheada fue borrada manualmente en Drive: recrear
-                        cache_carpetas.pop(clave_dir, None)
-                        db.query(RespaldoDriveCarpeta).filter(
-                            RespaldoDriveCarpeta.clave_ruta == clave_dir
-                        ).delete()
+                        # El archivo o algún ancestro de la carpeta fue borrado manualmente en Drive:
+                        # invalidar toda la cadena de ancestros y recrear desde archivos_root_id.
+                        _invalidar_cadena_carpetas(partes_dir)
                         folder_id = _asegurar_ruta_carpeta_drive(
                             db, drive, archivos_root_id, cache_carpetas, partes_dir
                         )
@@ -933,6 +970,8 @@ def _sincronizar_archivos_incremental(
                         raise
 
                 nuevo_file_id = str(subido["id"])
+                if folder_id in remotos_por_carpeta:
+                    remotos_por_carpeta[folder_id][nombre_archivo] = nuevo_file_id
                 if prev is not None:
                     prev.tamano_bytes = tamano
                     prev.mtime_ns = mtime_ns
@@ -963,10 +1002,13 @@ def _sincronizar_archivos_incremental(
                     raise
                 errores += 1
             except Exception:
+                # Evitar sesión SQLAlchemy envenenada (PendingRollbackError) tras fallo de BD/flush
+                db.rollback()
                 errores += 1
 
         ahora_ts = time.monotonic()
         if pendientes_commit >= SYNC_COMMIT_BATCH or (ahora_ts - ultimo_progreso_ts) >= 2.5 or idx == len(candidatos):
+            hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == hist.id).first() or hist
             hist.archivos_subidos = subidos
             hist.archivos_omitidos = omitidos
             hist.archivos_error = errores
@@ -976,12 +1018,56 @@ def _sincronizar_archivos_incremental(
             pendientes_commit = 0
             ultimo_progreso_ts = ahora_ts
 
+    hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == hist.id).first() or hist
     hist.archivos_subidos = subidos
     hist.archivos_omitidos = omitidos
     hist.archivos_error = errores
     hist.bytes_subidos = bytes_subidos
     db.commit()
     return subidos, omitidos, errores, bytes_subidos, cancelado
+
+
+def _adquirir_pg_advisory_lock(engine):
+    """Intenta adquirir un advisory lock en PostgreSQL para exclusión mutua multi-worker."""
+    if engine.dialect.name != "postgresql":
+        return None
+    conn = engine.connect()
+    try:
+        adquirido = bool(
+            conn.execute(
+                text("SELECT pg_try_advisory_lock(:clave)"),
+                {"clave": _PG_BACKUP_ADVISORY_LOCK_KEY},
+            ).scalar()
+        )
+        if not adquirido:
+            conn.close()
+            raise HTTPException(
+                status_code=409,
+                detail="Ya hay un respaldo en curso en otro worker. Espera a que termine.",
+            )
+        return conn
+    except HTTPException:
+        raise
+    except Exception:
+        conn.close()
+        return None
+
+
+def _liberar_pg_advisory_lock(lock_conn) -> None:
+    if lock_conn is None:
+        return
+    try:
+        lock_conn.execute(
+            text("SELECT pg_advisory_unlock(:clave)"),
+            {"clave": _PG_BACKUP_ADVISORY_LOCK_KEY},
+        )
+    except Exception:
+        pass
+    finally:
+        try:
+            lock_conn.close()
+        except Exception:
+            pass
 
 
 def _ejecutar_trabajo_respaldo(
@@ -993,6 +1079,7 @@ def _ejecutar_trabajo_respaldo(
     sincronizar_firmas_legacy: bool,
     min_free_disk_bytes: int = MIN_FREE_DISK_BYTES,
     gdrive_transport=None,
+    pg_lock_conn=None,
 ) -> None:
     global _active_historial_id
     inicio_mono = time.monotonic()
@@ -1083,6 +1170,7 @@ def _ejecutar_trabajo_respaldo(
                                 incluir_imagenes=sincronizar_imagenes,
                                 incluir_firmas_legacy=sincronizar_firmas_legacy,
                             )
+                            hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first() or hist
                             notas.append(
                                 f"Archivos Drive: {subidos} subido(s), {omitidos} sin cambios"
                                 + (f", {errs} error(es)." if errs else ".")
@@ -1104,6 +1192,7 @@ def _ejecutar_trabajo_respaldo(
                     hubo_advertencia = True
                     notas.append(f"Google Drive omitido: {exc_http.detail}")
 
+        hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first() or hist
         hist.estado = "parcial" if hubo_advertencia else "completado"
         hist.fase_actual = "Finalizado con avisos" if hubo_advertencia else "Completado"
         hist.detalle = " ".join(notas).strip() or "Respaldo completado correctamente."
@@ -1127,6 +1216,7 @@ def _ejecutar_trabajo_respaldo(
         except Exception:
             pass
         db.close()
+        _liberar_pg_advisory_lock(pg_lock_conn)
         invalidar_cache_almacenamiento()
         with _run_lock:
             if _active_historial_id == historial_id:
@@ -1154,31 +1244,38 @@ def iniciar_respaldo(
     usar_img = bool(cfg.sincronizar_imagenes) if sincronizar_imagenes is None else bool(sincronizar_imagenes)
     usar_leg = bool(cfg.sincronizar_firmas_legacy) if sincronizar_firmas_legacy is None else bool(sincronizar_firmas_legacy)
 
+    engine = db.get_bind()
+    pg_lock_conn = None
+
     with _run_lock:
         if _active_thread and _active_thread.is_alive():
             raise HTTPException(
                 status_code=409,
                 detail="Ya hay un respaldo en curso. Espera a que termine o cancélalo primero.",
             )
+        pg_lock_conn = _adquirir_pg_advisory_lock(engine)
         _cancel_event.clear()
 
-        hist = HistorialRespaldo(
-            tipo=tipo,
-            iniciado_por=iniciado_por,
-            estado="en_progreso",
-            fase_actual="Iniciando respaldo...",
-            iniciado_en=utcnow(),
-            incluye_bd=True,
-            incluye_imagenes=usar_img,
-            incluye_firmas_legacy=usar_leg,
-        )
-        db.add(hist)
-        db.commit()
-        db.refresh(hist)
-        historial_id = hist.id
-        _active_historial_id = historial_id
+        try:
+            hist = HistorialRespaldo(
+                tipo=tipo,
+                iniciado_por=iniciado_por,
+                estado="en_progreso",
+                fase_actual="Iniciando respaldo...",
+                iniciado_en=utcnow(),
+                incluye_bd=True,
+                incluye_imagenes=usar_img,
+                incluye_firmas_legacy=usar_leg,
+            )
+            db.add(hist)
+            db.commit()
+            db.refresh(hist)
+            historial_id = hist.id
+            _active_historial_id = historial_id
+        except Exception:
+            _liberar_pg_advisory_lock(pg_lock_conn)
+            raise
 
-        engine = db.get_bind()
         session_factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
         if ejecutar_en_hilo:
@@ -1191,6 +1288,7 @@ def iniciar_respaldo(
                     "sincronizar_firmas_legacy": usar_leg,
                     "min_free_disk_bytes": min_free_disk_bytes,
                     "gdrive_transport": gdrive_transport,
+                    "pg_lock_conn": pg_lock_conn,
                 },
                 daemon=True,
                 name=f"dafang-backup-{historial_id}",
@@ -1207,6 +1305,7 @@ def iniciar_respaldo(
             sincronizar_firmas_legacy=usar_leg,
             min_free_disk_bytes=min_free_disk_bytes,
             gdrive_transport=gdrive_transport,
+            pg_lock_conn=pg_lock_conn,
         )
         db.expire_all()
         hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first()
@@ -1294,16 +1393,21 @@ def evaluar_y_disparar_programacion(
         return None
 
 
+def _tick_scheduler_respaldos() -> None:
+    """Ejecuta una iteración del scheduler en hilo worker para no bloquear el event loop."""
+    db = SessionLocal()
+    try:
+        evaluar_y_disparar_programacion(db)
+    finally:
+        db.close()
+
+
 async def bucle_scheduler_respaldos(intervalo_segundos: float = 30.0) -> None:
     """Tarea asyncio liviana que revisa periódicamente si toca lanzar un respaldo automático."""
     while True:
         try:
             await asyncio.sleep(intervalo_segundos)
-            db = SessionLocal()
-            try:
-                evaluar_y_disparar_programacion(db)
-            finally:
-                db.close()
+            await asyncio.to_thread(_tick_scheduler_respaldos)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

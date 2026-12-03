@@ -81,8 +81,11 @@ def _compile_sin_acentos_default(element, compiler, **kw):
     return expr
 
 
+LIMITE_SIN_PAGINACION = MAX_LIMIT
+
+
 def normalizar_limit(limit: int) -> int:
-    """0 significa 'sin límite' por compatibilidad; el resto se acota a MAX_LIMIT."""
+    """0 mantiene formato de lista por compatibilidad (acotado por LIMITE_SIN_PAGINACION); el resto se acota a MAX_LIMIT."""
     if limit is None or limit <= 0:
         return 0
     return min(limit, MAX_LIMIT)

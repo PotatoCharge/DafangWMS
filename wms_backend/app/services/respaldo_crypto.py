@@ -24,9 +24,12 @@ _FERNET_DOMAIN_SALT = b"dafang-wms-respaldos-fernet-v1"
 _STATE_DOMAIN_SALT = b"dafang-wms-respaldos-oauth-state-v1"
 _OAUTH_STATE_TTL_SECONDS = 600  # 10 minutos
 
+import json
+
+
 _oauth_states_lock = threading.Lock()
-# nonce -> (admin_user_id, redirect_uri, expires_at_monotonic)
-_oauth_states: Dict[str, Tuple[int, str, float]] = {}
+# nonce -> expires_at_epoch (control anti-replay en proceso)
+_oauth_states_consumidos: Dict[str, float] = {}
 
 
 class ErrorDescifradoSecreto(Exception):
@@ -82,27 +85,29 @@ def descifrar_secreto(token_cifrado: str | None) -> str:
         ) from exc
 
 
-def _firmar_nonce(nonce: str, admin_user_id: int) -> str:
+def _firmar_payload(payload_b64: str) -> str:
     clave = hashlib.sha256(_STATE_DOMAIN_SALT + SECRET_KEY.encode("utf-8")).digest()
-    payload = f"{nonce}:{admin_user_id}".encode("utf-8")
-    return hmac.new(clave, payload, hashlib.sha256).hexdigest()
+    return hmac.new(clave, payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
 
 
-def _purgar_states_expirados(ahora: float) -> None:
-    expirados = [k for k, (_, _, exp) in _oauth_states.items() if exp <= ahora]
+def _purgar_consumidos_expirados(ahora_epoch: float) -> None:
+    expirados = [k for k, exp in _oauth_states_consumidos.items() if exp <= ahora_epoch]
     for k in expirados:
-        _oauth_states.pop(k, None)
+        _oauth_states_consumidos.pop(k, None)
 
 
 def generar_oauth_state(admin_user_id: int, redirect_uri: str) -> str:
-    """Genera un parámetro ``state`` firmado y de un solo uso válido por 10 minutos."""
-    nonce = secrets.token_urlsafe(24)
-    firma = _firmar_nonce(nonce, admin_user_id)
-    ahora = time.monotonic()
-    with _oauth_states_lock:
-        _purgar_states_expirados(ahora)
-        _oauth_states[nonce] = (int(admin_user_id), str(redirect_uri), ahora + _OAUTH_STATE_TTL_SECONDS)
-    return f"{nonce}.{firma}"
+    """Genera un parámetro ``state`` autocontenido firmado con HMAC (compatible multi-worker, TTL 10 min)."""
+    payload = {
+        "n": secrets.token_urlsafe(18),
+        "u": int(admin_user_id),
+        "r": str(redirect_uri),
+        "e": int(time.time()) + _OAUTH_STATE_TTL_SECONDS,
+    }
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    payload_b64 = base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
+    firma = _firmar_payload(payload_b64)
+    return f"{payload_b64}.{firma}"
 
 
 def consumir_oauth_state(state: str, admin_user_id: int) -> str:
@@ -110,30 +115,42 @@ def consumir_oauth_state(state: str, admin_user_id: int) -> str:
     raw = str(state or "").strip()
     if "." not in raw:
         raise ValueError("Estado OAuth inválido o mal formado.")
-    nonce, firma_recibida = raw.split(".", 1)
-    if not nonce or not firma_recibida:
+    payload_b64, firma_recibida = raw.split(".", 1)
+    if not payload_b64 or not firma_recibida:
         raise ValueError("Estado OAuth incompleto.")
 
-    ahora = time.monotonic()
+    try:
+        payload_b64.encode("ascii")
+        firma_bytes = firma_recibida.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Estado OAuth contiene caracteres inválidos.") from exc
+
+    firma_esperada = _firmar_payload(payload_b64).encode("ascii")
+    if not hmac.compare_digest(firma_bytes, firma_esperada):
+        raise ValueError("Firma del estado OAuth inválida.")
+
+    try:
+        pad = "=" * (-len(payload_b64) % 4)
+        datos = json.loads(base64.urlsafe_b64decode(payload_b64 + pad).decode("utf-8"))
+        nonce = str(datos["n"])
+        owner_id = int(datos["u"])
+        redirect_uri = str(datos["r"])
+        expira = float(datos["e"])
+    except Exception as exc:
+        raise ValueError("Estado OAuth corrupto o mal formado.") from exc
+
+    ahora = time.time()
+    if expira <= ahora:
+        raise ValueError("La solicitud de autorización expiró. Intenta conectar nuevamente.")
+
+    if owner_id != int(admin_user_id):
+        raise ValueError("El estado OAuth no corresponde al administrador en sesión.")
+
     with _oauth_states_lock:
-        _purgar_states_expirados(ahora)
-        registro = _oauth_states.get(nonce)
-        if not registro:
+        _purgar_consumidos_expirados(ahora)
+        if nonce in _oauth_states_consumidos:
             raise ValueError("La solicitud de autorización expiró o ya fue utilizada. Intenta conectar nuevamente.")
-
-        owner_id, redirect_uri, expira = registro
-        if expira <= ahora:
-            _oauth_states.pop(nonce, None)
-            raise ValueError("La solicitud de autorización expiró. Intenta conectar nuevamente.")
-
-        if int(owner_id) != int(admin_user_id):
-            raise ValueError("El estado OAuth no corresponde al administrador en sesión.")
-
-        firma_esperada = _firmar_nonce(nonce, owner_id)
-        if not hmac.compare_digest(firma_recibida.encode("ascii", errors="ignore"), firma_esperada.encode("ascii")):
-            raise ValueError("Firma del estado OAuth inválida.")
-
-        _oauth_states.pop(nonce, None)
+        _oauth_states_consumidos[nonce] = expira
 
     return redirect_uri
 
@@ -141,4 +158,4 @@ def consumir_oauth_state(state: str, admin_user_id: int) -> str:
 def limpiar_oauth_states() -> None:
     """Utilidad para pruebas unitarias."""
     with _oauth_states_lock:
-        _oauth_states.clear()
+        _oauth_states_consumidos.clear()

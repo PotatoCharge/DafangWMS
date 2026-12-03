@@ -12,12 +12,12 @@ from fastapi import Header
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 limiter = Limiter(key_func=get_remote_address)
 
 from app.database import get_db
-from app.models import Usuario, FacturaInventario, Cliente
+from app.models import Usuario, FacturaInventario, Cliente, DetalleDespacho, DespachoCamion
 from app.services.horario_acceso import (
     evaluar_acceso_usuario,
     guardar_bloqueo_total,
@@ -28,6 +28,7 @@ from app.services.horario_acceso import (
 from app.services.legacy_db import obtener_firmas_visor_legacy
 from app.utils import formatear_hora_12h
 from app.auth_cookies import (
+    ACCESS_COOKIE,
     CSRF_COOKIE,
     REFRESH_COOKIE,
     REFRESH_TOKEN_TTL_SECONDS,
@@ -52,6 +53,8 @@ from app.security import (
     requerir_rol_admin,
     obtener_permisos_usuario,
     sanear_permisos_por_rol,
+    obtener_token_version,
+    incrementar_token_version,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Autenticación y Usuarios"])
@@ -99,6 +102,7 @@ def crear_token_temporal_visor(user: Usuario, minutos: int = VISOR_TIMEOUT_MINUT
     payload = {
         "sub": user.username,
         "type": "visor",
+        "tv": obtener_token_version(user),
         "rol": user.rol,
         "codigo_cliente": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
@@ -130,14 +134,16 @@ def login(
 
     permisos_dict = obtener_permisos_usuario(user)
     permiso_firmas = permisos_dict.get("ver_firmas", False)
+    tv = obtener_token_version(user)
 
     access_token = create_access_token(data={
         "sub": user.username,
+        "tv": tv,
         "rol": user.rol,
         "codigo_cliente": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
     })
-    refresh_token = create_refresh_token(data={"sub": user.username})
+    refresh_token = create_refresh_token(data={"sub": user.username, "tv": tv})
     csrf_token = nuevo_csrf_token()
 
     # El refresh token queda solo en cookie HttpOnly; no se devuelve en el body.
@@ -163,6 +169,7 @@ class RefreshTokenRequest(BaseModel):
 
 
 @router.post("/refresh")
+@limiter.limit("30/minute")
 def refrescar_access_token(
     request: Request,
     response: Response,
@@ -182,9 +189,10 @@ def refrescar_access_token(
         username = payload.get("sub")
         if not username:
             raise HTTPException(status_code=401, detail="Token de refresco inválido.")
+        token_tv = int(payload.get("tv", 0))
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="La sesión ha expirado. Inicia sesión nuevamente.")
-    except jwt.InvalidTokenError:
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Token de refresco inválido.")
 
     # Los tokens anteriores al cambio de ventana no traen iat o tienen una
@@ -200,20 +208,24 @@ def refrescar_access_token(
     user = db.query(Usuario).filter(Usuario.username == username).first()
     if not user or not user.activo:
         raise HTTPException(status_code=401, detail="Usuario inactivo o no encontrado.")
+    if token_tv != obtener_token_version(user):
+        raise HTTPException(status_code=401, detail="La sesión fue revocada. Inicia sesión nuevamente.")
 
     horario_info = verificar_horario_acceso(user, db)
 
     permisos_dict = obtener_permisos_usuario(user)
     permiso_firmas = permisos_dict.get("ver_firmas", False)
+    tv = obtener_token_version(user)
     nuevo_access_token = create_access_token(data={
         "sub": user.username,
+        "tv": tv,
         "rol": user.rol,
         "codigo_cliente": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
     })
     # Rotación deslizante: cada renovación emite un refresh nuevo y reinicia
     # la ventana de inactividad de una hora.
-    nuevo_refresh_token = create_refresh_token(data={"sub": user.username})
+    nuevo_refresh_token = create_refresh_token(data={"sub": user.username, "tv": tv})
 
     csrf_token = request.cookies.get(CSRF_COOKIE) or nuevo_csrf_token()
     set_access_cookie(response, nuevo_access_token)
@@ -257,7 +269,41 @@ def obtener_sesion_actual(
 
 
 @router.post("/logout")
-def cerrar_sesion(response: Response):
+def cerrar_sesion(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    auth_header = (request.headers.get("authorization") or "").strip()
+    token_bearer = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ") and auth_header[7:].strip()
+        else None
+    )
+    for candidato in (
+        token_bearer,
+        request.cookies.get(ACCESS_COOKIE),
+        request.cookies.get(REFRESH_COOKIE),
+    ):
+        if not candidato:
+            continue
+        try:
+            payload = jwt.decode(
+                candidato,
+                SECRET_KEY,
+                algorithms=[ALGORITHM],
+                options={"verify_exp": False},
+            )
+            username = payload.get("sub")
+            if username:
+                usuario = db.query(Usuario).filter(Usuario.username == username).first()
+                if usuario:
+                    incrementar_token_version(usuario)
+                    db.commit()
+                break
+        except jwt.InvalidTokenError:
+            continue
+
     clear_session_cookies(response)
     response.headers["Cache-Control"] = "no-store"
     return {"mensaje": "Sesión cerrada."}
@@ -328,7 +374,17 @@ def obtener_firmas_factura(
         if cliente and cliente.strip() and cliente.strip() != "S/N":
             query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
 
-    facturas_db = query.order_by(FacturaInventario.id.asc()).all()
+    facturas_db = (
+        query.options(
+            joinedload(FacturaInventario.contenedor),
+            joinedload(FacturaInventario.cliente),
+            selectinload(FacturaInventario.detalles_despacho)
+            .joinedload(DetalleDespacho.despacho)
+            .joinedload(DespachoCamion.chofer),
+        )
+        .order_by(FacturaInventario.id.asc())
+        .all()
+    )
     datos_legacy = obtener_firmas_visor_legacy(
         db=db,
         factura=factura.strip(),
@@ -570,6 +626,11 @@ def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depe
     if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
         raise HTTPException(400, "Debes asignar un código de cliente para el rol 'cliente'.")
 
+    cambio_sensible = (
+        username_limpio != u.username
+        or datos.rol != u.rol
+        or (not datos.activo and u.activo)
+    )
     if username_limpio != u.username:
         if db.query(Usuario).filter(Usuario.username == username_limpio).first():
             raise HTTPException(400, "Ese nombre de usuario ya está en uso.")
@@ -590,7 +651,11 @@ def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depe
         if len(datos.password.strip()) < 8:
             raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres.")
         u.password_hash = get_password_hash(datos.password.strip())
-        
+        cambio_sensible = True
+
+    if cambio_sensible:
+        incrementar_token_version(u)
+
     db.commit()
     return {"mensaje": "Usuario actualizado correctamente."}
 

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
 import { useUiStore } from '../../stores/ui'
@@ -133,9 +133,29 @@ function estaExpandida(parteId) {
   return partesExpandidas.value.includes(parteId)
 }
 
+function limpiarEdicion() {
+  parteEditarId.value = null
+  itemEditarId.value = null
+}
+
+function alRecargar() {
+  limpiarEdicion()
+  emit('recargar')
+}
+
 function toggleParte(parteId) {
   if (estaExpandida(parteId)) {
     partesExpandidas.value = partesExpandidas.value.filter((x) => x !== parteId)
+    if (parteEditarId.value === parteId) {
+      parteEditarId.value = null
+    }
+    const parteCerrada = partes.value.find((p) => p.id === parteId)
+    if (
+      itemEditarId.value !== null &&
+      parteCerrada?.items?.some((it) => it.id === itemEditarId.value)
+    ) {
+      itemEditarId.value = null
+    }
   } else {
     partesExpandidas.value = [...partesExpandidas.value, parteId]
   }
@@ -144,23 +164,32 @@ function toggleParte(parteId) {
 function toggleExpandirTodas() {
   if (todasExpandidas.value) {
     partesExpandidas.value = []
+    limpiarEdicion()
   } else {
     partesExpandidas.value = partes.value.map((p) => p.id)
   }
 }
 
-function editarItemEnParte(parteId, itemId) {
+async function editarItemEnParte(parteId, itemId) {
   tabActiva.value = 'contenedores'
   parteEditarId.value = null
+  if (itemEditarId.value === itemId) {
+    itemEditarId.value = null
+    await nextTick()
+  }
   itemEditarId.value = itemId
   if (!estaExpandida(parteId)) {
     partesExpandidas.value = [...partesExpandidas.value, parteId]
   }
 }
 
-function editarParte(parteId) {
+async function editarParte(parteId) {
   tabActiva.value = 'contenedores'
   itemEditarId.value = null
+  if (parteEditarId.value === parteId) {
+    parteEditarId.value = null
+    await nextTick()
+  }
   parteEditarId.value = parteId
   if (!estaExpandida(parteId)) {
     partesExpandidas.value = [...partesExpandidas.value, parteId]
@@ -543,7 +572,8 @@ function pesoParte(parte) {
                       :puede-editar="puedeEditar"
                       :puede-eliminar="puedeEliminar"
                       modo-embebido
-                      @recargar="emit('recargar')"
+                      @recargar="alRecargar"
+                      @cerrar-edicion="limpiarEdicion"
                     />
                   </td>
                 </tr>
@@ -601,7 +631,8 @@ function pesoParte(parte) {
                 :puede-editar="puedeEditar"
                 :puede-eliminar="puedeEliminar"
                 modo-embebido
-                @recargar="emit('recargar')"
+                @recargar="alRecargar"
+                @cerrar-edicion="limpiarEdicion"
               />
             </div>
           </div>

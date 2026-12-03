@@ -8,8 +8,13 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 from typing import Optional
 from app.database import get_db
-from app.models import Contenedor, FacturaInventario, FotoComprobanteHuerfana, Usuario
-from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
+from app.models import Contenedor, DetalleDespacho, FacturaInventario, FotoComprobanteHuerfana, Usuario
+from app.pagination import (
+    LIMITE_SIN_PAGINACION,
+    coincide_sin_acentos,
+    normalizar_limit,
+    patron_like_sin_acentos,
+)
 from app.rutas_seguras import borrar_foto_segura, borrar_huerfana_segura, borrar_imagen_segura
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import (
@@ -18,11 +23,17 @@ from app.security_tenant import (
     factura_pertenece_a_tenant,
     requerir_no_tenant,
 )
+from app.utils import (
+    header_content_disposition,
+    sanitizar_celda_excel,
+    sanitizar_nombre_hoja_excel,
+)
 
 router = APIRouter(prefix="/api/inventario", tags=["Contenedores y Viajes"])
 
 # Grupos del resumen, según el primer carácter del número interno del contenedor.
 GRUPOS_CONTENEDORES = ("1", "2", "otros")
+ESTADOS_CONTENEDOR_VALIDOS = frozenset({"En Tránsito", "Recibida"})
 
 class ContenedorUpdate(BaseModel):
     numero_interno: Optional[str] = None
@@ -63,14 +74,17 @@ def obtener_contenedores(
     skip = max(skip, 0)
     # De mayor a menor: la longitud primero hace que el orden sea numérico
     # aunque los números tengan distinta cantidad de dígitos.
-    query = query.order_by(
-        func.length(Contenedor.numero_interno).desc(),
-        Contenedor.numero_interno.desc(),
+    query = (
+        query.options(selectinload(Contenedor.facturas).joinedload(FacturaInventario.cliente))
+        .order_by(
+            func.length(Contenedor.numero_interno).desc(),
+            Contenedor.numero_interno.desc(),
+        )
     )
     if limite > 0:
         contenedores = query.offset(skip).limit(limite).all()
     else:
-        contenedores = query.all()
+        contenedores = query.offset(skip).limit(LIMITE_SIN_PAGINACION).all()
     huerfanas_por_contenedor = {}
     if contenedores and not es_usuario_tenant(current_user):
         cont_ids = [c.id for c in contenedores]
@@ -129,11 +143,14 @@ def crear_contenedor_manual(datos: ContenedorUpdate, db: Session = Depends(get_d
     if not datos.numero_interno or not datos.numero_interno.strip():
         raise HTTPException(400, "El número de contenedor es obligatorio")
     num_interno = datos.numero_interno.strip().upper()
+    estado_final = (datos.estado or "En Tránsito").strip()
+    if estado_final not in ESTADOS_CONTENEDOR_VALIDOS:
+        raise HTTPException(400, f"Estado de contenedor inválido: '{estado_final}'.")
     if db.query(Contenedor).filter(Contenedor.numero_interno == num_interno).first():
         raise HTTPException(400, "Este número de viaje/contenedor ya existe")
-    db.add(Contenedor(numero_interno=num_interno, serial=datos.serial, estado=datos.estado or "En Tránsito"))
+    db.add(Contenedor(numero_interno=num_interno, serial=datos.serial, estado=estado_final))
     db.commit()
-    return {"mensaje": "Contenedor creado exitosamente"}
+    return {"mensaje": "Contenedor creado exitosamente", "numero_interno": num_interno}
 
 @router.get("/contenedor/{numero}")
 def obtener_detalle_contenedor(
@@ -147,7 +164,11 @@ def obtener_detalle_contenedor(
         selectinload(Contenedor.facturas).selectinload(FacturaInventario.items),
         selectinload(Contenedor.facturas).selectinload(FacturaInventario.detalles_despacho),
     )
-    c = query.filter(Contenedor.numero_interno == numero).first()
+    num_limpio = (numero or "").strip()
+    num_upper = num_limpio.upper()
+    c = query.filter(
+        or_(Contenedor.numero_interno == num_limpio, Contenedor.numero_interno == num_upper)
+    ).first()
     if not c:
         if es_usuario_tenant(current_user):
             raise HTTPException(403, "No tienes permiso para acceder a este contenedor.")
@@ -224,26 +245,49 @@ def actualizar_contenedor(contenedor_id: int, datos: ContenedorUpdate, db: Sessi
     if not c:
         raise HTTPException(404, "Contenedor no encontrado")
     
-    if datos.numero_interno is not None and datos.numero_interno != c.numero_interno:
-        if db.query(Contenedor).filter(Contenedor.numero_interno == datos.numero_interno).first():
-            raise HTTPException(400, "Ese número ya existe")
-        c.numero_interno = datos.numero_interno
+    if datos.numero_interno is not None:
+        num_nuevo = datos.numero_interno.strip().upper()
+        if not num_nuevo:
+            raise HTTPException(400, "El número de contenedor no puede estar vacío.")
+        if num_nuevo != c.numero_interno:
+            if db.query(Contenedor).filter(Contenedor.numero_interno == num_nuevo).first():
+                raise HTTPException(400, "Ese número ya existe")
+            c.numero_interno = num_nuevo
         
     if datos.serial is not None:
         c.serial = datos.serial
         
-    if datos.estado is not None and datos.estado != c.estado:
-        c.estado = datos.estado
-        
-        facturas = db.query(FacturaInventario).filter(FacturaInventario.contenedor_id == c.id).all()
-        for fac in facturas:
-            if datos.estado == "Recibida" and fac.estado_llegada == "En Tránsito":
-                fac.estado_llegada = "Por Confirmar"
-            elif datos.estado == "En Tránsito" and (fac.cantidad_despachada or 0) == 0:
-                fac.cantidad_recibida = 0
-                for item in fac.items:
-                    item.cantidad_recibida = 0
-                fac.estado_llegada = "En Tránsito"
+    if datos.estado is not None:
+        estado_nuevo = datos.estado.strip()
+        if estado_nuevo not in ESTADOS_CONTENEDOR_VALIDOS:
+            raise HTTPException(400, f"Estado de contenedor inválido: '{estado_nuevo}'.")
+        if estado_nuevo != c.estado:
+            facturas = (
+                db.query(FacturaInventario)
+                .options(selectinload(FacturaInventario.items), selectinload(FacturaInventario.detalles_despacho))
+                .filter(FacturaInventario.contenedor_id == c.id)
+                .all()
+            )
+            if estado_nuevo == "En Tránsito":
+                con_despachos = [
+                    fac.numero_factura
+                    for fac in facturas
+                    if (fac.cantidad_despachada or 0) > 0 or bool(fac.detalles_despacho)
+                ]
+                if con_despachos:
+                    raise HTTPException(
+                        400,
+                        "No se puede devolver a 'En Tránsito' un contenedor que ya tiene facturas despachadas.",
+                    )
+            c.estado = estado_nuevo
+            for fac in facturas:
+                if estado_nuevo == "Recibida" and fac.estado_llegada == "En Tránsito":
+                    fac.estado_llegada = "Por Confirmar"
+                elif estado_nuevo == "En Tránsito":
+                    fac.cantidad_recibida = 0
+                    for item in fac.items:
+                        item.cantidad_recibida = 0
+                    fac.estado_llegada = "En Tránsito"
                 
     db.commit()
     return {"mensaje": "Contenedor actualizado y estado de facturas ajustado"}
@@ -253,40 +297,64 @@ def eliminar_contenedor(contenedor_id: int, db: Session = Depends(get_db)):
     c = db.query(Contenedor).filter(Contenedor.id == contenedor_id).first()
     if not c:
         raise HTTPException(404, "Contenedor no encontrado")
-    
-    # 1. Eliminar primero las fotos huérfanas asociadas a este contenedor (físicas y BD)
+
+    facturas_a_borrar = list(c.facturas)
+    factura_ids = [f.id for f in facturas_a_borrar]
+    if factura_ids:
+        tiene_despachos = (
+            db.query(DetalleDespacho.id)
+            .filter(DetalleDespacho.factura_id.in_(factura_ids))
+            .first()
+        )
+        if tiene_despachos:
+            raise HTTPException(
+                409,
+                "No se puede eliminar un contenedor con facturas asociadas a despachos. Retíralas primero de los despachos.",
+            )
+
+    huerfanas_a_borrar: list[str] = []
+    imagenes_a_borrar: list[str] = []
+    fotos_a_borrar: list[str] = []
+
+    # 1. Recolectar y eliminar registros de BD antes de tocar archivos físicos
     huerfanas = db.query(FotoComprobanteHuerfana).filter(FotoComprobanteHuerfana.contenedor_id == c.id).all()
     for h in huerfanas:
         if h.ruta_foto:
-            borrar_huerfana_segura(h.ruta_foto)
+            huerfanas_a_borrar.append(h.ruta_foto)
         db.delete(h)
     db.flush()
-    
-    # 2. Eliminar detalles de despacho (y sus firmas), facturas, items y fotos asociadas
-    facturas_a_borrar = list(c.facturas)
+
+    grupos_pago_afectados: set[tuple[int, str]] = set()
     for factura in facturas_a_borrar:
-        detalles_a_borrar = list(factura.detalles_despacho)
-        for detalle in detalles_a_borrar:
-            if getattr(detalle, "foto_firma_url", None):
-                borrar_foto_segura(detalle.foto_firma_url)
-            db.delete(detalle)
-        db.flush()
-
+        if factura.cliente_id:
+            grupos_pago_afectados.add((factura.cliente_id, factura.numero_factura))
         if factura.foto_factura_url:
-            borrar_imagen_segura(factura.foto_factura_url)
-
+            imagenes_a_borrar.append(factura.foto_factura_url)
         if getattr(factura, "foto_guia_firmada_url", None):
-            borrar_foto_segura(factura.foto_guia_firmada_url)
-
+            fotos_a_borrar.append(factura.foto_guia_firmada_url)
         for item in factura.items:
             if item.foto_articulo_url:
-                borrar_imagen_segura(item.foto_articulo_url)
-
+                imagenes_a_borrar.append(item.foto_articulo_url)
         db.delete(factura)
     db.flush()
-        
+
     db.delete(c)
+    if grupos_pago_afectados:
+        from app.routes.pagos import _recalcular_estado_grupo
+
+        for cid, num_fac in grupos_pago_afectados:
+            _recalcular_estado_grupo(db, cid, num_fac)
+
     db.commit()
+
+    # 2. Borrar archivos físicos únicamente tras confirmar el commit en BD
+    for ruta in huerfanas_a_borrar:
+        borrar_huerfana_segura(ruta)
+    for ruta in imagenes_a_borrar:
+        borrar_imagen_segura(ruta)
+    for ruta in fotos_a_borrar:
+        borrar_foto_segura(ruta)
+
     return {"mensaje": "Contenedor eliminado limpiando todos sus rastros e imágenes asociadas."}
 
 @router.get("/contenedor/{numero}/exportar-excel")
@@ -298,7 +366,14 @@ def exportar_contenedor_excel(
     from collections import defaultdict
 
     query = aplicar_filtro_tenant(db.query(Contenedor), current_user, join_model=Contenedor)
-    c = query.filter(Contenedor.numero_interno == numero).first()
+    query = query.options(
+        selectinload(Contenedor.facturas).joinedload(FacturaInventario.cliente),
+        selectinload(Contenedor.facturas).selectinload(FacturaInventario.items),
+    )
+    num_limpio = (numero or "").strip()
+    c = query.filter(
+        or_(Contenedor.numero_interno == num_limpio, Contenedor.numero_interno == num_limpio.upper())
+    ).first()
     if not c:
         if es_usuario_tenant(current_user):
             raise HTTPException(403, "No tienes permiso para exportar este contenedor.")
@@ -306,7 +381,7 @@ def exportar_contenedor_excel(
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = f"Contenedor {numero}"
+    ws.title = sanitizar_nombre_hoja_excel(f"Contenedor {c.numero_interno}", set(), "Contenedor")
 
     # Estilos profesionales
     fuente_titulo = Font(name='Arial', size=14, bold=True)
@@ -319,12 +394,12 @@ def exportar_contenedor_excel(
 
     # Títulos (Columnas A hasta J)
     ws.merge_cells('A1:J1')
-    ws["A1"] = f"MANIFIESTO DETALLADO - CONTENEDOR INTERNO {numero}"
+    ws["A1"] = sanitizar_celda_excel(f"MANIFIESTO DETALLADO - CONTENEDOR INTERNO {c.numero_interno}")
     ws["A1"].font = fuente_titulo
     ws["A1"].alignment = centrado
 
     ws.merge_cells('A2:J2')
-    ws["A2"] = f"Serial Contenedor (China): {c.serial or 'S/N'} | Estado: {c.estado}"
+    ws["A2"] = sanitizar_celda_excel(f"Serial Contenedor (China): {c.serial or 'S/N'} | Estado: {c.estado}")
     ws["A2"].alignment = Alignment(horizontal="center")
 
     # Cabeceras de la tabla (Incluyendo Pesos y Notas)
@@ -361,7 +436,7 @@ def exportar_contenedor_excel(
     ws.column_dimensions['I'].width = 15
     ws.column_dimensions['J'].width = 40
 
-# 1. Agrupar facturas por cliente (respetando aislamiento multi-tenant)
+    # 1. Agrupar facturas por cliente (respetando aislamiento multi-tenant)
     facturas_por_cliente = defaultdict(list)
     for fac in c.facturas:
         if not factura_pertenece_a_tenant(fac, current_user):
@@ -387,22 +462,22 @@ def exportar_contenedor_excel(
                 if desc == "()":
                     desc = "Sin descripción"
                 
-                cant_rec = getattr(item, "cantidad_recibida", 0)
+                cant_rec = getattr(item, "cantidad_recibida", 0) or 0
                 pu = getattr(item, "peso_unitario", 0.0) or 0.0
                 pt = getattr(item, "peso_total", 0.0) or 0.0
                 peso_factura += pt
                 
                 datos = [
-                    fac.numero_factura,
-                    cliente_info,
-                    item.cantidad,
+                    sanitizar_celda_excel(fac.numero_factura),
+                    sanitizar_celda_excel(cliente_info),
+                    item.cantidad or 0,
                     cant_rec if cant_rec > 0 else "",
-                    item.medidas_caja or "N/A",
+                    sanitizar_celda_excel(item.medidas_caja or "N/A"),
                     round(pu, 2) if pu > 0 else "",
                     round(pt, 2) if pt > 0 else "",
-                    desc,
+                    sanitizar_celda_excel(desc),
                     item.cbm_caja or 0.0,
-                    nota_fac if idx_item == 0 else ""
+                    sanitizar_celda_excel(nota_fac) if idx_item == 0 else ""
                 ]
                 for col_idx, valor in enumerate(datos, start=1):
                     celda = ws.cell(row=fila, column=col_idx, value=valor)
@@ -412,18 +487,18 @@ def exportar_contenedor_excel(
                 fila += 1
                 
             # Imprimir fila de TOTAL por Factura
-            fac_recibida = getattr(fac, "cantidad_recibida", 0)
+            fac_recibida = getattr(fac, "cantidad_recibida", 0) or 0
             datos_total = [
                 "",
                 "TOTAL FACTURA:",
-                fac.cantidad_esperada,
+                fac.cantidad_esperada or 0,
                 fac_recibida if fac_recibida > 0 else "",
                 "",
                 "",
                 f"{round(peso_factura, 2)} kg" if peso_factura > 0 else "",
                 "",
                 f"Total CBM: {round(fac.cbm_total or 0, 3)}",
-                nota_fac if (not fac.items and nota_fac) else ""
+                sanitizar_celda_excel(nota_fac) if (not fac.items and nota_fac) else ""
             ]
             
             for col_idx, valor in enumerate(datos_total, start=1):
@@ -446,7 +521,7 @@ def exportar_contenedor_excel(
         # 3. Imprimir fila de TOTAL por Cliente
         datos_total_cliente = [
             "",
-            f"TOTAL CLIENTE {codigo_cliente}:",
+            sanitizar_celda_excel(f"TOTAL CLIENTE {codigo_cliente}:"),
             total_esperada_cliente,
             total_recibida_cliente if total_recibida_cliente > 0 else "",
             "",
@@ -476,5 +551,5 @@ def exportar_contenedor_excel(
     return StreamingResponse(
         stream,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=Manifiesto_Contenedor_{numero}.xlsx"}
+        headers={"Content-Disposition": header_content_disposition(f"Manifiesto_Contenedor_{c.numero_interno}.xlsx")}
     )

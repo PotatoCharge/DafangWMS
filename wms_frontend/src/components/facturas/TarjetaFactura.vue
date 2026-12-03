@@ -23,7 +23,7 @@ const props = defineProps({
   modoEmbebido: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['recargar', 'abrir-modal', 'ir-cliente', 'ir-contenedor'])
+const emit = defineEmits(['recargar', 'abrir-modal', 'ir-cliente', 'ir-contenedor', 'cerrar-edicion'])
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -114,6 +114,11 @@ function iniciarEdicion() {
   }
 }
 
+function cancelarEdicionFactura() {
+  isEditing.value = false
+  emit('cerrar-edicion')
+}
+
 async function guardarEdicion() {
   guardandoFactura.value = true
   try {
@@ -135,6 +140,7 @@ async function guardarEdicion() {
     invalidarCachesFactura()
     dataStore.opcionesFacturas.loaded = false
     isEditing.value = false
+    emit('cerrar-edicion')
     toastSuccess(`Factura ${datosEdicion.value.numero_factura} actualizada`)
     emit('recargar')
   } catch (err) {
@@ -173,6 +179,7 @@ async function eliminarFactura() {
     invalidarCachesFactura()
     dataStore.opcionesFacturas.loaded = false
     isEditing.value = false
+    emit('cerrar-edicion')
     toastSuccess(`Factura ${props.factura.numero_factura} eliminada`)
     emit('recargar')
   } catch (err) {
@@ -225,6 +232,11 @@ function iniciarEdicionItem(item) {
   }
 }
 
+function cancelarEdicionItem() {
+  itemEditandoId.value = null
+  emit('cerrar-edicion')
+}
+
 function recalcularPesoTotalEdicion() {
   const cant = Number(datosItem.value.cantidad) || 0
   const pu = Number(datosItem.value.peso_unitario) || 0
@@ -250,6 +262,7 @@ async function guardarEdicionItem(id) {
     await facturasService.actualizarItem(id, formData)
     invalidarCachesFactura()
     itemEditandoId.value = null
+    emit('cerrar-edicion')
     toastSuccess('Artículo actualizado')
     emit('recargar')
   } catch (err) {
@@ -270,6 +283,7 @@ async function eliminarItem(id) {
     await facturasService.eliminarItem(id)
     invalidarCachesFactura()
     itemEditandoId.value = null
+    emit('cerrar-edicion')
     toastSuccess('Artículo eliminado')
     emit('recargar')
   } catch (err) {
@@ -469,7 +483,7 @@ watch(
             </AppButton>
           </div>
           <div class="flex items-center gap-2 justify-end">
-            <AppButton variant="secondary" size="sm" @click="isEditing = false">
+            <AppButton variant="secondary" size="sm" @click="cancelarEdicionFactura">
               Cancelar
             </AppButton>
             <AppButton variant="success" size="sm" icon="check" :loading="guardandoFactura" @click="guardarEdicion">
@@ -671,7 +685,7 @@ watch(
                       </button>
                       <button
                         type="button"
-                        @click="itemEditandoId = null"
+                        @click="cancelarEdicionItem"
                         class="p-1.5 rounded-lg bg-[var(--wms-surface-3)] wms-text-secondary hover:opacity-80 cursor-pointer"
                         title="Cancelar"
                       >
@@ -780,7 +794,7 @@ watch(
                   </AppButton>
                 </div>
                 <div class="flex gap-1.5 ml-auto">
-                  <AppButton variant="secondary" size="xs" @click="itemEditandoId = null">Cancelar</AppButton>
+                  <AppButton variant="secondary" size="xs" @click="cancelarEdicionItem">Cancelar</AppButton>
                   <AppButton variant="success" size="xs" :loading="guardandoItem" @click="guardarEdicionItem(item.id)">Guardar</AppButton>
                 </div>
               </div>

@@ -37,6 +37,8 @@ const redirectUriSugerido = ref('')
 const historial = ref([])
 
 let pollTimer = null
+let desmontado = false
+let consultandoEstado = false
 
 const enCurso = computed(() => Boolean(estadoEjecucion.value?.en_curso))
 const respaldoActivo = computed(() => estadoEjecucion.value?.respaldo_actual || null)
@@ -59,10 +61,13 @@ function detenerPolling() {
 }
 
 function iniciarPolling() {
-  if (pollTimer) return
+  if (pollTimer || desmontado) return
   pollTimer = setInterval(async () => {
+    if (desmontado || consultandoEstado) return
+    consultandoEstado = true
     try {
       const estado = await respaldosService.obtenerEstado()
+      if (desmontado) return
       const estabaEnCurso = enCurso.value
       estadoEjecucion.value = estado
       if (!estado?.en_curso) {
@@ -70,6 +75,7 @@ function iniciarPolling() {
         cancelando.value = false
         if (estabaEnCurso) {
           await cargarTodo(false)
+          if (desmontado) return
           const fin = estado?.respaldo_actual || ultimoRespaldo.value
           if (fin?.estado === 'completado') {
             toastSuccess('Respaldo completado exitosamente.')
@@ -84,6 +90,8 @@ function iniciarPolling() {
       }
     } catch {
       // Ignorar fallos momentáneos de red durante polling
+    } finally {
+      consultandoEstado = false
     }
   }, 2500)
 }
@@ -92,6 +100,7 @@ async function cargarResumen(forzarEscaneo = false) {
   cargando.value = true
   try {
     const data = await respaldosService.obtenerResumen(forzarEscaneo)
+    if (desmontado) return
     config.value = data.config
     almacenamiento.value = data.almacenamiento
     estadoEjecucion.value = data.estado_ejecucion || { en_curso: false, cancelando: false, respaldo_actual: null }
@@ -100,9 +109,13 @@ async function cargarResumen(forzarEscaneo = false) {
     if (data.redirect_uri_sugerido) redirectUriSugerido.value = data.redirect_uri_sugerido
     if (estadoEjecucion.value?.en_curso) {
       iniciarPolling()
+    } else {
+      detenerPolling()
     }
   } catch (err) {
-    toastCatch(err, 'No se pudo cargar el panel de respaldos.')
+    if (!desmontado) {
+      toastCatch(err, 'No se pudo cargar el panel de respaldos.')
+    }
   } finally {
     cargando.value = false
   }
@@ -112,9 +125,12 @@ async function cargarHistorial() {
   cargandoHistorial.value = true
   try {
     const data = await respaldosService.listarHistorial(25, 0)
+    if (desmontado) return
     historial.value = Array.isArray(data?.items) ? data.items : []
   } catch (err) {
-    toastCatch(err, 'No se pudo cargar el historial de respaldos.')
+    if (!desmontado) {
+      toastCatch(err, 'No se pudo cargar el historial de respaldos.')
+    }
   } finally {
     cargandoHistorial.value = false
   }
@@ -128,6 +144,7 @@ async function ejecutarManual(opciones) {
   lanzando.value = true
   try {
     const iniciado = await respaldosService.ejecutarRespaldo(opciones)
+    if (desmontado) return
     modalManualAbierto.value = false
     estadoEjecucion.value = {
       en_curso: true,
@@ -138,7 +155,9 @@ async function ejecutarManual(opciones) {
     iniciarPolling()
     await cargarHistorial()
   } catch (err) {
-    toastCatch(err, 'No se pudo iniciar el respaldo.')
+    if (!desmontado) {
+      toastCatch(err, 'No se pudo iniciar el respaldo.')
+    }
   } finally {
     lanzando.value = false
   }
@@ -148,10 +167,13 @@ async function cancelarEnCurso() {
   cancelando.value = true
   try {
     await respaldosService.cancelarRespaldo()
+    if (desmontado) return
     estadoEjecucion.value = { ...estadoEjecucion.value, cancelando: true }
     toastWarning('Cancelación solicitada. Deteniendo al terminar la operación actual...')
   } catch (err) {
-    toastCatch(err, 'No se pudo solicitar la cancelación.')
+    if (!desmontado) {
+      toastCatch(err, 'No se pudo solicitar la cancelación.')
+    }
     cancelando.value = false
   }
 }
@@ -166,6 +188,7 @@ async function copiarComandoRestaurar() {
 }
 
 onMounted(async () => {
+  desmontado = false
   const gdriveStatus = route.query?.gdrive
   const gdriveDetalle = route.query?.detalle
   if (gdriveStatus === 'conectado') {
@@ -179,6 +202,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  desmontado = true
   detenerPolling()
 })
 </script>

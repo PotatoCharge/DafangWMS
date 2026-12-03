@@ -47,7 +47,7 @@ export function useSesionActiva({ alExpirar } = {}) {
     try {
       await auth.comprobarSesion();
     } catch (error) {
-      if (error?.response?.status === 401) {
+      if (error?.response?.status === 401 && !auth.motivoBloqueo) {
         alExpirar?.();
       }
     }
@@ -96,7 +96,7 @@ export function useSesionActiva({ alExpirar } = {}) {
       try {
         await auth.comprobarSesion();
       } catch (error) {
-        if (error.response?.status === 401) {
+        if (error?.response?.status === 401 && !auth.motivoBloqueo) {
           alExpirar?.();
         }
       }
@@ -109,11 +109,10 @@ export function useSesionActiva({ alExpirar } = {}) {
     ultimoIntento = ahora;
     renovando = true;
     try {
-      await auth.refrescar();
-    } catch (error) {
-      // 401 significa que la ventana de inactividad ya venció; cualquier otro
-      // error (red, servidor) se reintenta en el siguiente latido.
-      if (error.response?.status === 401) {
+      const renovado = await auth.refrescar();
+      // Si refrescar() devuelve false y cerró sesión por 401 sin bloqueo horario,
+      // notificamos expiración; errores de red/5xx mantienen auth.autenticado = true.
+      if (!renovado && !auth.autenticado && !auth.motivoBloqueo) {
         alExpirar?.();
       }
     } finally {

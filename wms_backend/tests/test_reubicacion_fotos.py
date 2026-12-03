@@ -188,7 +188,10 @@ class TestReubicacionFotosAlCambiarCliente(unittest.TestCase):
 
     def test_reasignar_cliente_con_foto_nueva_la_guarda_en_cliente_nuevo(self):
         fac, _, _, _, _, _ = self._crear_factura_con_fotos("6021")
-        upload = UploadFile(filename="nueva.jpg", file=io.BytesIO(b"foto-nueva"))
+        upload = UploadFile(
+            filename="nueva.jpg",
+            file=io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"),
+        )
 
         asyncio.run(
             actualizar_factura(

@@ -25,17 +25,32 @@ ACCESS_TOKEN_TTL_SECONDS = 60 * 60
 # actividad ni renovaciones durante una hora, hay que iniciar sesión de nuevo.
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60
 
-COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", "none").strip().lower()
-if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
-    COOKIE_SAMESITE = "none"
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").strip().lower() in {"1", "true", "yes", "on"}
+_SAMESITE_DEFAULT = "none" if COOKIE_SECURE else "lax"
+COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", _SAMESITE_DEFAULT).strip().lower()
+if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    COOKIE_SAMESITE = _SAMESITE_DEFAULT
+if COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    COOKIE_SAMESITE = "lax"
 
 _METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS", "TRACE"}
 _RUTAS_SIN_CSRF = {
     "/api/auth/login",      # Aún no hay sesión que proteger.
-    "/api/auth/refresh",    # No modifica estado y evita bloqueos al recargar.
     "/api/auth/setup-inicial",  # Se protege con su propio SETUP_TOKEN.
 }
+_RUTA_REFRESH = "/api/auth/refresh"
+_ORIGENES_DEFECTO = (
+    "https://dafang.felgve.com",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+)
+
+
+def _origenes_permitidos_csrf() -> set[str]:
+    crudo = os.getenv("FRONTEND_ORIGINS") or os.getenv("FRONTEND_ORIGIN") or ""
+    origenes = [o.strip().rstrip("/") for o in crudo.split(",") if o.strip()]
+    return set(origenes or _ORIGENES_DEFECTO)
 
 
 def nuevo_csrf_token() -> str:
@@ -112,17 +127,29 @@ def verificar_csrf(request: Request) -> None:
     """Dependencia global para métodos que modifican estado.
 
     - GET/HEAD/OPTIONS/TRACE no necesitan CSRF.
-    - Los clientes con Authorization Bearer (visor, API) están exentos.
+    - Solo se eximen clientes con header ``Authorization: Bearer <token>`` no vacío.
+    - En ``/api/auth/refresh`` se verifica que el header ``Origin`` (si existe)
+      pertenezca a un origen permitido o al mismo host.
     - Solo se exige cuando hay cookie de sesión; sin sesión, el endpoint
       responderá 401 por su cuenta.
     """
     if request.method in _METODOS_SEGUROS:
         return
-    if request.headers.get("authorization"):
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer ") and auth_header[7:].strip():
         return
 
     ruta = request.url.path.rstrip("/") or "/"
     if ruta in _RUTAS_SIN_CSRF:
+        return
+
+    if ruta == _RUTA_REFRESH:
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origin:
+            host = (request.headers.get("host") or "").strip()
+            mismo_origen = f"{request.url.scheme}://{host}".rstrip("/") if host else ""
+            if origin != mismo_origen and origin not in _origenes_permitidos_csrf():
+                raise HTTPException(status_code=403, detail="Origen no autorizado para refrescar sesión.")
         return
 
     tiene_sesion = bool(request.cookies.get(ACCESS_COOKIE) or request.cookies.get(REFRESH_COOKIE))

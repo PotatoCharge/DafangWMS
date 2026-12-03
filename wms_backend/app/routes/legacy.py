@@ -5,8 +5,8 @@ from app.database import get_db
 from app.models import Usuario
 from app.pagination import normalizar_limit
 from app.routes.despachos import exportar_firmas_jefe_global
-from app.security import get_current_user, requerir_permiso
-from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
+from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
+from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant, requerir_no_tenant
 from app.services.legacy_db import (
     guardar_firma_legacy,
     listar_facturas_legacy,
@@ -15,6 +15,7 @@ from app.services.legacy_db import (
     obtener_panel_legacy,
     obtener_resumen_legacy,
 )
+from app.utils import MAX_UPLOAD_IMAGE_BYTES, leer_upload_con_limite
 
 router = APIRouter(
     prefix="/api/legacy",
@@ -104,7 +105,7 @@ def obtener_facturas_legacy(
 
 @router.post(
     "/facturas/{factura_id}/firma",
-    dependencies=[Depends(requerir_permiso("editar", "crear"))],
+    dependencies=[Depends(requerir_permiso("editar", "crear")), Depends(requerir_no_tenant)],
 )
 async def subir_firma_factura_legacy(
     factura_id: int,
@@ -114,7 +115,7 @@ async def subir_firma_factura_legacy(
     current_user: Usuario = Depends(get_current_user),
 ):
     codigos = _codigos_tenant_opcional(current_user)
-    contenido = await foto.read()
+    contenido = await leer_upload_con_limite(foto, MAX_UPLOAD_IMAGE_BYTES, "La imagen de firma")
     try:
         actualizada = guardar_firma_legacy(
             db=db,
@@ -138,7 +139,7 @@ async def subir_firma_factura_legacy(
 
 @router.post(
     "/sincronizar-sqlite",
-    dependencies=[Depends(requerir_permiso("editar", "crear"))],
+    dependencies=[Depends(requerir_permiso("editar", "crear")), Depends(requerir_no_tenant)],
 )
 def sincronizar_sqlite_legacy(
     forzar: bool = Query(True, description="Actualizar/sincronizar todos los registros desde gestor_despachos.db"),
@@ -159,4 +160,11 @@ def descargar_excel_firmas_global_desde_legacy(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    return exportar_firmas_jefe_global(request=request, db=db, current_user=current_user)
+    permisos = obtener_permisos_usuario(current_user)
+    return exportar_firmas_jefe_global(
+        request=request,
+        db=db,
+        current_user=current_user,
+        incluir_vivos=bool(permisos.get("mod_despachos", False)),
+        incluir_legacy=True,
+    )

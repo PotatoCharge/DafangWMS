@@ -58,12 +58,17 @@ async function asignar(huerfanaId) {
     return
   }
   try {
-    await facturasService.asignarHuerfana(facturaId, huerfanaId)
+    const res = await facturasService.asignarHuerfana(facturaId, huerfanaId)
     dataStore.invalidarFactura(facturaId)
     dataStore.facturasLoaded = false
     delete seleccionFactura.value[huerfanaId]
-    listaHuerfanas.value = listaHuerfanas.value.filter((h) => h.id !== huerfanaId)
-    toastSuccess('Foto comprobante asignada a la factura')
+    if (res?.foto_anterior_devuelta_a_huerfanas) {
+      await cargarHuerfanas()
+      toastSuccess('Foto comprobante intercambiada; la foto anterior volvió a huérfanas')
+    } else {
+      listaHuerfanas.value = listaHuerfanas.value.filter((h) => h.id !== huerfanaId)
+      toastSuccess('Foto comprobante asignada a la factura')
+    }
     emit('recargar')
   } catch (err) {
     toastCatch(err, 'No se pudo asignar la foto comprobante.')
@@ -82,6 +87,7 @@ async function descartar(huerfanaId) {
     delete seleccionFactura.value[huerfanaId]
     listaHuerfanas.value = listaHuerfanas.value.filter((h) => h.id !== huerfanaId)
     toastSuccess('Foto eliminada')
+    emit('recargar')
   } catch (err) {
     toastCatch(err, 'No se pudo eliminar la foto.')
   }

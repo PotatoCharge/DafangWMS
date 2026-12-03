@@ -19,6 +19,7 @@ from app.rutas_seguras import (
     MEDIA_TYPES_IMAGEN,
     RutaNoPermitida,
     ruta_bajo,
+    sanitizar_carpeta_ruta,
     validar_ruta_relativa,
 )
 from app.security import (
@@ -208,9 +209,10 @@ def obtener_archivo_protegido(
     elif es_usuario_tenant(current_user):
         codigos_permitidos = obtener_codigos_tenant(current_user)
         codigos_sanitizados = {
-            "".join(c for c in str(cod) if c.isalnum() or c in " -_").strip()
+            sanitizar_carpeta_ruta(cod, "")
             for cod in codigos_permitidos
         } | set(codigos_permitidos)
+        codigos_sanitizados.discard("")
         if carpeta_cliente not in codigos_sanitizados:
             raise HTTPException(status_code=403, detail="No tienes permiso para ver archivos de este cliente.")
 
@@ -252,17 +254,38 @@ def obtener_archivo_protegido(
     )
 
 app.include_router(auth.router)
-app.include_router(facturas.router, dependencies=[Depends(get_current_user)])
+app.include_router(
+    facturas.router,
+    dependencies=[
+        Depends(
+            requerir_permiso(
+                "mod_facturas", "mod_contenedores", "mod_inventario", "mod_despachos"
+            )
+        )
+    ],
+)
 app.include_router(legacy.router)
 app.include_router(respaldos.router)
 
 app.include_router(
     importacion.router,
-    dependencies=[Depends(requerir_permiso("crear", "editar")), Depends(requerir_no_tenant)],
+    dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)],
 )
-app.include_router(clientes.router, dependencies=[Depends(get_current_user)])
-app.include_router(contenedores.router, dependencies=[Depends(get_current_user)])
-app.include_router(despachos.router, dependencies=[Depends(requerir_permiso("mod_despachos", "editar"))])
+app.include_router(
+    clientes.router,
+    dependencies=[
+        Depends(
+            requerir_permiso(
+                "mod_clientes", "mod_usuarios", "mod_contenedores", "mod_inventario", "crear"
+            )
+        )
+    ],
+)
+app.include_router(
+    contenedores.router,
+    dependencies=[Depends(requerir_permiso("mod_contenedores", "mod_inventario"))],
+)
+app.include_router(despachos.router, dependencies=[Depends(requerir_permiso("mod_despachos"))])
 app.include_router(
     pagos.router,
     dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)],

@@ -15,7 +15,9 @@ const dataStore = useDataStore()
 
 useSesionActiva({
   alExpirar: () => {
-    auth.limpiar({ motivo: '' })
+    if (!auth.motivoBloqueo) {
+      auth.limpiar({ motivo: '' })
+    }
     dataStore.limpiar()
   },
 })

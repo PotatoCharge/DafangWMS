@@ -167,18 +167,29 @@ export const useAuthStore = defineStore('auth', {
           this.limpiar({
             motivo: err?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
           })
-          throw err
+          return false
         }
         if (err?.response?.status === 401) {
           const renovado = await this.refrescar()
           if (renovado) {
-            const data = await authService.me({ silencioso: true })
-            this.aplicarSesion(data)
-            return true
+            try {
+              const data = await authService.me({ silencioso: true })
+              this.aplicarSesion(data)
+              return true
+            } catch (retryErr) {
+              if (esErrorFueraDeHorario(retryErr)) {
+                this.limpiar({
+                  motivo: retryErr?.response?.data?.detail || 'Tu horario de acceso ha finalizado.',
+                })
+                return false
+              }
+              throw retryErr
+            }
           }
-          if (!this.motivoBloqueo) {
-            this.limpiar({ motivo: '' })
+          if (this.motivoBloqueo) {
+            return false
           }
+          this.limpiar({ motivo: '' })
         }
         throw err
       }

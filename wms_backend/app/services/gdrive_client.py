@@ -77,6 +77,37 @@ def _extraer_error_google(resp: httpx.Response) -> str:
     return texto[:240] if texto else f"HTTP {resp.status_code}"
 
 
+def _parse_json_seguro(resp: httpx.Response, contexto: str = "Google Drive") -> dict:
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise ErrorGoogleDrive(
+            f"Respuesta no-JSON desde {contexto} (HTTP {resp.status_code}).",
+            status_code=resp.status_code,
+        ) from exc
+    if not isinstance(data, dict):
+        raise ErrorGoogleDrive(
+            f"Respuesta JSON inesperada desde {contexto} (HTTP {resp.status_code}).",
+            status_code=resp.status_code,
+        )
+    return data
+
+
+def _parse_range_fin(range_header: Optional[str]) -> Optional[int]:
+    """Extrae el último byte confirmado de ``Range: bytes=0-N``."""
+    if not range_header:
+        return None
+    texto = range_header.strip()
+    if "=" in texto:
+        texto = texto.split("=", 1)[1]
+    if "-" not in texto:
+        return None
+    _, fin_str = texto.rsplit("-", 1)
+    if fin_str.strip().isdigit():
+        return int(fin_str.strip())
+    return None
+
+
 def _crear_cliente(transport: Optional[httpx.BaseTransport] = None) -> httpx.Client:
     return httpx.Client(timeout=DEFAULT_TIMEOUT, transport=transport, follow_redirects=False)
 
@@ -86,6 +117,7 @@ def _request_con_reintento(
     method: str,
     url: str,
     max_reintentos: int = 3,
+    reintentar_read_timeout: bool = True,
     **kwargs,
 ) -> httpx.Response:
     ultimo_error: Optional[Exception] = None
@@ -100,6 +132,11 @@ def _request_con_reintento(
                 time.sleep(espera)
                 continue
             return resp
+        except httpx.ReadTimeout as exc:
+            ultimo_error = exc
+            if not reintentar_read_timeout or intento >= max_reintentos:
+                raise ErrorGoogleDrive(f"Tiempo de espera agotado al conectar con Google Drive: {exc}") from exc
+            time.sleep(min(8.0, float(2 ** intento)))
         except httpx.TransportError as exc:
             ultimo_error = exc
             if intento < max_reintentos:
@@ -121,6 +158,7 @@ def intercambiar_codigo_oauth(
             client,
             "POST",
             GOOGLE_TOKEN_URL,
+            reintentar_read_timeout=False,
             data={
                 "code": code.strip(),
                 "client_id": client_id.strip(),
@@ -135,7 +173,7 @@ def intercambiar_codigo_oauth(
             f"No se pudo completar la autorización con Google: {detalle}",
             status_code=resp.status_code,
         )
-    datos = resp.json()
+    datos = _parse_json_seguro(resp, "Google OAuth")
     if not datos.get("access_token"):
         raise ErrorGoogleDrive("Google no devolvió un access_token válido.")
     return datos
@@ -161,7 +199,10 @@ def refrescar_access_token(
         )
     if resp.status_code >= 400:
         detalle = _extraer_error_google(resp)
-        revocado = "invalid_grant" in detalle.lower() or resp.status_code in (400, 401)
+        detalle_low = detalle.lower()
+        # Solo marcar como revocado cuando Google confirma explícitamente invalid_grant
+        # (evita desconectar Drive ante errores de configuración como invalid_client o 400 transitorios).
+        revocado = "invalid_grant" in detalle_low
         msg = (
             "La autorización de Google Drive caducó o fue revocada. "
             "Vuelve a pulsar 'Conectar con Google Drive' para renovarla."
@@ -169,7 +210,7 @@ def refrescar_access_token(
             else f"No se pudo renovar el token de Google Drive: {detalle}"
         )
         raise ErrorGoogleDrive(msg, status_code=resp.status_code, revocado=revocado)
-    datos = resp.json()
+    datos = _parse_json_seguro(resp, "Google OAuth")
     if not datos.get("access_token"):
         raise ErrorGoogleDrive("Respuesta inválida al renovar el token de Google Drive.")
     return datos
@@ -191,7 +232,11 @@ class GoogleDriveClient:
         self.client_secret = client_secret.strip()
         self.refresh_token = refresh_token.strip()
         self._access_token = access_token
-        self._expires_at = (time.monotonic() + max(0, int(expires_in) - 60)) if access_token else 0.0
+        try:
+            exp_val = int(expires_in or 0)
+        except (TypeError, ValueError):
+            exp_val = 0
+        self._expires_at = (time.monotonic() + max(0, exp_val - 60)) if access_token else 0.0
         self._transport = transport
         self._client = _crear_cliente(transport)
 
@@ -215,7 +260,12 @@ class GoogleDriveClient:
             transport=self._transport,
         )
         self._access_token = datos["access_token"]
-        self._expires_at = time.monotonic() + max(60, int(datos.get("expires_in", 3600)) - 60)
+        raw_exp = datos.get("expires_in")
+        try:
+            exp_secs = int(raw_exp) if raw_exp is not None else 3600
+        except (TypeError, ValueError):
+            exp_secs = 3600
+        self._expires_at = time.monotonic() + max(60, exp_secs - 60)
         return self._access_token
 
     def _headers_auth(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -227,11 +277,26 @@ class GoogleDriveClient:
     def _api_request(self, method: str, url: str, **kwargs) -> httpx.Response:
         extra_headers = kwargs.pop("headers", None)
         headers = self._headers_auth(extra_headers)
-        resp = _request_con_reintento(self._client, method, url, headers=headers, **kwargs)
+        reintentar_rt = kwargs.pop("reintentar_read_timeout", method.upper() != "POST")
+        resp = _request_con_reintento(
+            self._client,
+            method,
+            url,
+            headers=headers,
+            reintentar_read_timeout=reintentar_rt,
+            **kwargs,
+        )
         if resp.status_code == 401:
             self.obtener_access_token(forzar=True)
             headers = self._headers_auth(extra_headers)
-            resp = _request_con_reintento(self._client, method, url, headers=headers, **kwargs)
+            resp = _request_con_reintento(
+                self._client,
+                method,
+                url,
+                headers=headers,
+                reintentar_read_timeout=reintentar_rt,
+                **kwargs,
+            )
         if resp.status_code >= 400:
             detalle = _extraer_error_google(resp)
             raise ErrorGoogleDrive(
@@ -246,7 +311,7 @@ class GoogleDriveClient:
             f"{GOOGLE_DRIVE_API_BASE}/about",
             params={"fields": "user(emailAddress,displayName),storageQuota(limit,usage,usageInDrive)"},
         )
-        data = resp.json()
+        data = _parse_json_seguro(resp, "Google Drive about")
         user = data.get("user") or {}
         quota = data.get("storageQuota") or {}
         limit_raw = quota.get("limit")
@@ -273,7 +338,7 @@ class GoogleDriveClient:
                 f"{GOOGLE_DRIVE_API_BASE}/files/{urllib.parse.quote(folder_id, safe='')}",
                 params={"fields": "id,name,mimeType,trashed"},
             )
-            data = resp.json()
+            data = _parse_json_seguro(resp, "Google Drive folder check")
             return (
                 data.get("mimeType") == FOLDER_MIME_TYPE
                 and not bool(data.get("trashed", False))
@@ -304,7 +369,7 @@ class GoogleDriveClient:
                 "pageSize": 5,
             },
         )
-        archivos = resp.json().get("files") or []
+        archivos = _parse_json_seguro(resp, "Google Drive list folders").get("files") or []
         if archivos:
             return str(archivos[0]["id"])
 
@@ -316,8 +381,9 @@ class GoogleDriveClient:
             f"{GOOGLE_DRIVE_API_BASE}/files",
             params={"fields": "id,name"},
             json=body,
+            reintentar_read_timeout=False,
         )
-        return str(creada.json()["id"])
+        return str(_parse_json_seguro(creada, "Google Drive create folder")["id"])
 
     def listar_archivos_carpeta(self, folder_id: str, prefijo: Optional[str] = None) -> List[dict]:
         filtros = [
@@ -340,7 +406,7 @@ class GoogleDriveClient:
             if page_token:
                 params["pageToken"] = page_token
             resp = self._api_request("GET", f"{GOOGLE_DRIVE_API_BASE}/files", params=params)
-            data = resp.json()
+            data = _parse_json_seguro(resp, "Google Drive list files")
             archivos.extend(data.get("files") or [])
             page_token = data.get("nextPageToken")
             if not page_token:
@@ -426,8 +492,32 @@ class GoogleDriveClient:
             params={"uploadType": "multipart", "fields": "id,name,size,webViewLink"},
             headers={"Content-Type": f"multipart/related; boundary={boundary}"},
             content=cuerpo,
+            reintentar_read_timeout=bool(existing_file_id),
         )
-        return resp.json()
+        return _parse_json_seguro(resp, "Google Drive multipart upload")
+
+    def _consultar_progreso_resumable(self, session_uri: str, tamano: int) -> tuple[Optional[dict], int]:
+        """Consulta el progreso real en Google Drive tras un corte o error 5xx."""
+        resp = _request_con_reintento(
+            self._client,
+            "PUT",
+            session_uri,
+            max_reintentos=2,
+            headers={
+                "Content-Length": "0",
+                "Content-Range": f"bytes */{tamano}",
+            },
+        )
+        if resp.status_code in (200, 201):
+            return _parse_json_seguro(resp, "Google Drive resumable status"), tamano
+        if resp.status_code == 308:
+            ultimo = _parse_range_fin(resp.headers.get("Range") or resp.headers.get("range"))
+            return None, (ultimo + 1) if ultimo is not None else 0
+        detalle = _extraer_error_google(resp)
+        raise ErrorGoogleDrive(
+            f"No se pudo consultar el estado de subida resumable ({resp.status_code}): {detalle}",
+            status_code=resp.status_code,
+        )
 
     def _subir_resumable(
         self,
@@ -460,36 +550,69 @@ class GoogleDriveClient:
                 "X-Upload-Content-Length": str(tamano),
             },
             json=metadata,
+            reintentar_read_timeout=False,
         )
         session_uri = init_resp.headers.get("Location") or init_resp.headers.get("location")
         if not session_uri:
             raise ErrorGoogleDrive("Google Drive no devolvió la URL de sesión resumable (Location).")
 
         offset = 0
+        reintentos_bloque = 0
+        max_reintentos_bloque = 3
         with open(archivo, "rb") as f:
             while offset < tamano:
                 if cancel_check and cancel_check():
                     raise ErrorGoogleDrive("Subida cancelada por el administrador.")
+                f.seek(offset)
                 chunk = f.read(RESUMABLE_CHUNK_BYTES)
                 if not chunk:
                     break
                 fin = offset + len(chunk) - 1
-                resp = _request_con_reintento(
-                    self._client,
-                    "PUT",
-                    session_uri,
-                    headers={
-                        "Content-Type": mime_type,
-                        "Content-Length": str(len(chunk)),
-                        "Content-Range": f"bytes {offset}-{fin}/{tamano}",
-                    },
-                    content=chunk,
-                )
-                if resp.status_code in (200, 201):
-                    return resp.json()
-                if resp.status_code == 308:
-                    offset += len(chunk)
+                try:
+                    resp = self._client.request(
+                        "PUT",
+                        session_uri,
+                        headers={
+                            "Content-Type": mime_type,
+                            "Content-Length": str(len(chunk)),
+                            "Content-Range": f"bytes {offset}-{fin}/{tamano}",
+                        },
+                        content=chunk,
+                    )
+                except httpx.TransportError as exc:
+                    if reintentos_bloque >= max_reintentos_bloque:
+                        raise ErrorGoogleDrive(f"Error de red subiendo bloque a Google Drive: {exc}") from exc
+                    reintentos_bloque += 1
+                    time.sleep(min(8.0, float(2 ** (reintentos_bloque - 1))))
+                    completado, nuevo_offset = self._consultar_progreso_resumable(session_uri, tamano)
+                    if completado is not None:
+                        return completado
+                    offset = max(0, min(nuevo_offset, tamano))
                     continue
+
+                if resp.status_code in (200, 201):
+                    return _parse_json_seguro(resp, "Google Drive resumable upload")
+                if resp.status_code == 308:
+                    reintentos_bloque = 0
+                    ultimo = _parse_range_fin(resp.headers.get("Range") or resp.headers.get("range"))
+                    if ultimo is not None:
+                        offset = ultimo + 1
+                    else:
+                        offset += len(chunk)
+                    continue
+                if resp.status_code in RETRIABLE_STATUS and reintentos_bloque < max_reintentos_bloque:
+                    reintentos_bloque += 1
+                    espera = min(8.0, float(2 ** (reintentos_bloque - 1)))
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after and retry_after.isdigit():
+                        espera = min(15.0, float(retry_after))
+                    time.sleep(espera)
+                    completado, nuevo_offset = self._consultar_progreso_resumable(session_uri, tamano)
+                    if completado is not None:
+                        return completado
+                    offset = max(0, min(nuevo_offset, tamano))
+                    continue
+
                 detalle = _extraer_error_google(resp)
                 raise ErrorGoogleDrive(
                     f"Error subiendo bloque a Google Drive ({resp.status_code}): {detalle}",

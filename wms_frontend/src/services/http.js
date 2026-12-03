@@ -50,6 +50,13 @@ function aplicarInterceptoresAInstancia(instancia, { getAuth, onErrorToast }) {
           }
           return instancia.request(config)
         }
+        if (auth.motivoBloqueo) {
+          if (!config.silencioso && !error?._toastMostrado) {
+            error._toastMostrado = true
+            onErrorToast?.(auth.motivoBloqueo)
+          }
+          return Promise.reject(error)
+        }
       }
 
       const detail = String(error?.response?.data?.detail || '')

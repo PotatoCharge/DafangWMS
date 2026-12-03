@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import hmac
 import json
 import math
 import os
+import re
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +45,8 @@ TABLAS_EXCLUIDAS_DUMP = frozenset({
 })
 
 MANIFEST_PREFIX = "-- DAFANG_WMS_MANIFEST:"
+_MANIFEST_PREFIX_BYTES = MANIFEST_PREFIX.encode("utf-8")
+_RE_SHA256_HEX = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class ErrorRespaldoBD(Exception):
@@ -52,6 +56,42 @@ class ErrorRespaldoBD(Exception):
 def _quote_ident(nombre: str) -> str:
     limpio = str(nombre).replace('"', '""')
     return f'"{limpio}"'
+
+
+def _formatear_texto_sql(texto: str, dialect: str) -> str:
+    """Escapa cadenas SQL sin emitir saltos de línea literales que puedan interferir con el manifiesto."""
+    limpio = texto.replace("\x00", "")
+    if "\n" not in limpio and "\r" not in limpio:
+        return "'" + limpio.replace("'", "''") + "'"
+
+    if dialect == "postgresql":
+        escapado = (
+            limpio.replace("\\", "\\\\")
+            .replace("'", "''")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+        )
+        return f"E'{escapado}'"
+
+    # SQLite: concatenación segura con char(10)/char(13), libre de colisiones
+    partes: List[str] = []
+    acum: List[str] = []
+    for ch in limpio:
+        if ch == "\n":
+            if acum:
+                partes.append("'" + "".join(acum).replace("'", "''") + "'")
+                acum.clear()
+            partes.append("char(10)")
+        elif ch == "\r":
+            if acum:
+                partes.append("'" + "".join(acum).replace("'", "''") + "'")
+                acum.clear()
+            partes.append("char(13)")
+        else:
+            acum.append(ch)
+    if acum:
+        partes.append("'" + "".join(acum).replace("'", "''") + "'")
+    return "(" + " || ".join(partes) + ")"
 
 
 def formatear_literal_sql(valor: Any, dialect: str = "postgresql") -> str:
@@ -78,14 +118,13 @@ def formatear_literal_sql(valor: Any, dialect: str = "postgresql") -> str:
     if isinstance(valor, (bytes, bytearray, memoryview)):
         hex_data = bytes(valor).hex()
         if dialect == "postgresql":
-            return f"'\\\\x{hex_data}'::bytea"
+            return f"'\\x{hex_data}'::bytea"
         return f"X'{hex_data}'"
     if isinstance(valor, (dict, list)):
         texto = json.dumps(valor, ensure_ascii=False)
-        return "'" + texto.replace("\x00", "").replace("'", "''") + "'"
+        return _formatear_texto_sql(texto, dialect)
 
-    texto = str(valor).replace("\x00", "")
-    return "'" + texto.replace("'", "''") + "'"
+    return _formatear_texto_sql(str(valor), dialect)
 
 
 def _obtener_tablas_ordenadas(conn) -> List[str]:
@@ -212,7 +251,14 @@ def generar_respaldo_bd_sql_gz(destino_path: Path, engine: Engine) -> dict:
                             order_clause = " ORDER BY " + ", ".join(_quote_ident(c) for c in pk_cols)
 
                         query = text(f"SELECT {cols_sql} FROM {_quote_ident(tabla)}{order_clause}")
-                        result = conn.execute(query)
+                        if dialect == "postgresql":
+                            # Cursor server-side para no cargar toda la tabla en RAM (MemoryMax=700M)
+                            result = conn.execution_options(
+                                stream_results=True,
+                                max_row_buffer=BATCH_READ_SIZE,
+                            ).execute(query)
+                        else:
+                            result = conn.execute(query)
 
                         escribir(f"-- Tabla: {tabla}\n")
                         conteo_tabla = 0
@@ -225,18 +271,21 @@ def generar_respaldo_bd_sql_gz(destino_path: Path, engine: Engine) -> dict:
                             escribir(f"INSERT INTO {_quote_ident(tabla)} ({cols_sql}) VALUES\n{valores_unidos};\n")
                             buffer_valores.clear()
 
-                        while True:
-                            lote = result.fetchmany(BATCH_READ_SIZE)
-                            if not lote:
-                                break
-                            for fila in lote:
-                                literales = ", ".join(
-                                    formatear_literal_sql(v, dialect=dialect) for v in fila
-                                )
-                                buffer_valores.append(f"  ({literales})")
-                                conteo_tabla += 1
-                                if len(buffer_valores) >= INSERT_GROUP_SIZE:
-                                    vaciar_buffer()
+                        try:
+                            while True:
+                                lote = result.fetchmany(BATCH_READ_SIZE)
+                                if not lote:
+                                    break
+                                for fila in lote:
+                                    literales = ", ".join(
+                                        formatear_literal_sql(v, dialect=dialect) for v in fila
+                                    )
+                                    buffer_valores.append(f"  ({literales})")
+                                    conteo_tabla += 1
+                                    if len(buffer_valores) >= INSERT_GROUP_SIZE:
+                                        vaciar_buffer()
+                        finally:
+                            result.close()
 
                         vaciar_buffer()
                         escribir(f"-- Fin tabla {tabla} ({conteo_tabla} filas)\n\n")
@@ -318,44 +367,66 @@ def calcular_sha256_archivo(ruta: Path) -> str:
 
 
 def verificar_respaldo_sql_gz(ruta: Path) -> dict:
-    """Verifica integridad gzip, extrae el manifiesto y valida el SHA-256 interno del SQL."""
+    """Verifica integridad gzip, extrae el manifiesto final y valida el SHA-256 interno (fail-closed)."""
     archivo = Path(ruta)
     if not archivo.is_file():
         raise ErrorRespaldoBD(f"Archivo de respaldo no encontrado: {archivo}")
 
     hasher = hashlib.sha256()
     manifest: Optional[dict] = None
+    manifest_linea: Optional[bytes] = None
+    prev_line: Optional[bytes] = None
     lineas = 0
 
     try:
         with gzip.open(archivo, "rb") as gz:
             for linea_bytes in gz:
                 lineas += 1
-                if linea_bytes.startswith(MANIFEST_PREFIX.encode("utf-8")):
+                if manifest_linea is not None:
+                    # Solo se permiten espacios/saltos en blanco tras el manifiesto;
+                    # cualquier otro contenido (p. ej. SQL inyectado) invalida el archivo.
+                    if linea_bytes.strip():
+                        raise ErrorRespaldoBD(
+                            "Error de integridad: se detectó contenido no autorizado después del manifiesto."
+                        )
+                    continue
+
+                if linea_bytes.startswith(_MANIFEST_PREFIX_BYTES):
                     texto = linea_bytes.decode("utf-8", errors="strict")
                     raw_json = texto[len(MANIFEST_PREFIX):].strip()
-                    manifest = json.loads(raw_json)
+                    candidato = json.loads(raw_json)
+                    if not isinstance(candidato, dict):
+                        raise ErrorRespaldoBD("El manifiesto del respaldo no es un objeto JSON válido.")
+                    # El salto de línea separador ('\n') anterior al manifiesto se escribió fuera del hash
+                    if prev_line is not None and prev_line != b"\n":
+                        hasher.update(prev_line)
+                    prev_line = None
+                    manifest = candidato
+                    manifest_linea = linea_bytes
                     continue
-                if manifest is None:
-                    # La línea en blanco justo antes del manifiesto se agregó después del hash
-                    # solo si viene precediendo a MANIFEST_PREFIX; la manejamos abajo.
-                    hasher.update(linea_bytes)
+
+                if prev_line is not None:
+                    hasher.update(prev_line)
+                prev_line = linea_bytes
+    except ErrorRespaldoBD:
+        raise
     except (OSError, gzip.BadGzipFile, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ErrorRespaldoBD(f"El archivo de respaldo está corrupto o no es válido: {exc}") from exc
 
     if not manifest:
         raise ErrorRespaldoBD("El archivo no contiene un manifiesto válido de Dafang WMS.")
 
-    # Nota: el generador escribe un '\n' justo antes de MANIFEST_PREFIX que quedó fuera de sha256_sql.
-    # Validamos recalculando de manera exacta si la última línea previa al manifiesto fue '\n'.
     sha_esperado = manifest.get("sha256_sql")
-    sha_valido = False
-    if sha_esperado:
-        sha_valido = _verificar_sha_sql_exacto(archivo, sha_esperado)
-        if not sha_valido:
-            raise ErrorRespaldoBD(
-                "Error de integridad: el hash SHA-256 interno del volcado SQL no coincide con el manifiesto."
-            )
+    if not isinstance(sha_esperado, str) or not _RE_SHA256_HEX.match(sha_esperado.strip()):
+        raise ErrorRespaldoBD(
+            "Error de integridad: el manifiesto no contiene un hash SHA-256 interno válido."
+        )
+
+    sha_calculado = hasher.hexdigest()
+    if not hmac.compare_digest(sha_calculado, sha_esperado.strip().lower()):
+        raise ErrorRespaldoBD(
+            "Error de integridad: el hash SHA-256 interno del volcado SQL no coincide con el manifiesto."
+        )
 
     return {
         "valido": True,
@@ -363,36 +434,51 @@ def verificar_respaldo_sql_gz(ruta: Path) -> dict:
         "tamano_bytes": archivo.stat().st_size,
         "sha256_archivo": calcular_sha256_archivo(archivo),
         "lineas_sql": lineas,
-        "sha_interno_verificado": sha_valido,
+        "sha_interno_verificado": True,
         "manifest": manifest,
     }
 
 
 def _verificar_sha_sql_exacto(archivo: Path, sha_esperado: str) -> bool:
     """Comprueba el hash del cuerpo SQL exacto previo al bloque del manifiesto."""
+    if not isinstance(sha_esperado, str) or not _RE_SHA256_HEX.match(sha_esperado.strip()):
+        return False
     hasher = hashlib.sha256()
     prev_line: Optional[bytes] = None
+    manifest_visto = False
     with gzip.open(archivo, "rb") as gz:
         for linea_bytes in gz:
-            if linea_bytes.startswith(MANIFEST_PREFIX.encode("utf-8")):
-                # El salto de línea separador ('\n') anterior al manifiesto se escribió fuera del hash
+            if manifest_visto:
+                if linea_bytes.strip():
+                    return False
+                continue
+            if linea_bytes.startswith(_MANIFEST_PREFIX_BYTES):
                 if prev_line is not None and prev_line != b"\n":
                     hasher.update(prev_line)
-                break
+                manifest_visto = True
+                continue
             if prev_line is not None:
                 hasher.update(prev_line)
             prev_line = linea_bytes
-    return hasher.hexdigest() == sha_esperado
+    if not manifest_visto:
+        return False
+    return hmac.compare_digest(hasher.hexdigest(), sha_esperado.strip().lower())
 
 
 def iterar_sentencias_sql(lineas: Iterable[str]) -> Iterator[str]:
-    """Separa sentencias SQL terminadas en ``;`` respetando literales entre comillas y comentarios."""
+    """Separa sentencias SQL terminadas en ``;`` respetando literales entre comillas y comentarios.
+
+    Se detiene de forma estricta al encontrar la línea ``-- DAFANG_WMS_MANIFEST:`` para no
+    ejecutar jamás ningún contenido posterior al manifiesto.
+    """
     buffer: List[str] = []
     en_comilla_simple = False
     en_comilla_doble = False
 
     for linea in lineas:
         if not en_comilla_simple and not en_comilla_doble:
+            if linea.startswith(MANIFEST_PREFIX):
+                break
             stripped = linea.lstrip()
             if stripped.startswith("--"):
                 continue
@@ -485,7 +571,7 @@ def restaurar_respaldo_sql_gz(
             # SQLite maneja PRAGMA foreign_keys fuera de la transacción explícita.
             cursor.execute("PRAGMA foreign_keys = OFF")
 
-        with gzip.open(ruta, "rt", encoding="utf-8") as gz:
+        with gzip.open(ruta, "rt", encoding="utf-8", newline="") as gz:
             for stmt in iterar_sentencias_sql(gz):
                 upper = stmt.strip().upper()
                 if upper in {"BEGIN", "COMMIT", "PRAGMA FOREIGN_KEYS = OFF", "PRAGMA FOREIGN_KEYS = ON"}:

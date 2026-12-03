@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from uuid import uuid4
 
 from sqlalchemy import String, and_, cast, func, or_, text
 from sqlalchemy.orm import Session, selectinload
@@ -886,16 +887,6 @@ def guardar_firma_legacy(
         if desp_target_orm is not None:
             bases_a_archivar.extend(f"{v}__d{desp_target_orm.id}".lower() for v in variantes)
 
-    try:
-        for entry in list(os.scandir(carpeta_cliente)):
-            if not entry.is_file():
-                continue
-            stem, e_ext = os.path.splitext(entry.name)
-            if e_ext.lower() in EXTENSIONES_IMAGEN and stem.lower() in bases_a_archivar:
-                _archivar_foto_existente(Path(entry.path), cliente, dir_firmas)
-    except OSError:
-        pass
-
     nombre_archivo = f"{base_foto}{ext}"
     if "/" in nombre_archivo or "\\" in nombre_archivo:
         raise ValueError("El número de factura no es válido para el nombre de archivo.")
@@ -903,22 +894,55 @@ def guardar_firma_legacy(
         ruta_destino = ruta_bajo(carpeta_cliente, nombre_archivo)
     except RutaNoPermitida as exc:
         raise ValueError("La ruta de destino de la firma no es válida.") from exc
-    with open(ruta_destino, "wb") as f_out:
-        f_out.write(file_bytes)
+
+    # Recolectar firmas anteriores a archivar, validando antes de tocar disco
+    previas_a_archivar: list[Path] = []
+    try:
+        for entry in list(os.scandir(carpeta_cliente)):
+            if not entry.is_file():
+                continue
+            stem, e_ext = os.path.splitext(entry.name)
+            if e_ext.lower() in EXTENSIONES_IMAGEN and stem.lower() in bases_a_archivar:
+                previas_a_archivar.append(Path(entry.path))
+    except OSError:
+        pass
 
     cache_nuevo = IndiceFotosClienteCache(dir_firmas)
     ruta_rel = cache_nuevo.ruta_relativa(cliente, nombre_archivo)
 
-    # Persistir también la ruta de la foto en la tabla principal de PostgreSQL/SQLAlchemy
+    # Persistir primero en BD (con archivo temporal seguro si se sobrescribe el mismo nombre)
+    ruta_tmp = carpeta_cliente / f".tmp_{uuid4().hex[:8]}_{nombre_archivo}"
+    with open(ruta_tmp, "wb") as f_out:
+        f_out.write(file_bytes)
+
     if desp_target_orm is not None:
         desp_target_orm.foto_firma_url = ruta_rel
     if not fac_orm.foto_firma_url or not usar_sufijo_despacho:
         fac_orm.foto_firma_url = ruta_rel
 
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            ruta_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    # Solo tras confirmar el commit en BD: archivar anteriores y mover la firma nueva a su ruta definitiva
+    for previa in previas_a_archivar:
+        if previa.is_file():
+            try:
+                _archivar_foto_existente(previa, cliente, dir_firmas)
+            except OSError:
+                pass
+
+    os.replace(ruta_tmp, ruta_destino)
+    cache_final = IndiceFotosClienteCache(dir_firmas)
     db.refresh(fac_orm)
 
-    return enriquecer_factura_orm(fac_orm, cache_nuevo)
+    return enriquecer_factura_orm(fac_orm, cache_final)
 
 
 def poblar_datos_excel_global_legacy(
@@ -954,10 +978,14 @@ def poblar_datos_excel_global_legacy(
             }
 
         info_fac = datos_por_cliente[cliente_codigo][num_fac]
+        tiene_datos_vivos = any(
+            not str(fid).startswith("legacy_") for fid in info_fac["facturas_ids"]
+        )
         legacy_key = f"legacy_{it['id']}"
         if legacy_key not in info_fac["facturas_ids"]:
             info_fac["facturas_ids"].add(legacy_key)
-            info_fac["Monto Total"] = round(info_fac["Monto Total"] + monto, 2)
+            if not tiene_datos_vivos:
+                info_fac["Monto Total"] = round(info_fac["Monto Total"] + monto, 2)
             for c in contenedores_fac:
                 c_str = str(c)
                 if c_str and c_str not in info_fac["contenedores"]:
@@ -966,10 +994,17 @@ def poblar_datos_excel_global_legacy(
         for f_url in it["fotos_firma"]:
             info_fac["firmas_urls"].add(f_url)
 
+        envios_existentes = {
+            (e.get("fecha"), e.get("cantidad")) for e in info_fac["envios"]
+        }
         for d in it["despachos"]:
+            clave_env = (d["fecha_despacho"] or "S/F", d["cantidad"])
+            if tiene_datos_vivos and clave_env in envios_existentes:
+                continue
+            envios_existentes.add(clave_env)
             info_fac["envios"].append({
-                "fecha": d["fecha_despacho"] or "S/F",
-                "cantidad": d["cantidad"],
+                "fecha": clave_env[0],
+                "cantidad": clave_env[1],
             })
 
 

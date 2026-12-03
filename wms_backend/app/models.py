@@ -47,8 +47,8 @@ class FacturaInventario(Base):
         # archivo puede generar varias facturas en el mismo contenedor.
     )
     id = Column(Integer, primary_key=True, index=True)
-    cliente_id = Column(Integer, ForeignKey("clientes.id"))
-    contenedor_id = Column(Integer, ForeignKey("contenedores.id"))
+    cliente_id = Column(Integer, ForeignKey("clientes.id"), index=True)
+    contenedor_id = Column(Integer, ForeignKey("contenedores.id"), index=True)
     
     numero_factura = Column(String, index=True, nullable=False)
     monto_mercancia = Column(Float, nullable=True)
@@ -82,6 +82,9 @@ class Pago(Base):
     """Legacy: pago atado a una fila de factura (un contenedor). Se conserva por
     compatibilidad; los pagos nuevos se registran en PagoFactura."""
     __tablename__ = "pagos"
+    __table_args__ = (
+        Index("ix_pagos_fk_factura_id", "factura_id"),
+    )
     id = Column(Integer, primary_key=True, index=True)
     factura_id = Column(Integer, ForeignKey("facturas_inventario.id"))
     monto = Column(Float, nullable=False)
@@ -114,7 +117,7 @@ class PagoFactura(Base):
 class ItemFactura(Base):
     __tablename__ = "items_factura"
     id = Column(Integer, primary_key=True, index=True)
-    factura_id = Column(Integer, ForeignKey("facturas_inventario.id"))
+    factura_id = Column(Integer, ForeignKey("facturas_inventario.id"), index=True)
     descripcion_original = Column(String)
     descripcion_traducida = Column(String)
     cantidad = Column(Integer, default=1)
@@ -142,15 +145,18 @@ class DespachoCamion(Base):
     hora = Column(String, nullable=True)
     ruta = Column(String, nullable=True)
     retiro_cliente = Column(Boolean, default=False)
-    chofer_id = Column(Integer, ForeignKey("choferes.id"), nullable=True)
+    chofer_id = Column(Integer, ForeignKey("choferes.id"), nullable=True, index=True)
     chofer = relationship("Chofer", back_populates="despachos")
     detalles = relationship("DetalleDespacho", back_populates="despacho")
 
 class DetalleDespacho(Base):
     __tablename__ = "detalles_despacho"
+    __table_args__ = (
+        UniqueConstraint("despacho_id", "factura_id", name="uq_detalle_despacho_factura"),
+    )
     id = Column(Integer, primary_key=True, index=True)
-    despacho_id = Column(Integer, ForeignKey("despachos_camion.id"))
-    factura_id = Column(Integer, ForeignKey("facturas_inventario.id"))
+    despacho_id = Column(Integer, ForeignKey("despachos_camion.id"), index=True)
+    factura_id = Column(Integer, ForeignKey("facturas_inventario.id"), index=True)
     cajas_enviadas = Column(Integer, nullable=False)
     foto_firma_url = Column(String, nullable=True) 
     despacho = relationship("DespachoCamion", back_populates="detalles")
@@ -180,6 +186,7 @@ class Usuario(Base):
     permisos = Column(Text, nullable=True, default="{}")
     activo = Column(Boolean, default=True)
     exceptuar_horario = Column(Boolean, default=False, nullable=False, server_default=false())
+    token_version = Column(Integer, default=0, nullable=False, server_default="0")
 
 
 class ConfiguracionHorarioVisores(Base):
@@ -198,7 +205,7 @@ class PaqueteImportado(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     import_hash = Column(String, nullable=False, index=True)
-    contenedor_id = Column(Integer, ForeignKey("contenedores.id", ondelete="CASCADE"), nullable=False)
+    contenedor_id = Column(Integer, ForeignKey("contenedores.id", ondelete="CASCADE"), nullable=False, index=True)
     fecha_importacion = Column(DateTime, default=utcnow)
 
     contenedor = relationship("Contenedor", back_populates="paquetes")

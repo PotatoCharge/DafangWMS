@@ -338,7 +338,7 @@ async function guardarNuevo() {
   if (guardandoNuevo.value) return
   guardandoNuevo.value = true
   try {
-    const numero = formNuevo.value.numero_interno.trim()
+    const numero = formNuevo.value.numero_interno.trim().toUpperCase()
     await contenedoresService.crear({
       numero_interno: numero,
       serial: formNuevo.value.serial.trim() || null,
@@ -372,7 +372,7 @@ async function guardarEdicion() {
   if (guardandoEdicion.value) return
   guardandoEdicion.value = true
   try {
-    const nuevoNum = datosEdicion.value.numero_interno.trim()
+    const nuevoNum = datosEdicion.value.numero_interno.trim().toUpperCase()
     await contenedoresService.actualizar(datosEdicion.value.id, {
       numero_interno: nuevoNum,
       serial: datosEdicion.value.serial.trim() || null,

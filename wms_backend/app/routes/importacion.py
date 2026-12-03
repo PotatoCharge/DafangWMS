@@ -1,5 +1,7 @@
+import asyncio
 import io
 import json
+import math
 import os
 import zipfile
 from pathlib import Path
@@ -21,19 +23,140 @@ from app.models import (
 from app.rutas_seguras import (
     EXTENSIONES_IMAGEN_PERMITIDAS,
     RutaNoPermitida,
+    borrar_imagen_segura,
     ruta_bajo,
     ruta_bajo_prefijo,
     ruta_de_huerfana,
     validar_bytes_imagen,
 )
 from app.services.recalcular import recalcular_estado_factura
-from app.utils import guardar_uploadfile
+from app.utils import guardar_uploadfile, leer_upload_con_limite
 
 router = APIRouter(prefix="/api/inventario", tags=["Importación"])
 
+MAX_ZIP_BYTES = 100 * 1024 * 1024            # 100 MB comprimidos
+MAX_ZIP_ENTRIES = 5000                       # Máximo de archivos dentro del ZIP
+MAX_ZIP_UNCOMPRESSED_BYTES = 300 * 1024 * 1024  # 300 MB descomprimidos totales
+MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024       # 20 MB por entrada individual
+MAX_ZIP_COMPRESSION_RATIO = 100.0            # Ratio máximo para entradas > 1 MB
+_UMBRAL_RATIO_BYTES = 1024 * 1024
+
+
+def _leer_miembro_zip_acotado(z: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """Lee una entrada del ZIP garantizando que el flujo real nunca exceda ``max_bytes``."""
+    with z.open(info, "r") as stream:
+        datos = stream.read(max_bytes + 1)
+    if len(datos) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail="Una entrada del paquete ZIP excede el tamaño máximo permitido.",
+        )
+    return datos
+
+
+def _validar_limites_zip(z: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
+    """Protege contra bombas ZIP validando conteo, tamaño y ratio antes de descomprimir."""
+    infos = z.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise HTTPException(
+            status_code=413,
+            detail="El archivo ZIP contiene demasiadas entradas.",
+        )
+    total_descomprimido = 0
+    mapa: dict[str, zipfile.ZipInfo] = {}
+    for info in infos:
+        if info.is_dir():
+            continue
+        if info.file_size > MAX_ZIP_ENTRY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Una entrada del archivo ZIP supera el tamaño máximo permitido.",
+            )
+        total_descomprimido += info.file_size
+        if total_descomprimido > MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="El tamaño descomprimido del paquete ZIP excede el límite permitido.",
+            )
+        if info.file_size > _UMBRAL_RATIO_BYTES:
+            if info.compress_size <= 0 or (info.file_size / info.compress_size) > MAX_ZIP_COMPRESSION_RATIO:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Ratio de compresión sospechoso detectado en el paquete ZIP.",
+                )
+        mapa[info.filename.lstrip("/")] = info
+    return mapa
+
+
+def _parsear_y_validar_zip(zip_bytes: bytes) -> tuple[dict, list[tuple[Path, bytes]]]:
+    """Valida el ZIP, su manifiesto y los magic bytes de las imágenes en un hilo worker."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="El archivo subido no es un ZIP válido.") from exc
+
+    with z:
+        infos_por_norm = _validar_limites_zip(z)
+        nombres_zip = z.namelist()
+        if "manifest.json" not in infos_por_norm:
+            raise HTTPException(status_code=400, detail="El archivo ZIP no contiene un 'manifest.json' válido.")
+
+        manifest_bytes = _leer_miembro_zip_acotado(z, infos_por_norm["manifest.json"], MAX_ZIP_ENTRY_BYTES)
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="El archivo 'manifest.json' está corrupto o no es JSON UTF-8 válido.") from exc
+
+        rutas_declaradas = _validar_rutas_manifest(manifest, set(infos_por_norm.keys()))
+
+        # Validar todas las entradas bajo static/images/ antes de extraer nada
+        for member in nombres_zip:
+            if member.startswith("static/images/") and not member.endswith("/"):
+                relativo = member[len("static/images/"):]
+                try:
+                    ruta_check = ruta_bajo(BASE_IMAGENES, relativo)
+                except RutaNoPermitida as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Path traversal detectado en el archivo ZIP.",
+                    ) from exc
+                if ruta_check.suffix.lower() not in EXTENSIONES_IMAGEN_PERMITIDAS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El archivo ZIP contiene formatos de archivo no permitidos.",
+                    )
+
+        archivos_por_extraer: list[tuple[Path, bytes]] = []
+        total_real = 0
+        for ruta_norm in sorted(rutas_declaradas):
+            info = infos_por_norm[ruta_norm]
+            relativo = ruta_norm[len("static/images/"):]
+            try:
+                ruta_destino = ruta_bajo(BASE_IMAGENES, relativo)
+            except RutaNoPermitida as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Path traversal detectado en el archivo ZIP.",
+                ) from exc
+            contenido_img = _leer_miembro_zip_acotado(z, info, MAX_ZIP_ENTRY_BYTES)
+            total_real += len(contenido_img)
+            if total_real > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="El contenido descomprimido del paquete ZIP excede el límite permitido.",
+                )
+            if not validar_bytes_imagen(contenido_img, ruta_destino.suffix.lower()):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El paquete contiene una imagen inválida o corrupta.",
+                )
+            archivos_por_extraer.append((ruta_destino, contenido_img))
+
+    return manifest, archivos_por_extraer
+
 
 def _huella_items(items: list[dict]) -> tuple:
-    return tuple(sorted((it.get("descripcion_original") or "", it.get("cantidad", 0), it.get("medida") or "") for it in items))
+    return tuple(sorted((it.get("descripcion_original") or "", safe_int(it.get("cantidad")), it.get("medida") or "") for it in items))
 
 
 def _huella_items_db(items_db) -> tuple:
@@ -132,7 +255,9 @@ def _validar_rutas_manifest(manifest, miembros_zip: Optional[set[str]] = None) -
                 )
             )
 
-        items = fac.get("items") or []
+        items = fac.get("items")
+        if items is None:
+            items = []
         if not isinstance(items, list):
             raise HTTPException(status_code=400, detail="El manifiesto tiene una lista de ítems no válida.")
         for item in items:
@@ -189,252 +314,259 @@ def _recalcular_estado_pago_grupo(db: Session, cliente_id: int, numero_factura: 
         f.estado_pago = estado
 
 
+def safe_float(val) -> float:
+    if val is None or isinstance(val, bool):
+        return 0.0
+    try:
+        s = str(val).strip()
+        if not s:
+            return 0.0
+        num = float(s)
+        if not math.isfinite(num) or num < 0:
+            return 0.0
+        return num
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+
+
+def safe_int(val) -> int:
+    if val is None or isinstance(val, bool):
+        return 0
+    try:
+        s = str(val).strip()
+        if not s:
+            return 0
+        num = float(s)
+        if not math.isfinite(num) or num < 0:
+            return 0
+        return int(num)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
 @router.post("/upload-paquete/")
 async def upload_paquete_preprocesado(
     file: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
-    if not file.filename or not file.filename.lower().endswith(".zip"):
+    if not file or not getattr(file, "filename", None) or not str(file.filename).lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="El archivo debe ser un paquete .zip generado localmente.")
 
     archivos_escritos_nuevos: list[Path] = []
     try:
-        zip_bytes = await file.read()
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as z:
-            nombres_zip = z.namelist()
-            if "manifest.json" not in nombres_zip:
-                raise HTTPException(status_code=400, detail="El archivo ZIP no contiene un 'manifest.json' válido.")
+        zip_bytes = await leer_upload_con_limite(file, MAX_ZIP_BYTES, "El paquete ZIP")
+        manifest, archivos_por_extraer = await asyncio.to_thread(_parsear_y_validar_zip, zip_bytes)
 
-            miembros_zip = {m.lstrip("/"): m for m in nombres_zip if not m.endswith("/")}
-            manifest = json.loads(z.read("manifest.json").decode("utf-8"))
-            rutas_declaradas = _validar_rutas_manifest(manifest, set(miembros_zip.keys()))
+        file_hash = manifest.get("import_hash")
+        cont_data = manifest.get("contenedor")
+        if cont_data is None:
+            cont_data = {}
+        if not isinstance(cont_data, dict):
+            raise HTTPException(status_code=400, detail="El paquete tiene datos de contenedor inválidos.")
+        numero_interno = str(cont_data.get("numero_interno") or "").strip().upper()
 
-            # Validar todas las entradas bajo static/images/ antes de escribir nada en disco
-            for member in nombres_zip:
-                if member.startswith("static/images/") and not member.endswith("/"):
-                    relativo = member[len("static/images/"):]
-                    try:
-                        ruta_check = ruta_bajo(BASE_IMAGENES, relativo)
-                    except RutaNoPermitida:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="Path traversal detectado en el archivo ZIP.",
-                        )
-                    if ruta_check.suffix.lower() not in EXTENSIONES_IMAGEN_PERMITIDAS:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="El archivo ZIP contiene formatos de archivo no permitidos.",
-                        )
+        if not numero_interno:
+            raise HTTPException(status_code=400, detail="El paquete no especifica un número de contenedor.")
 
-            file_hash = manifest.get("import_hash")
-            cont_data = manifest.get("contenedor") or {}
-            if not isinstance(cont_data, dict):
-                raise HTTPException(status_code=400, detail="El paquete tiene datos de contenedor inválidos.")
-            numero_interno = str(cont_data.get("numero_interno", "")).strip().upper()
+        # 1. Crear o recuperar el Contenedor
+        contenedor_actual = db.query(Contenedor).filter(Contenedor.numero_interno == numero_interno).first()
+        serial_cont = str(cont_data.get("serial")).strip() if cont_data.get("serial") is not None else None
+        if not contenedor_actual:
+            contenedor_actual = Contenedor(numero_interno=numero_interno, serial=serial_cont or None)
+            db.add(contenedor_actual)
+            db.flush()
+        elif serial_cont and not contenedor_actual.serial:
+            contenedor_actual.serial = serial_cont
 
-            if not numero_interno:
-                raise HTTPException(status_code=400, detail="El paquete no especifica un número de contenedor.")
+        # Verificar idempotencia en la tabla de paquetes importados
+        if file_hash:
+            ya_importado = db.query(PaqueteImportado).filter(
+                PaqueteImportado.import_hash == str(file_hash),
+                PaqueteImportado.contenedor_id == contenedor_actual.id
+            ).first()
+            if ya_importado:
+                return {
+                    "mensaje": "Este paquete ya fue importado previamente en este contenedor.",
+                    "n_interno_contenedor": numero_interno,
+                    "numero_interno": numero_interno,
+                    "facturas_procesadas": 0,
+                    "articulos_procesados": 0,
+                    "clientes_creados": 0,
+                    "duplicados_saltados": 1
+                }
 
-            # 1. Crear o recuperar el Contenedor
-            contenedor_actual = db.query(Contenedor).filter(Contenedor.numero_interno == numero_interno).first()
-            if not contenedor_actual:
-                contenedor_actual = Contenedor(numero_interno=numero_interno, serial=cont_data.get("serial"))
-                db.add(contenedor_actual)
+        # 2. Insertar Clientes, Facturas, Ítems (con Pesos) y Fotos Huérfanas
+        clientes_creados = 0
+        facturas_procesadas = 0
+        articulos_procesados = 0
+        duplicados_saltados = 0
+        estado_inicial_factura = (
+            "Por Confirmar" if contenedor_actual.estado == "Recibida" else "En Tránsito"
+        )
+
+        facturas_lista = manifest.get("facturas")
+        if facturas_lista is None:
+            facturas_lista = []
+
+        for fac_data in facturas_lista:
+            cli_info = fac_data.get("cliente")
+            if cli_info is None:
+                cli_info = {}
+            if not isinstance(cli_info, dict):
+                raise HTTPException(status_code=400, detail="Una factura del manifiesto tiene datos de cliente inválidos.")
+            cod_cli = str(cli_info.get("codigo") or "DESCONOCIDO").strip() or "DESCONOCIDO"
+            nom_cli = str(cli_info.get("nombre") or f"Cliente {cod_cli}").strip() or f"Cliente {cod_cli}"
+            tel_cli_raw = cli_info.get("telefono")
+            tel_cli = str(tel_cli_raw).strip() if tel_cli_raw is not None and str(tel_cli_raw).strip() else None
+
+            cliente_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
+            if not cliente_db:
+                cliente_db = Cliente(codigo_cliente=cod_cli, nombre=nom_cli, telefono=tel_cli)
+                db.add(cliente_db)
                 db.flush()
-            elif cont_data.get("serial") and not contenedor_actual.serial:
-                contenedor_actual.serial = cont_data.get("serial")
+                clientes_creados += 1
+            elif tel_cli:
+                existentes = set((cliente_db.telefono or "").split(" / ")) - {""}
+                nuevos = set(tel_cli.split(" / "))
+                merged = " / ".join(sorted(existentes | nuevos))
+                if merged and merged != (cliente_db.telefono or ""):
+                    cliente_db.telefono = merged
 
-            # Verificar idempotencia en la NUEVA tabla
-            if file_hash:
-                ya_importado = db.query(PaqueteImportado).filter(
-                    PaqueteImportado.import_hash == file_hash,
-                    PaqueteImportado.contenedor_id == contenedor_actual.id
-                ).first()
-                if ya_importado:
-                    return {
-                        "mensaje": "Este paquete ya fue importado previamente en este contenedor.",
-                        "n_interno_contenedor": numero_interno,
-                        "numero_interno": numero_interno,
-                        "facturas_procesadas": 0,
-                        "articulos_procesados": 0,
-                        "clientes_creados": 0,
-                        "duplicados_saltados": 1
-                    }
+            inv_no_raw = fac_data.get("numero_factura")
+            inv_no = str(inv_no_raw).strip() if inv_no_raw is not None else ""
+            if not inv_no:
+                raise HTTPException(status_code=400, detail="Una factura del manifiesto no tiene número de factura.")
 
-            # 2. Validar magic bytes y preparar extracción exclusiva de rutas declaradas en manifest.json
-            archivos_por_extraer: list[tuple[Path, bytes]] = []
-            for ruta_norm in sorted(rutas_declaradas):
-                member = miembros_zip[ruta_norm]
-                relativo = ruta_norm[len("static/images/"):]
-                try:
-                    ruta_destino = ruta_bajo(BASE_IMAGENES, relativo)
-                except RutaNoPermitida:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Path traversal detectado en el archivo ZIP.",
-                    )
-                contenido_img = z.read(member)
-                if not validar_bytes_imagen(contenido_img, ruta_destino.suffix.lower()):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="El paquete contiene una imagen inválida o corrupta.",
-                    )
-                archivos_por_extraer.append((ruta_destino, contenido_img))
+            items_data = fac_data.get("items") or []
+            nota_paquete_raw = fac_data.get("notas_faltante")
+            nota_paquete = str(nota_paquete_raw) if nota_paquete_raw is not None else None
+            cant_fac = safe_int(fac_data.get("cantidad_esperada"))
+            monto_fac = round(safe_float(fac_data.get("monto_mercancia")), 2)
+            cbm_fac = round(safe_float(fac_data.get("cbm_total")), 4)
 
-            # 3. Insertar Clientes, Facturas, Ítems (con Pesos) y Fotos Huérfanas
-            clientes_creados = 0
-            facturas_procesadas = 0
-            articulos_procesados = 0
-            duplicados_saltados = 0
-            estado_inicial_factura = (
-                "Por Confirmar" if contenedor_actual.estado == "Recibida" else "En Tránsito"
-            )
+            # Buscar por (cliente_id, numero_factura, contenedor_id) para no fusionar clientes distintos
+            factura_ex = db.query(FacturaInventario).filter(
+                FacturaInventario.cliente_id == cliente_db.id,
+                FacturaInventario.numero_factura == inv_no,
+                FacturaInventario.contenedor_id == contenedor_actual.id,
+            ).first()
 
-            for fac_data in (manifest.get("facturas") or []):
-                cli_info = fac_data.get("cliente") or {}
-                cod_cli = str(cli_info.get("codigo") or "DESCONOCIDO").strip()
-                nom_cli = str(cli_info.get("nombre") or f"Cliente {cod_cli}").strip()
-                tel_cli_raw = cli_info.get("telefono")
-                tel_cli = str(tel_cli_raw).strip() if tel_cli_raw is not None and str(tel_cli_raw).strip() else None
-
-                cliente_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
-                if not cliente_db:
-                    cliente_db = Cliente(codigo_cliente=cod_cli, nombre=nom_cli, telefono=tel_cli)
-                    db.add(cliente_db)
-                    db.flush()
-                    clientes_creados += 1
-                elif tel_cli:
-                    existentes = set((cliente_db.telefono or "").split(" / ")) - {""}
-                    nuevos = set(tel_cli.split(" / "))
-                    merged = " / ".join(sorted(existentes | nuevos))
-                    if merged and merged != (cliente_db.telefono or ""):
-                        cliente_db.telefono = merged
-
-                inv_no = str(fac_data["numero_factura"]).strip()
-                items_data = fac_data.get("items") or []
-                nota_paquete = fac_data.get("notas_faltante")
-                cant_fac = int(fac_data.get("cantidad_esperada") or 0)
-                monto_fac = round(float(fac_data.get("monto_mercancia") or 0.0), 2)
-                cbm_fac = round(float(fac_data.get("cbm_total") or 0.0), 4)
-
-                # Buscar por (cliente_id, numero_factura, contenedor_id) para no fusionar clientes distintos
-                factura_ex = db.query(FacturaInventario).filter(
-                    FacturaInventario.cliente_id == cliente_db.id,
-                    FacturaInventario.numero_factura == inv_no,
-                    FacturaInventario.contenedor_id == contenedor_actual.id,
-                ).first()
-
-                if factura_ex:
-                    if items_data and _huella_items(items_data) == _huella_items_db(factura_ex.items):
-                        duplicados_saltados += 1
-                        continue
-                    if (
-                        not items_data
-                        and not factura_ex.items
-                        and int(factura_ex.cantidad_esperada or 0) == cant_fac
-                        and round(float(factura_ex.monto_mercancia or 0.0), 2) == monto_fac
-                        and round(float(factura_ex.cbm_total or 0.0), 4) == cbm_fac
-                    ):
-                        duplicados_saltados += 1
-                        continue
-
-                    factura_ex.cantidad_esperada = (factura_ex.cantidad_esperada or 0) + cant_fac
-                    factura_ex.monto_mercancia = round((factura_ex.monto_mercancia or 0.0) + monto_fac, 2)
-                    factura_ex.cbm_total = round((factura_ex.cbm_total or 0.0) + cbm_fac, 4)
-                    if not factura_ex.foto_factura_url and fac_data.get("foto_factura_url"):
-                        factura_ex.foto_factura_url = fac_data.get("foto_factura_url")
-                    if nota_paquete:
-                        if factura_ex.notas_faltante and nota_paquete not in factura_ex.notas_faltante:
-                            factura_ex.notas_faltante = f"{factura_ex.notas_faltante} | {nota_paquete}"
-                        elif not factura_ex.notas_faltante:
-                            factura_ex.notas_faltante = nota_paquete
-                    target_fac = factura_ex
-                else:
-                    target_fac = FacturaInventario(
-                        cliente_id=cliente_db.id,
-                        contenedor_id=contenedor_actual.id,
-                        numero_factura=inv_no,
-                        monto_mercancia=monto_fac,
-                        cbm_total=cbm_fac,
-                        cantidad_esperada=cant_fac,
-                        estado_llegada=estado_inicial_factura,
-                        foto_factura_url=fac_data.get("foto_factura_url"),
-                        notas_faltante=nota_paquete,
-                    )
-                    db.add(target_fac)
-                    db.flush()
-                    facturas_procesadas += 1
-
-                for it in items_data:
-                    db.add(ItemFactura(
-                        factura_id=target_fac.id,
-                        descripcion_original=it.get("descripcion_original"),
-                        descripcion_traducida=it.get("descripcion_traducida"),
-                        cantidad=int(it.get("cantidad") or 0),
-                        cantidad_recibida=0,
-                        medidas_caja=it.get("medida"),
-                        cbm_caja=float(it.get("cbm") or 0.0),
-                        peso_unitario=float(it.get("peso_unitario") or 0.0),
-                        peso_total=float(it.get("peso_total") or 0.0),
-                        foto_articulo_url=it.get("foto_articulo_url"),
-                    ))
-                    articulos_procesados += 1
-
-                db.flush()
-                if factura_ex is not None:
-                    db.expire(factura_ex, ["items"])
-                    recalcular_estado_factura(factura_ex, db)
-                    _recalcular_estado_pago_grupo(db, cliente_db.id, inv_no)
-
-            huerfanas_existentes = {
-                ruta
-                for (ruta,) in db.query(FotoComprobanteHuerfana.ruta_foto)
-                .filter(FotoComprobanteHuerfana.contenedor_id == contenedor_actual.id)
-                .all()
-            }
-            for h_data in (manifest.get("huerfanas") or []):
-                ruta_h = h_data["ruta_foto"].strip().lstrip("/")
-                if ruta_h in huerfanas_existentes:
+            if factura_ex:
+                if items_data and _huella_items(items_data) == _huella_items_db(factura_ex.items):
+                    duplicados_saltados += 1
                     continue
-                huerfanas_existentes.add(ruta_h)
-                db.add(FotoComprobanteHuerfana(
+                if (
+                    not items_data
+                    and not factura_ex.items
+                    and int(factura_ex.cantidad_esperada or 0) == cant_fac
+                    and round(float(factura_ex.monto_mercancia or 0.0), 2) == monto_fac
+                    and round(float(factura_ex.cbm_total or 0.0), 4) == cbm_fac
+                ):
+                    duplicados_saltados += 1
+                    continue
+
+                factura_ex.cantidad_esperada = (factura_ex.cantidad_esperada or 0) + cant_fac
+                factura_ex.monto_mercancia = round((factura_ex.monto_mercancia or 0.0) + monto_fac, 2)
+                factura_ex.cbm_total = round((factura_ex.cbm_total or 0.0) + cbm_fac, 4)
+                if not factura_ex.foto_factura_url and fac_data.get("foto_factura_url"):
+                    factura_ex.foto_factura_url = fac_data.get("foto_factura_url")
+                if nota_paquete:
+                    if factura_ex.notas_faltante and nota_paquete not in factura_ex.notas_faltante:
+                        factura_ex.notas_faltante = f"{factura_ex.notas_faltante} | {nota_paquete}"
+                    elif not factura_ex.notas_faltante:
+                        factura_ex.notas_faltante = nota_paquete
+                target_fac = factura_ex
+            else:
+                target_fac = FacturaInventario(
+                    cliente_id=cliente_db.id,
                     contenedor_id=contenedor_actual.id,
-                    ruta_foto=ruta_h,
-                    numero_ocr=h_data.get("numero_ocr"),
-                    fila_excel=h_data.get("fila_excel"),
+                    numero_factura=inv_no,
+                    monto_mercancia=monto_fac,
+                    cbm_total=cbm_fac,
+                    cantidad_esperada=cant_fac,
+                    estado_llegada=estado_inicial_factura,
+                    foto_factura_url=fac_data.get("foto_factura_url"),
+                    notas_faltante=nota_paquete,
+                )
+                db.add(target_fac)
+                db.flush()
+                facturas_procesadas += 1
+
+            for it in items_data:
+                db.add(ItemFactura(
+                    factura_id=target_fac.id,
+                    descripcion_original=it.get("descripcion_original"),
+                    descripcion_traducida=it.get("descripcion_traducida"),
+                    cantidad=safe_int(it.get("cantidad")),
+                    cantidad_recibida=0,
+                    medidas_caja=it.get("medida"),
+                    cbm_caja=safe_float(it.get("cbm")),
+                    peso_unitario=safe_float(it.get("peso_unitario")),
+                    peso_total=safe_float(it.get("peso_total")),
+                    foto_articulo_url=it.get("foto_articulo_url"),
                 ))
+                articulos_procesados += 1
 
-            # Registrar el paquete completo como importado
-            if file_hash:
-                db.add(PaqueteImportado(
-                    import_hash=file_hash,
-                    contenedor_id=contenedor_actual.id
-                ))
+            db.flush()
+            if factura_ex is not None:
+                db.expire(factura_ex, ["items"])
+                recalcular_estado_factura(factura_ex, db)
+                _recalcular_estado_pago_grupo(db, cliente_db.id, inv_no)
 
-            # Escribir las imágenes validadas justo antes del commit final
-            for ruta_destino, contenido_img in archivos_por_extraer:
-                existia = ruta_destino.exists()
-                os.makedirs(ruta_destino.parent, exist_ok=True)
-                with open(ruta_destino, "wb") as img_out:
-                    img_out.write(contenido_img)
-                if not existia:
-                    archivos_escritos_nuevos.append(ruta_destino)
+        huerfanas_existentes = {
+            ruta
+            for (ruta,) in db.query(FotoComprobanteHuerfana.ruta_foto)
+            .filter(FotoComprobanteHuerfana.contenedor_id == contenedor_actual.id)
+            .all()
+        }
+        huerfanas_lista = manifest.get("huerfanas")
+        if huerfanas_lista is None:
+            huerfanas_lista = []
+        for h_data in huerfanas_lista:
+            ruta_h = h_data["ruta_foto"].strip().lstrip("/")
+            if ruta_h in huerfanas_existentes:
+                continue
+            huerfanas_existentes.add(ruta_h)
+            fila_raw = h_data.get("fila_excel")
+            fila_val = safe_int(fila_raw) if fila_raw is not None else None
+            db.add(FotoComprobanteHuerfana(
+                contenedor_id=contenedor_actual.id,
+                ruta_foto=ruta_h,
+                numero_ocr=str(h_data.get("numero_ocr")) if h_data.get("numero_ocr") is not None else None,
+                fila_excel=fila_val,
+            ))
 
-            db.commit()
+        # Registrar el paquete completo como importado
+        if file_hash:
+            db.add(PaqueteImportado(
+                import_hash=str(file_hash),
+                contenedor_id=contenedor_actual.id
+            ))
 
-            stats_paquete = manifest.get("stats") or {}
-            return {
-                "mensaje": f"Paquete del contenedor {numero_interno} importado de forma instantánea.",
-                "n_interno_contenedor": numero_interno,
-                "numero_interno": numero_interno,
-                "clientes_creados": clientes_creados,
-                "facturas_procesadas": facturas_procesadas,
-                "articulos_procesados": articulos_procesados,
-                "filas_leidas": stats_paquete.get("filas_leidas", 0),
-                "duplicados_saltados": duplicados_saltados + stats_paquete.get("duplicados_saltados", 0),
-                "errores": stats_paquete.get("errores", []),
-                "warnings": stats_paquete.get("warnings", []),
-            }
+        # Escribir las imágenes validadas justo antes del commit final
+        for ruta_destino, contenido_img in archivos_por_extraer:
+            existia = ruta_destino.exists()
+            os.makedirs(ruta_destino.parent, exist_ok=True)
+            with open(ruta_destino, "wb") as img_out:
+                img_out.write(contenido_img)
+            if not existia:
+                archivos_escritos_nuevos.append(ruta_destino)
+
+        db.commit()
+
+        stats_paquete = manifest.get("stats") if isinstance(manifest.get("stats"), dict) else {}
+        return {
+            "mensaje": f"Paquete del contenedor {numero_interno} importado de forma instantánea.",
+            "n_interno_contenedor": numero_interno,
+            "numero_interno": numero_interno,
+            "clientes_creados": clientes_creados,
+            "facturas_procesadas": facturas_procesadas,
+            "articulos_procesados": articulos_procesados,
+            "filas_leidas": stats_paquete.get("filas_leidas", 0),
+            "duplicados_saltados": duplicados_saltados + stats_paquete.get("duplicados_saltados", 0),
+            "errores": stats_paquete.get("errores", []),
+            "warnings": stats_paquete.get("warnings", []),
+        }
 
     except HTTPException:
         db.rollback()
@@ -465,37 +597,48 @@ async def upload_paquete_preprocesado(
         raise HTTPException(status_code=500, detail="Error interno al importar el paquete ZIP.")
 
 
-def safe_float(val):
-    try:
-        return float(val) if val and str(val).strip() else 0.0
-    except (ValueError, TypeError):
-        return 0.0
-
-
-def safe_int(val):
-    try:
-        return int(float(val)) if val and str(val).strip() else 0
-    except (ValueError, TypeError):
-        return 0
-
-
 @router.post("/factura-manual/")
 async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
     form = await request.form()
     datos_json = form.get("datos")
-    if not datos_json:
+    if not datos_json or not isinstance(datos_json, str):
         raise HTTPException(400, "Faltan datos de la factura")
     try:
         datos = json.loads(datos_json)
     except json.JSONDecodeError:
         raise HTTPException(400, "El formato JSON de los datos es inválido.")
 
-    num_contenedor = str(datos["contenedor"]).strip().upper()
-    factura_info = datos["factura"]
-    num_factura = str(factura_info["numero"]).strip()
-    cliente_info = datos["cliente"]
-    codigo_cliente = str(cliente_info["codigo"]).strip()
+    if not isinstance(datos, dict):
+        raise HTTPException(400, "Los datos de la factura deben ser un objeto JSON válido.")
 
+    num_contenedor = str(datos.get("contenedor") or "").strip().upper()
+    factura_info = datos.get("factura")
+    cliente_info = datos.get("cliente")
+    items_lista = datos.get("items")
+    if items_lista is None:
+        items_lista = []
+
+    if not num_contenedor:
+        raise HTTPException(400, "El número de contenedor es obligatorio.")
+    if not isinstance(factura_info, dict):
+        raise HTTPException(400, "Faltan los datos de la factura.")
+    if not isinstance(cliente_info, dict):
+        raise HTTPException(400, "Faltan los datos del cliente.")
+    if not isinstance(items_lista, list) or any(not isinstance(it, dict) for it in items_lista):
+        raise HTTPException(400, "La lista de artículos es inválida.")
+
+    num_factura = str(factura_info.get("numero") or "").strip()
+    codigo_cliente = str(cliente_info.get("codigo") or "").strip()
+    nombre_cliente = str(cliente_info.get("nombre") or "").strip()
+    if not num_factura:
+        raise HTTPException(400, "El número de factura es obligatorio.")
+    if not codigo_cliente or not nombre_cliente:
+        raise HTTPException(400, "El código y el nombre del cliente son obligatorios.")
+
+    tel_raw = cliente_info.get("telefono")
+    tel_limpio = str(tel_raw).strip() if tel_raw is not None and str(tel_raw).strip() else None
+
+    archivos_subidos: list[str] = []
     try:
         contenedor_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_contenedor).first()
         if not contenedor_db:
@@ -507,16 +650,16 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
         if not cliente_db:
             cliente_db = Cliente(
                 codigo_cliente=codigo_cliente,
-                nombre=cliente_info["nombre"],
-                telefono=cliente_info.get("telefono"),
+                nombre=nombre_cliente,
+                telefono=tel_limpio,
             )
             db.add(cliente_db)
             db.flush()
-        elif cliente_info.get("telefono") and cliente_info["telefono"] not in (cliente_db.telefono or ""):
+        elif tel_limpio and tel_limpio not in (cliente_db.telefono or ""):
             cliente_db.telefono = (
-                f"{cliente_db.telefono} / {cliente_info['telefono']}"
+                f"{cliente_db.telefono} / {tel_limpio}"
                 if cliente_db.telefono
-                else cliente_info["telefono"]
+                else tel_limpio
             )
 
         factura_existente = db.query(FacturaInventario).filter(
@@ -536,9 +679,9 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
             cliente_id=cliente_db.id,
             contenedor_id=contenedor_db.id,
             numero_factura=num_factura,
-            monto_mercancia=safe_float(factura_info.get("monto")),
-            cbm_total=safe_float(factura_info.get("cbm")),
-            cantidad_esperada=sum(safe_int(it.get("cantidad")) for it in datos.get("items", [])),
+            monto_mercancia=round(safe_float(factura_info.get("monto")), 2),
+            cbm_total=round(safe_float(factura_info.get("cbm")), 4),
+            cantidad_esperada=sum(safe_int(it.get("cantidad")) for it in items_lista),
             estado_llegada=estado_inicial,
         )
         db.add(factura_db)
@@ -547,15 +690,19 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
         foto_factura = form.get("foto_factura")
         if foto_factura and getattr(foto_factura, "filename", None):
             ruta_foto = await guardar_uploadfile(foto_factura, f"INV_{num_factura}", codigo_cliente, num_factura)
-            factura_db.foto_factura_url = ruta_foto
+            if ruta_foto:
+                archivos_subidos.append(ruta_foto)
+                factura_db.foto_factura_url = ruta_foto
 
-        for idx, item in enumerate(datos.get("items", [])):
+        for idx, item in enumerate(items_lista):
             foto_item = form.get(f"foto_item_{idx}")
             ruta_foto_item = (
                 await guardar_uploadfile(foto_item, f"ITEM_{num_factura}", codigo_cliente, num_factura)
                 if foto_item and getattr(foto_item, "filename", None)
                 else None
             )
+            if ruta_foto_item:
+                archivos_subidos.append(ruta_foto_item)
 
             cant_item = safe_int(item.get("cantidad"))
             pu_item = safe_float(item.get("peso_unitario"))
@@ -568,21 +715,31 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
             nuevo_item = ItemFactura(
                 factura_id=factura_db.id,
                 descripcion_original="Ingreso Manual",
-                descripcion_traducida=item.get("descripcion") or "",
+                descripcion_traducida=str(item.get("descripcion") or ""),
                 cantidad=cant_item,
-                medidas_caja=item.get("medidas") or "",
+                medidas_caja=str(item.get("medidas") or ""),
                 cbm_caja=safe_float(item.get("cbm")),
-                peso_unitario=pu_item,
-                peso_total=pt_item,
+                peso_unitario=round(pu_item, 2),
+                peso_total=round(pt_item, 2),
                 foto_articulo_url=ruta_foto_item
             )
             db.add(nuevo_item)
 
         db.commit()
     except HTTPException:
+        db.rollback()
+        for ruta in archivos_subidos:
+            borrar_imagen_segura(ruta)
         raise
     except IntegrityError:
         db.rollback()
+        for ruta in archivos_subidos:
+            borrar_imagen_segura(ruta)
         raise HTTPException(status_code=409, detail="La factura ya existe para este cliente en este contenedor")
+    except Exception:
+        db.rollback()
+        for ruta in archivos_subidos:
+            borrar_imagen_segura(ruta)
+        raise HTTPException(status_code=500, detail="Error interno al registrar la factura manual.")
 
     return {"mensaje": f"Factura {num_factura} registrada exitosamente."}

@@ -124,6 +124,16 @@ def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
 
+def obtener_token_version(user: Usuario) -> int:
+    return int(getattr(user, "token_version", 0) or 0)
+
+
+def incrementar_token_version(user: Usuario) -> int:
+    nueva = obtener_token_version(user) + 1
+    user.token_version = nueva
+    return nueva
+
+
 def create_access_token(data: dict):
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -174,17 +184,20 @@ def _decodificar_usuario_desde_token(
         username: str = payload.get("sub")
         if username is None:
             raise credentials_exception
+        token_tv = int(payload.get("tv", 0))
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=401,
             detail="token_expired",
             headers={"WWW-Authenticate": "Bearer", "X-Token-Error": "token_expired"},
         )
-    except jwt.InvalidTokenError:
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         raise credentials_exception
 
     user = db.query(Usuario).filter(Usuario.username == username).first()
     if user is None or not user.activo:
+        raise credentials_exception
+    if token_tv != obtener_token_version(user):
         raise credentials_exception
     verificar_horario_acceso(user, db)
     return user, token_type
