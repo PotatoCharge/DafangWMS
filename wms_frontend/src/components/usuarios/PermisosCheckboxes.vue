@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { permisosPlantilla } from '../../composables/permisos'
+import { permisosParaRol, permisosPlantilla } from '../../composables/permisos'
 import AppButton from '../ui/AppButton.vue'
 
 const props = defineProps({
@@ -20,6 +20,10 @@ function actualizar(clave, event) {
 }
 
 function aplicar(tipo) {
+  if (props.rol === 'cliente') {
+    emit('update:modelValue', permisosParaRol('cliente'))
+    return
+  }
   emit('update:modelValue', permisosPlantilla(tipo))
 }
 
@@ -57,7 +61,7 @@ const EDICION_CHECKS = [
       </h4>
       <div class="flex flex-wrap gap-1.5">
         <AppButton variant="secondary" size="xs" @click="aplicar('lectura')">Solo lectura</AppButton>
-        <AppButton variant="secondary" size="xs" @click="aplicar('almacen')">Operador almacén</AppButton>
+        <AppButton v-if="rol !== 'cliente'" variant="secondary" size="xs" @click="aplicar('almacen')">Operador almacén</AppButton>
       </div>
     </div>
 

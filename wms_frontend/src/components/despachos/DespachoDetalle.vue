@@ -389,6 +389,7 @@ async function confirmarAgregarFactura() {
   try {
     await despachosService.cargarFacturas(detalle.value.codigo_despacho, [
       {
+        factura_id: facturaSeleccionada.value.id,
         numero_factura: facturaSeleccionada.value.numero_factura,
         contenedor_interno: facturaSeleccionada.value.contenedor,
         cajas_a_enviar: Number(facturaSeleccionada.value.a_enviar) || 1,

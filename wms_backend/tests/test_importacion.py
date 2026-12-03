@@ -154,7 +154,7 @@ class TestImportacionPaquete(unittest.TestCase):
             else None
         )
 
-        resultado = self._importar(manifest, {ruta: b"imagen-valida"})
+        resultado = self._importar(manifest, {ruta: b"\xff\xd8\xff\xe0imagen-valida"})
 
         self.assertEqual(resultado["facturas_procesadas"], 1)
         self.assertTrue(os.path.isfile(ruta))
@@ -173,8 +173,8 @@ class TestImportacionPaquete(unittest.TestCase):
         self.addCleanup(shutil.rmtree, "static/images/CLI1", True)
 
         resultado = self._importar(manifest, {
-            foto_factura: b"foto-factura",
-            foto_item: b"foto-item",
+            foto_factura: b"\xff\xd8\xff\xe0foto-factura",
+            foto_item: b"\xff\xd8\xff\xe0foto-item",
         })
 
         self.assertEqual(resultado["facturas_procesadas"], 1)

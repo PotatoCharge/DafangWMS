@@ -187,19 +187,53 @@ async def registrar_pago(
         )
 
     ruta_web = None
+    ruta_fisica = None
     if comprobante and getattr(comprobante, "filename", None):
+        from pathlib import Path
+        from app.rutas_seguras import (
+            EXTENSIONES_IMAGEN_PERMITIDAS,
+            validar_bytes_imagen,
+        )
+
+        ext = Path(comprobante.filename).suffix.lower()
+        if ext not in EXTENSIONES_IMAGEN_PERMITIDAS:
+            raise HTTPException(
+                status_code=415,
+                detail="Formato de comprobante no permitido: sube una imagen JPG, PNG o WEBP.",
+            )
+
+        max_bytes = 15 * 1024 * 1024
+        contenido = bytearray()
+        while True:
+            trozo = await comprobante.read(1024 * 1024)
+            if not trozo:
+                break
+            contenido.extend(trozo)
+            if len(contenido) > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail="El comprobante supera el tamaño máximo permitido (15 MB).",
+                )
+        datos_img = bytes(contenido)
+        if not validar_bytes_imagen(datos_img, ext):
+            raise HTTPException(
+                status_code=415,
+                detail="El archivo adjunto no es una imagen válida (JPG, PNG o WEBP).",
+            )
+
         cliente_limpio = "".join(c for c in str(cliente.codigo_cliente) if c.isalnum() or c in " -_").strip()
-        factura_limpia = "".join(c for c in str(filas[0].numero_factura) if c.isalnum() or c in " -_").strip()
+        if not cliente_limpio or cliente_limpio.casefold() == "_huerfanas":
+            cliente_limpio = "cliente"
+        factura_limpia = "".join(c for c in str(filas[0].numero_factura) if c.isalnum() or c in " -_").strip() or "factura"
 
         base_path = os.path.join("static", "images", cliente_limpio, factura_limpia)
         os.makedirs(base_path, exist_ok=True)
 
-        ext = comprobante.filename.split(".")[-1] if "." in comprobante.filename else "jpg"
-        nombre_archivo = f"PAGO_{uuid4().hex[:8]}.{ext}"
+        nombre_archivo = f"PAGO_{uuid4().hex[:8]}{ext}"
         ruta_fisica = os.path.join(base_path, nombre_archivo)
 
         with open(ruta_fisica, "wb") as buffer:
-            shutil.copyfileobj(comprobante.file, buffer)
+            buffer.write(datos_img)
 
         ruta_web = ruta_fisica.replace("\\", "/")
 
@@ -215,7 +249,16 @@ async def registrar_pago(
     pagado_nuevo = round(pagado_previo + monto, 2)
     estado = _estado(total, pagado_nuevo)
     _marcar_estado(filas, estado)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        if ruta_fisica and os.path.exists(ruta_fisica):
+            try:
+                os.remove(ruta_fisica)
+            except OSError:
+                pass
+        raise
 
     return {
         "mensaje": "Pago registrado con éxito.",

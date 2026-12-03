@@ -101,6 +101,7 @@ async function crearViaje() {
       await despachosService.cargarFacturas(
         codigo,
         carrito.value.map((f) => ({
+          factura_id: f.id,
           numero_factura: f.numero_factura,
           contenedor_interno: f.contenedor,
           cajas_a_enviar: Number(f.a_enviar) || 1,

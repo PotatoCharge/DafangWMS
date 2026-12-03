@@ -420,42 +420,93 @@
         `👤 ${data.usuario_autenticado} (${data.rol})`;
 
       const cont = document.getElementById('galeriaFirmas');
-      cont.innerHTML = '';
+      cont.textContent = '';
 
       if (!data.firmas || data.firmas.length === 0) {
-        cont.innerHTML = `
-          <div class="empty-box" style="grid-column: 1 / -1;">
-            <h3 style="color:#facc15; margin-top:0;">⚠️ Esta factura aún no tiene foto de guía firmada subida</h3>
-            <p>Contenedor(es) asociados: <strong>${(data.contenedores || []).join(', ')}</strong></p>
-          </div>
-        `;
+        const emptyBox = document.createElement('div');
+        emptyBox.className = 'empty-box';
+        emptyBox.style.gridColumn = '1 / -1';
+
+        const titulo = document.createElement('h3');
+        titulo.style.color = '#facc15';
+        titulo.style.marginTop = '0';
+        titulo.textContent = '⚠️ Esta factura aún no tiene foto de guía firmada subida';
+
+        const parrafo = document.createElement('p');
+        parrafo.appendChild(document.createTextNode('Contenedor(es) asociados: '));
+        const strongCont = document.createElement('strong');
+        strongCont.textContent = (data.contenedores || []).join(', ');
+        parrafo.appendChild(strongCont);
+
+        emptyBox.appendChild(titulo);
+        emptyBox.appendChild(parrafo);
+        cont.appendChild(emptyBox);
         return;
       }
 
       const tokenVisor = encodeURIComponent(obtenerTokenValido());
       data.firmas.forEach((f, idx) => {
-        const urlConToken = `${f.url_firma}?token=${tokenVisor}`;
+        const rutaSegura = typeof f.url_firma === 'string' && f.url_firma.startsWith('/archivos/')
+          ? f.url_firma
+          : '';
+        const urlConToken = rutaSegura ? `${rutaSegura}?token=${tokenVisor}` : '';
+
         const card = document.createElement('div');
         card.className = 'card-firma';
-        card.innerHTML = `
-          <div class="card-header">
-            <span class="tag-cont">🚢 Contenedor: ${f.contenedor}</span>
-            <span class="tag-cajas">📦 ${f.cajas_enviadas} cajas enviadas</span>
-          </div>
-          <div class="card-meta">
-            <div><strong>Código de Salida:</strong> ${f.codigo_despacho}</div>
-            <div><strong>Fecha de Despacho:</strong> ${f.fecha} ${f.hora || ''}</div>
-            <div><strong>Responsable / Chofer:</strong> ${f.responsable}</div>
-          </div>
-          <div class="img-wrapper">
-            <a href="${urlConToken}" target="_blank" title="Haz clic para abrir la imagen en tamaño original">
-              <img src="${urlConToken}" alt="Firma ${idx + 1}" />
-            </a>
-            <div style="margin-top:8px; font-size:12px; color:#94a3b8;">
-              🔍 Haz clic sobre la imagen para abrirla a pantalla completa
-            </div>
-          </div>
-        `;
+
+        const header = document.createElement('div');
+        header.className = 'card-header';
+        const tagCont = document.createElement('span');
+        tagCont.className = 'tag-cont';
+        tagCont.textContent = `🚢 Contenedor: ${f.contenedor ?? ''}`;
+        const tagCajas = document.createElement('span');
+        tagCajas.className = 'tag-cajas';
+        tagCajas.textContent = `📦 ${f.cajas_enviadas ?? 0} cajas enviadas`;
+        header.appendChild(tagCont);
+        header.appendChild(tagCajas);
+
+        const meta = document.createElement('div');
+        meta.className = 'card-meta';
+        const filasMeta = [
+          ['Código de Salida:', String(f.codigo_despacho ?? '')],
+          ['Fecha de Despacho:', `${f.fecha ?? ''} ${f.hora || ''}`.trim()],
+          ['Responsable / Chofer:', String(f.responsable ?? '')],
+        ];
+        filasMeta.forEach(([etiqueta, valor]) => {
+          const fila = document.createElement('div');
+          const lbl = document.createElement('strong');
+          lbl.textContent = `${etiqueta} `;
+          fila.appendChild(lbl);
+          fila.appendChild(document.createTextNode(valor));
+          meta.appendChild(fila);
+        });
+
+        const imgWrapper = document.createElement('div');
+        imgWrapper.className = 'img-wrapper';
+        if (urlConToken) {
+          const link = document.createElement('a');
+          link.href = urlConToken;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.title = 'Haz clic para abrir la imagen en tamaño original';
+
+          const img = document.createElement('img');
+          img.src = urlConToken;
+          img.alt = `Firma ${idx + 1}`;
+          link.appendChild(img);
+          imgWrapper.appendChild(link);
+
+          const hint = document.createElement('div');
+          hint.style.marginTop = '8px';
+          hint.style.fontSize = '12px';
+          hint.style.color = '#94a3b8';
+          hint.textContent = '🔍 Haz clic sobre la imagen para abrirla a pantalla completa';
+          imgWrapper.appendChild(hint);
+        }
+
+        card.appendChild(header);
+        card.appendChild(meta);
+        card.appendChild(imgWrapper);
         cont.appendChild(card);
       });
     }
@@ -475,8 +526,10 @@
         const data = await res.json();
         if (!res.ok) {
           mostrarLogin(data.detail || 'Usuario o contraseña incorrectos.');
+        } else if (!data.visor_token) {
+          mostrarLogin('No se pudo obtener un token de visor válido.');
         } else {
-          guardarSesionActiva(data.visor_token || data.access_token);
+          guardarSesionActiva(data.visor_token);
           await cargarFirmas();
         }
       } catch (err) {

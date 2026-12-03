@@ -52,7 +52,11 @@ export const useAuthStore = defineStore('auth', {
           return vista
         }
       }
-      return 'facturas'
+      return null
+    },
+
+    rutaInicial() {
+      return this.primeraVista ? `/${this.primeraVista}` : '/sin-acceso'
     },
   },
 

@@ -14,10 +14,22 @@ from app.database import SessionLocal
 from app.routes.auth import limiter
 from app.auth_cookies import clear_session_cookies, verificar_csrf
 from app.models import Usuario
-from app.rutas_seguras import RutaNoPermitida, ruta_bajo, validar_ruta_relativa
-from app.security import requerir_admin, requerir_permiso, get_current_user, obtener_permisos_usuario
+from app.rutas_seguras import (
+    EXTENSIONES_IMAGEN_PERMITIDAS,
+    MEDIA_TYPES_IMAGEN,
+    RutaNoPermitida,
+    ruta_bajo,
+    validar_ruta_relativa,
+)
+from app.security import (
+    get_contexto_archivo,
+    get_current_user,
+    obtener_permisos_usuario,
+    requerir_admin,
+    requerir_permiso,
+)
 from app.routes import importacion, clientes, contenedores, facturas, despachos, pagos, auth, legacy, respaldos
-from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant
+from app.security_tenant import es_usuario_tenant, obtener_codigos_tenant, requerir_no_tenant
 from app.services.horario_acceso import HorarioAccesoError
 from app.services.legacy_db import (
     CARPETA_FOTOS_ELIMINADAS,
@@ -119,7 +131,7 @@ os.makedirs(os.path.join("static", "Facturas_Firmadas"), exist_ok=True)
 def obtener_archivo_protegido(
     request: Request,
     path: str,
-    current_user: Usuario = Depends(get_current_user)
+    contexto: tuple[Usuario, str] = Depends(get_contexto_archivo),
 ):
     """Sirve un archivo de ``static/images`` o de las firmas legacy.
 
@@ -128,6 +140,8 @@ def obtener_archivo_protegido(
     no puede hacer que el control de tenant vea una carpeta y el sistema abra
     otra.
     """
+    current_user, token_type = contexto
+
     raw_path = request.scope.get("raw_path") or b""
     if isinstance(raw_path, bytes):
         raw_path = raw_path.decode("latin-1", errors="ignore")
@@ -175,6 +189,10 @@ def obtener_archivo_protegido(
     if len(relativo_resuelto.parts) < 2:
         raise HTTPException(status_code=403, detail="Estructura de archivo no autorizada.")
 
+    extension = ruta_fisica.suffix.lower()
+    if extension not in EXTENSIONES_IMAGEN_PERMITIDAS:
+        raise HTTPException(status_code=403, detail="Tipo de archivo no permitido.")
+
     # La carpeta del cliente sale del path RESUELTO, nunca del segmento crudo.
     carpeta_cliente = relativo_resuelto.parts[0]
     carpeta_cliente_norm = carpeta_cliente.casefold()
@@ -201,37 +219,54 @@ def obtener_archivo_protegido(
         or nombre_archivo.startswith("FIRMA_")
         or any(parte.casefold() == "firmas" for parte in relativo_resuelto.parts[:-1])
     )
+    if token_type == "visor" and not es_firma:
+        raise HTTPException(status_code=403, detail="El token del visor solo permite visualizar firmas.")
+
     if es_firma:
         if not permisos.get("ver_firmas", False):
             raise HTTPException(status_code=403, detail="No tienes permiso para visualizar firmas.")
     elif nombre_archivo.startswith("ITEM_"):
         if not permisos.get("ver_foto_item", False):
             raise HTTPException(status_code=403, detail="No tienes permiso para ver fotos de cajas.")
-    elif nombre_archivo.startswith("INV_"):
+    elif nombre_archivo.startswith(("INV_", "PDF_INV_")):
         if not permisos.get("ver_foto_factura", False):
             raise HTTPException(status_code=403, detail="No tienes permiso para ver fotos de facturas.")
+    elif nombre_archivo.startswith("PAGO_"):
+        if not (permisos.get("editar", False) or permisos.get("ver_foto_factura", False)):
+            raise HTTPException(status_code=403, detail="No tienes permiso para ver comprobantes de pago.")
+    elif carpeta_cliente_norm != "_huerfanas":
+        if not permisos.get("ver_foto_factura", False):
+            raise HTTPException(status_code=403, detail="No tienes permiso para ver este archivo.")
 
     if not ruta_fisica.is_file():
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
 
     return FileResponse(
         ruta_fisica,
+        media_type=MEDIA_TYPES_IMAGEN[extension],
         headers={
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )
 
 app.include_router(auth.router)
-app.include_router(facturas.router)
+app.include_router(facturas.router, dependencies=[Depends(get_current_user)])
 app.include_router(legacy.router)
 app.include_router(respaldos.router)
 
-app.include_router(importacion.router, dependencies=[Depends(requerir_permiso("crear", "editar"))])
-app.include_router(clientes.router, dependencies=[Depends( get_current_user )])
-app.include_router(contenedores.router, dependencies=[Depends( get_current_user )])
+app.include_router(
+    importacion.router,
+    dependencies=[Depends(requerir_permiso("crear", "editar")), Depends(requerir_no_tenant)],
+)
+app.include_router(clientes.router, dependencies=[Depends(get_current_user)])
+app.include_router(contenedores.router, dependencies=[Depends(get_current_user)])
 app.include_router(despachos.router, dependencies=[Depends(requerir_permiso("mod_despachos", "editar"))])
-app.include_router(pagos.router, dependencies=[Depends(requerir_permiso("editar"))])
+app.include_router(
+    pagos.router,
+    dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)],
+)
 @app.get("/")
 def read_root():
     return {"status": "Servidor WMS modular inicializado", "framework": "FastAPI"}

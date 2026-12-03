@@ -72,6 +72,7 @@ class DespachoCreate(BaseModel):
     retiro_cliente: bool = False
 
 class DetalleDespachoCreate(BaseModel):
+    factura_id: Optional[int] = None
     numero_factura: str
     contenedor_interno: str # <-- REGLA ESTRICTA: Especificar de qué contenedor sale
     cajas_a_enviar: int

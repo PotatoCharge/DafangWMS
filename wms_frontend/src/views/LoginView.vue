@@ -45,7 +45,7 @@ async function iniciarSesion() {
     if (redirect && redirect.startsWith('/') && !redirect.startsWith('//') && redirect !== '/login') {
       await router.replace(redirect)
     } else {
-      await router.replace(`/${auth.primeraVista}`)
+      await router.replace(auth.rutaInicial)
     }
   } catch (err) {
     if (err?.response?.status === 429) {

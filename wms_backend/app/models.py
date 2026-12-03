@@ -37,8 +37,13 @@ class Contenedor(Base):
 class FacturaInventario(Base):
     __tablename__ = "facturas_inventario"
     __table_args__ = (
-        UniqueConstraint("numero_factura", "contenedor_id", name="uq_factura_contenedor"),
-        # Sin constraint en import_hash: el hash es por archivo Excel y un mismo
+        UniqueConstraint(
+            "cliente_id",
+            "numero_factura",
+            "contenedor_id",
+            name="uq_factura_cliente_contenedor",
+        ),
+        # Sin constraint en import_hash: el hash es por paquete y un mismo
         # archivo puede generar varias facturas en el mismo contenedor.
     )
     id = Column(Integer, primary_key=True, index=True)

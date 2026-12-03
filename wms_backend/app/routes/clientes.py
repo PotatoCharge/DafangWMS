@@ -8,7 +8,7 @@ from app.models import Cliente, FacturaInventario, PagoFactura, Usuario
 from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import reubicar_archivos_factura, revertir_archivos_movidos
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
-from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
+from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, requerir_no_tenant
 
 router = APIRouter(prefix="/api/inventario", tags=["Directorio Clientes"])
 
@@ -23,7 +23,7 @@ def _normalizar_direccion(valor: Optional[str]) -> Optional[str]:
     texto = (valor or "").strip()
     return texto or None
 
-@router.post("/cliente/", dependencies=[Depends(requerir_permiso("crear"))])
+@router.post("/cliente/", dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)])
 def crear_cliente_manual(datos: ClienteCreateUpdate, db: Session = Depends(get_db)):
     if db.query(Cliente).filter(Cliente.codigo_cliente == datos.codigo_cliente).first():
         raise HTTPException(400, "El código de cliente ya está en uso.")
@@ -37,7 +37,7 @@ def crear_cliente_manual(datos: ClienteCreateUpdate, db: Session = Depends(get_d
     db.commit()
     return {"mensaje": "Cliente creado exitosamente"}
 
-@router.put("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session = Depends(get_db)):
     cliente = db.query(Cliente).filter(Cliente.id == cliente_id).first()
     if not cliente:
@@ -70,7 +70,7 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
         raise
     return {"mensaje": "Cliente actualizado exitosamente"}
 
-@router.delete("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_cliente(
     cliente_id: int,
     db: Session = Depends(get_db),

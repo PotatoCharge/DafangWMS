@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Literal
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
 from fastapi.responses import HTMLResponse
@@ -41,13 +41,17 @@ from app.auth_cookies import (
 from app.security import (
     SECRET_KEY,
     ALGORITHM,
+    TIPOS_ROL_VALIDOS,
     verify_password,
     get_password_hash,
     create_access_token,
     create_refresh_token,
     get_current_user,
+    get_current_user_o_visor,
     requerir_admin,
+    requerir_rol_admin,
     obtener_permisos_usuario,
+    sanear_permisos_por_rol,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Autenticación y Usuarios"])
@@ -59,7 +63,7 @@ VISOR_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "visor_firm
 class UsuarioCreate(BaseModel):
     username: str
     password: str
-    rol: str = "visor"
+    rol: Literal["admin", "visor", "cliente"] = "visor"
     codigo_cliente_asignado: Optional[str] = None
     puede_ver_firmas: bool = False
     permisos: Optional[Dict[str, bool]] = None
@@ -70,7 +74,7 @@ class UsuarioCreate(BaseModel):
 class UsuarioUpdate(BaseModel):
     username: str
     password: Optional[str] = None
-    rol: str
+    rol: Literal["admin", "visor", "cliente"]
     codigo_cliente_asignado: Optional[str] = None
     puede_ver_firmas: bool = False
     permisos: Optional[Dict[str, bool]] = None
@@ -90,10 +94,11 @@ class BloqueoTotalVisoresUpdate(BaseModel):
     bloqueo_total: bool
 
 def crear_token_temporal_visor(user: Usuario, minutos: int = VISOR_TIMEOUT_MINUTES) -> str:
-    """Genera un JWT temporal de 5 minutos exclusivo para mantener viva la sesión por actividad."""
+    """Genera un JWT temporal de 5 minutos exclusivo del visor de firmas (type='visor')."""
     permiso_firmas = obtener_permisos_usuario(user).get("ver_firmas", False)
     payload = {
         "sub": user.username,
+        "type": "visor",
         "rol": user.rol,
         "codigo_cliente": user.codigo_cliente_asignado,
         "puede_ver_firmas": permiso_firmas,
@@ -259,9 +264,11 @@ def cerrar_sesion(response: Response):
 
 
 @router.post("/renovar-token-visor")
+@limiter.limit("30/minute")
 def renovar_token_visor(
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_current_user_o_visor),
 ):
     """Renueva por otros 5 minutos el token del visor cuando se detecta actividad del usuario."""
     if not current_user.activo:
@@ -284,7 +291,7 @@ def obtener_firmas_factura(
     factura: str = Query(..., description="Número de la factura"),
     cliente: Optional[str] = Query(None, description="Código del cliente"),
     db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
+    current_user: Usuario = Depends(get_current_user_o_visor),
 ):
     if not current_user.activo:
         raise HTTPException(status_code=403, detail="Tu usuario está desactivado.")
@@ -420,7 +427,25 @@ def visor_firmas_html(
     html_content = VISOR_TEMPLATE.read_text(encoding="utf-8").replace(
         "__VISOR_TIMEOUT_MINUTES__", str(VISOR_TIMEOUT_MINUTES)
     )
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(
+        content=html_content,
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; "
+                "object-src 'none'; "
+                "base-uri 'none'; "
+                "frame-ancestors 'none'; "
+                "form-action 'self'"
+            ),
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 # ==========================================
@@ -429,7 +454,7 @@ def visor_firmas_html(
 @router.get("/horario-visores")
 def obtener_horario_visores(
     db: Session = Depends(get_db),
-    current_admin: Usuario = Depends(requerir_admin),
+    current_admin: Usuario = Depends(requerir_rol_admin),
 ):
     return obtener_config_horario(db)
 
@@ -438,7 +463,7 @@ def obtener_horario_visores(
 def actualizar_horario_visores(
     datos: HorarioVisoresUpdate,
     db: Session = Depends(get_db),
-    current_admin: Usuario = Depends(requerir_admin),
+    current_admin: Usuario = Depends(requerir_rol_admin),
 ):
     return guardar_config_horario(
         db=db,
@@ -454,7 +479,7 @@ def actualizar_horario_visores(
 def actualizar_bloqueo_total_visores(
     datos: BloqueoTotalVisoresUpdate,
     db: Session = Depends(get_db),
-    current_admin: Usuario = Depends(requerir_admin),
+    current_admin: Usuario = Depends(requerir_rol_admin),
 ):
     return guardar_bloqueo_total(db=db, bloqueo_total=datos.bloqueo_total)
 
@@ -475,6 +500,15 @@ def listar_usuarios(db: Session = Depends(get_db), current_admin: Usuario = Depe
 
 @router.post("/usuarios")
 def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    if datos.rol not in TIPOS_ROL_VALIDOS:
+        raise HTTPException(400, "Rol de usuario inválido.")
+
+    if current_admin.rol != "admin":
+        if datos.rol == "admin":
+            raise HTTPException(403, "Solo un Administrador puede crear cuentas con rol administrador.")
+        if bool(datos.exceptuar_horario):
+            raise HTTPException(403, "Solo un Administrador puede otorgar excepciones de horario.")
+
     username_limpio = datos.username.strip()
     if not username_limpio:
         raise HTTPException(400, "El nombre de usuario no puede estar vacío.")
@@ -488,9 +522,9 @@ def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_a
         raise HTTPException(400, "La contraseña debe tener al menos 8 caracteres.")
 
     codigo_final = datos.codigo_cliente_asignado.strip() if (datos.rol == "cliente" and datos.codigo_cliente_asignado) else None
-    permisos_dict = datos.permisos or {}
-    permiso_firmas = True if datos.rol == "admin" else bool(permisos_dict.get("ver_firmas", datos.puede_ver_firmas))
-    permisos_dict["ver_firmas"] = permiso_firmas
+    permisos_dict, permiso_firmas = sanear_permisos_por_rol(
+        datos.rol, datos.permisos, datos.puede_ver_firmas
+    )
 
     nuevo = Usuario(
         username=username_limpio,
@@ -500,7 +534,7 @@ def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_a
         puede_ver_firmas=permiso_firmas,
         permisos=json.dumps(permisos_dict),
         activo=datos.activo,
-        exceptuar_horario=bool(datos.exceptuar_horario) if datos.rol == "visor" else False,
+        exceptuar_horario=bool(datos.exceptuar_horario) if (datos.rol == "visor" and current_admin.rol == "admin") else False,
     )
     db.add(nuevo)
     db.commit()
@@ -508,33 +542,42 @@ def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_a
 
 @router.put("/usuarios/{usuario_id}")
 def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+    if datos.rol not in TIPOS_ROL_VALIDOS:
+        raise HTTPException(400, "Rol de usuario inválido.")
+
     u = db.query(Usuario).filter(Usuario.id == usuario_id).first()
     if not u:
         raise HTTPException(404, "Usuario no encontrado.")
 
     username_limpio = datos.username.strip()
+    if not username_limpio:
+        raise HTTPException(400, "El nombre de usuario no puede estar vacío.")
+
+    nueva_excepcion = bool(datos.exceptuar_horario) if datos.rol == "visor" else False
+    if current_admin.rol != "admin":
+        if u.rol == "admin" or datos.rol == "admin":
+            raise HTTPException(403, "Solo un Administrador puede gestionar cuentas de administrador.")
+        if u.id == current_admin.id and datos.rol != u.rol:
+            raise HTTPException(403, "No puedes cambiar tu propio rol.")
+        if nueva_excepcion != bool(getattr(u, "exceptuar_horario", False)):
+            raise HTTPException(403, "Solo un Administrador puede modificar la excepción de horario.")
+
+    if u.id == current_admin.id and not datos.activo:
+        raise HTTPException(400, "No puedes desactivar tu propio usuario.")
+    if u.id == current_admin.id and current_admin.rol == "admin" and datos.rol != "admin":
+        raise HTTPException(400, "No puedes quitarte el permiso de administrador.")
+
+    if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
+        raise HTTPException(400, "Debes asignar un código de cliente para el rol 'cliente'.")
+
     if username_limpio != u.username:
         if db.query(Usuario).filter(Usuario.username == username_limpio).first():
             raise HTTPException(400, "Ese nombre de usuario ya está en uso.")
         u.username = username_limpio
 
-    if datos.rol == "cliente" and not (datos.codigo_cliente_asignado and datos.codigo_cliente_asignado.strip()):
-        raise HTTPException(400, "Debes asignar un código de cliente para el rol 'cliente'.")
-
-    nueva_excepcion = bool(datos.exceptuar_horario) if datos.rol == "visor" else False
-    if (
-        u.id == current_admin.id
-        and current_admin.rol != "admin"
-        and nueva_excepcion != bool(getattr(u, "exceptuar_horario", False))
-    ):
-        raise HTTPException(403, "No puedes modificar la excepción de horario de tu propio usuario.")
-
-    if u.id == current_admin.id and (datos.rol != "admin" or not datos.activo):
-        raise HTTPException(400, "No puedes quitarte el permiso de administrador ni desactivar tu propio usuario.")
-
-    permisos_dict = datos.permisos or {}
-    permiso_firmas = True if datos.rol == "admin" else bool(permisos_dict.get("ver_firmas", datos.puede_ver_firmas))
-    permisos_dict["ver_firmas"] = permiso_firmas
+    permisos_dict, permiso_firmas = sanear_permisos_por_rol(
+        datos.rol, datos.permisos, datos.puede_ver_firmas
+    )
 
     u.rol = datos.rol
     u.codigo_cliente_asignado = datos.codigo_cliente_asignado.strip() if (datos.rol == "cliente" and datos.codigo_cliente_asignado) else None
@@ -559,6 +602,8 @@ def eliminar_usuario(usuario_id: int, db: Session = Depends(get_db), current_adm
         raise HTTPException(404, "Usuario no encontrado.")
     if u.id == current_admin.id:
         raise HTTPException(400, "No puedes eliminar tu propio usuario en sesión.")
+    if current_admin.rol != "admin" and u.rol == "admin":
+        raise HTTPException(403, "Solo un Administrador puede eliminar cuentas de administrador.")
 
     db.delete(u)
     db.commit()

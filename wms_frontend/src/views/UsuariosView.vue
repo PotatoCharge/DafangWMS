@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { authService } from '../services/authService'
+import { useAuthStore } from '../stores/auth'
 import { obtenerEtiquetasPermisos } from '../composables/permisos'
 import { useToast } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
@@ -10,6 +11,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import UsuarioFormModal from '../components/usuarios/UsuarioFormModal.vue'
 import HorarioVisoresCard from '../components/usuarios/HorarioVisoresCard.vue'
 
+const auth = useAuthStore()
 const { toastSuccess, toastCatch } = useToast()
 const { confirmarEliminar } = useConfirm()
 
@@ -35,6 +37,7 @@ async function cargarUsuarios() {
 }
 
 async function cargarHorario() {
+  if (!auth.esAdmin) return
   cargandoHorario.value = true
   try {
     horarioVisores.value = await authService.obtenerHorarioVisores()
@@ -113,7 +116,9 @@ function etiquetaRol(rol) {
 
 onMounted(() => {
   cargarUsuarios()
-  cargarHorario()
+  if (auth.esAdmin) {
+    cargarHorario()
+  }
 })
 </script>
 
@@ -134,6 +139,7 @@ onMounted(() => {
     </div>
 
     <HorarioVisoresCard
+      v-if="auth.esAdmin"
       :horario="horarioVisores"
       :cargando="cargandoHorario"
       @actualizado="horarioVisores = $event"

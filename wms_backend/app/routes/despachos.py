@@ -21,7 +21,13 @@ from app.models import DespachoCamion, DetalleDespacho, FacturaInventario, Chofe
 from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import RutaNoPermitida, borrar_foto_segura, ruta_de_foto
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
-from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant, obtener_codigos_tenant
+from app.security_tenant import (
+    aplicar_filtro_tenant,
+    es_usuario_tenant,
+    factura_pertenece_a_tenant,
+    obtener_codigos_tenant,
+    requerir_no_tenant,
+)
 from app.services.legacy_db import poblar_datos_excel_global_legacy
 from app.services.recalcular import recalcular_estado_factura
 from app.utils import formatear_hora_12h
@@ -288,6 +294,7 @@ class CambiarEstadoRequest(BaseModel):
 
 
 class DetalleCarga(BaseModel):
+    factura_id: Optional[int] = None
     numero_factura: str
     contenedor_interno: str
     cajas_a_enviar: int
@@ -344,7 +351,7 @@ def _sanear_huerfanos_despacho(db: Session):
 # ==========================================
 # 1. GESTIÓN DE CHOFERES (CREAR, LISTAR, EDITAR, ELIMINAR)
 # ==========================================
-@router.post("/choferes", dependencies=[Depends(requerir_permiso("crear", "editar"))])
+@router.post("/choferes", dependencies=[Depends(requerir_permiso("crear", "editar")), Depends(requerir_no_tenant)])
 def crear_chofer(chofer: ChoferBase, db: Session = Depends(get_db)):
     nombre_limpio = chofer.nombre.strip()
     if not nombre_limpio:
@@ -365,7 +372,7 @@ def listar_choferes(db: Session = Depends(get_db)):
     return resultados
 
 
-@router.put("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_chofer(chofer_id: int, datos: ChoferBase, db: Session = Depends(get_db)):
     if chofer_id == 0:
         raise HTTPException(400, "No se puede editar la opción de Retiro Personal.")
@@ -384,7 +391,7 @@ def actualizar_chofer(chofer_id: int, datos: ChoferBase, db: Session = Depends(g
     return {"mensaje": "Chofer actualizado correctamente.", "id": chofer.id, "nombre": chofer.nombre, "cedula_placa": chofer.cedula_placa}
 
 
-@router.delete("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/choferes/{chofer_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_chofer(chofer_id: int, db: Session = Depends(get_db)):
     if chofer_id == 0:
         raise HTTPException(400, "No se puede eliminar la opción de Retiro Personal.")
@@ -577,7 +584,7 @@ def obtener_detalle_despacho(
     }
 
 
-@router.put("/{codigo_despacho}/estado", dependencies=[Depends(requerir_permiso("editar", "crear"))])
+@router.put("/{codigo_despacho}/estado", dependencies=[Depends(requerir_permiso("editar", "crear")), Depends(requerir_no_tenant)])
 def cambiar_estado_despacho(codigo_despacho: str, datos: CambiarEstadoRequest, db: Session = Depends(get_db)):
     d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
     if not d:
@@ -594,7 +601,7 @@ def cambiar_estado_despacho(codigo_despacho: str, datos: CambiarEstadoRequest, d
     return {"mensaje": f"Estado cambiado a {d.estado} y facturas actualizadas."}
 
 
-@router.put("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session = Depends(get_db)):
     d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
     if not d:
@@ -649,7 +656,7 @@ def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session
     return {"mensaje": "Datos del despacho actualizados correctamente."}
 
 
-@router.delete("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/{codigo_despacho}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_db)):
     d = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
     if not d:
@@ -699,7 +706,7 @@ def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_d
 # ==========================================
 # 3. CREAR Y ACTUALIZAR CARGAS DE FACTURAS EN EL CAMIÓN
 # ==========================================
-@router.post("/crear", dependencies=[Depends(requerir_permiso("crear"))])
+@router.post("/crear", dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)])
 def crear_camion(datos: DespachoCreate, db: Session = Depends(get_db)):
     if not datos.retiro_cliente and (not datos.chofer_id or datos.chofer_id == 0):
         raise HTTPException(status_code=400, detail="Debe asignar un chofer si no es retiro personal.")
@@ -731,7 +738,7 @@ def crear_camion(datos: DespachoCreate, db: Session = Depends(get_db)):
     return {"id": nuevo_despacho.id, "codigo_despacho": codigo}
 
 
-@router.post("/{codigo_despacho}/cargar", dependencies=[Depends(requerir_permiso("crear", "editar"))])
+@router.post("/{codigo_despacho}/cargar", dependencies=[Depends(requerir_permiso("crear", "editar")), Depends(requerir_no_tenant)])
 def cargar_mercancia(codigo_despacho: str, carga: DespachoCargaRequest, db: Session = Depends(get_db)):
     despacho = db.query(DespachoCamion).filter(DespachoCamion.codigo_despacho == codigo_despacho).first()
     if not despacho:
@@ -744,10 +751,24 @@ def cargar_mercancia(codigo_despacho: str, carga: DespachoCargaRequest, db: Sess
         if item.cajas_a_enviar <= 0:
             raise HTTPException(400, detail=f"La cantidad de cajas a enviar para la factura {item.numero_factura} debe ser mayor a 0.")
 
-        factura_fisica = db.query(FacturaInventario).join(Contenedor).filter(
-            FacturaInventario.numero_factura == item.numero_factura,
-            Contenedor.numero_interno == item.contenedor_interno
-        ).first()
+        if item.factura_id is not None:
+            factura_fisica = db.query(FacturaInventario).filter(
+                FacturaInventario.id == item.factura_id
+            ).first()
+        else:
+            coincidencias = db.query(FacturaInventario).join(Contenedor).filter(
+                FacturaInventario.numero_factura == item.numero_factura,
+                Contenedor.numero_interno == item.contenedor_interno,
+            ).all()
+            if len(coincidencias) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"La factura {item.numero_factura} en el contenedor {item.contenedor_interno} "
+                        "pertenece a varios clientes. Especifica el factura_id exacto."
+                    ),
+                )
+            factura_fisica = coincidencias[0] if coincidencias else None
 
         if not factura_fisica:
             raise HTTPException(404, detail=f"Factura {item.numero_factura} no encontrada.")
@@ -779,7 +800,7 @@ def cargar_mercancia(codigo_despacho: str, carga: DespachoCargaRequest, db: Sess
     return {"mensaje": "Mercancía cargada con éxito"}
 
 
-@router.put("/detalle/{detalle_id}/cantidad", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/detalle/{detalle_id}/cantidad", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_cantidad_detalle(detalle_id: int, datos: ActualizarCantidadRequest, db: Session = Depends(get_db)):
     if datos.nueva_cantidad <= 0:
         raise HTTPException(400, detail="La cantidad debe ser al menos 1 caja (o usa el botón Quitar).")
@@ -803,7 +824,7 @@ def actualizar_cantidad_detalle(detalle_id: int, datos: ActualizarCantidadReques
     return {"mensaje": "Cantidad actualizada correctamente."}
 
 
-@router.delete("/detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("eliminar", "editar"))])
+@router.delete("/detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("eliminar", "editar")), Depends(requerir_no_tenant)])
 def eliminar_detalle_despacho(detalle_id: int, db: Session = Depends(get_db)):
     detalle = db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).first()
     if not detalle:
@@ -830,7 +851,7 @@ def eliminar_detalle_despacho(detalle_id: int, db: Session = Depends(get_db)):
 # ==========================================
 # 4. SUBIR FIRMA
 # ==========================================
-@router.post("/subir-firma-detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.post("/subir-firma-detalle/{detalle_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
     detalle = db.query(DetalleDespacho).filter(DetalleDespacho.id == detalle_id).first()
     if not detalle:
@@ -902,7 +923,7 @@ async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Se
     return {"mensaje": "Firma guardada con éxito", "ruta_foto": ruta_web}
 
 
-@router.post("/subir-firma/{numero_factura}")
+@router.post("/subir-firma/{numero_factura}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def subir_firma_guia_legacy(numero_factura: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
     coincidencias = db.query(FacturaInventario).filter(FacturaInventario.numero_factura == numero_factura).all()
     if not coincidencias:

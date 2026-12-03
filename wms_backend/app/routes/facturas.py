@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 from typing import Optional, List
 from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
-from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
+from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, requerir_no_tenant
 from app.services.recalcular import recalcular_estado_factura, recalcular_estado_factura_por_items
 from app.database import get_db
 from app.models import FacturaInventario, Contenedor, ItemFactura, Cliente
@@ -519,7 +519,7 @@ def obtener_factura_por_id(
         raise HTTPException(status_code=404, detail="Factura no encontrada.")
     return _serializar_factura(fac, obtener_permisos_usuario(current_user))
 
-@router.put("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def actualizar_factura(
     factura_id: int,
     numero_factura: str = Form(None),
@@ -610,7 +610,7 @@ async def actualizar_factura(
 
     return {"mensaje": "Factura actualizada con éxito"}
 
-@router.delete("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/factura/{factura_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura:
@@ -630,7 +630,7 @@ def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"mensaje": "Factura eliminada de forma permanente"}
 
-@router.put("/item/{item_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/item/{item_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def actualizar_item(
     item_id: int,
     descripcion: str = Form(...),
@@ -672,7 +672,7 @@ async def actualizar_item(
     db.commit()
     return {"mensaje": "Artículo actualizado correctamente"}
 
-@router.delete("/item/{item_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/item/{item_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_item(item_id: int, db: Session = Depends(get_db)):
     item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
     if not item:
@@ -685,7 +685,7 @@ def eliminar_item(item_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"mensaje": "Artículo eliminado"}
 
-@router.delete("/factura/{factura_id}/foto", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/factura/{factura_id}/foto", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_foto_factura(factura_id: int, db: Session = Depends(get_db)):
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura: raise HTTPException(404, "Factura no encontrada")
@@ -696,7 +696,7 @@ def eliminar_foto_factura(factura_id: int, db: Session = Depends(get_db)):
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
 
-@router.delete("/item/{item_id}/foto", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/item/{item_id}/foto", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_foto_item(item_id: int, db: Session = Depends(get_db)):
     item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
     if not item: raise HTTPException(404, "Item no encontrado")
@@ -706,7 +706,7 @@ def eliminar_foto_item(item_id: int, db: Session = Depends(get_db)):
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
 
-@router.put("/item/{item_id}/recibir", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/item/{item_id}/recibir", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def recibir_item(item_id: int, datos: ItemRecepcionRequest, db: Session = Depends(get_db)):
     item = db.query(ItemFactura).filter(ItemFactura.id == item_id).first()
     if not item: 
@@ -725,7 +725,7 @@ def recibir_item(item_id: int, datos: ItemRecepcionRequest, db: Session = Depend
     db.commit()
     return {"mensaje": "Recepción del ítem actualizada correctamente"}
 
-@router.put("/factura/{factura_id}/nota", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/factura/{factura_id}/nota", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_nota_factura(factura_id: int, datos: NotaRequest, db: Session = Depends(get_db)):
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura: raise HTTPException(404, "Factura no encontrada")
@@ -736,7 +736,7 @@ def actualizar_nota_factura(factura_id: int, datos: NotaRequest, db: Session = D
 # ==========================================
 # NUEVO: MARCAR FACTURA COMO "NO RECIBIDO"
 # ==========================================
-@router.put("/factura/{factura_id}/no-recibido", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/factura/{factura_id}/no-recibido", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def marcar_factura_no_recibido(factura_id: int, db: Session = Depends(get_db)):
     factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
     if not factura:
@@ -777,7 +777,7 @@ def _huerfanas_disponibles(db: Session, contenedor_id: int):
     } for h in huerfanas]
 
 
-@router.get("/contenedor/{numero_interno}/fotos-huerfanas")
+@router.get("/contenedor/{numero_interno}/fotos-huerfanas", dependencies=[Depends(requerir_no_tenant)])
 def listar_huerfanas_por_contenedor(numero_interno: str, db: Session = Depends(get_db)):
     """
     Lista todas las fotos-comprobante huérfanas del contenedor identificado por
@@ -792,7 +792,7 @@ def listar_huerfanas_por_contenedor(numero_interno: str, db: Session = Depends(g
     return _huerfanas_disponibles(db, cont.id)
 
 
-@router.get("/contenedor-id/{contenedor_id}/fotos-huerfanas")
+@router.get("/contenedor-id/{contenedor_id}/fotos-huerfanas", dependencies=[Depends(requerir_no_tenant)])
 def listar_huerfanas_por_contenedor_id(contenedor_id: int, db: Session = Depends(get_db)):
     """Variante por id (por si el frontend tiene el id numérico)."""
     if FotoComprobanteHuerfana is None:
@@ -800,7 +800,7 @@ def listar_huerfanas_por_contenedor_id(contenedor_id: int, db: Session = Depends
     return _huerfanas_disponibles(db, contenedor_id)
 
 
-@router.get("/factura/{factura_id}/fotos-huerfanas")
+@router.get("/factura/{factura_id}/fotos-huerfanas", dependencies=[Depends(requerir_no_tenant)])
 def listar_fotos_huerfanas_del_contenedor(factura_id: int, db: Session = Depends(get_db)):
     """
     Lista las fotos-comprobante huérfanas del contenedor al que pertenece esta
@@ -857,7 +857,7 @@ def _mover_a_carpeta_cliente(ruta_origen: str, codigo_cliente: str, numero_factu
     return resultado[1]
 
 
-@router.put("/factura/{factura_id}/asignar-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/factura/{factura_id}/asignar-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depends(get_db)):
     """
     Vincula una foto huérfana a una factura como su foto de comprobante:
@@ -991,7 +991,7 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
     }
 
 
-@router.delete("/factura-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/factura-huerfana/{huerfana_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
     """Descarta una foto huérfana: borra el registro y el archivo del disco."""
     if FotoComprobanteHuerfana is None:
@@ -1009,7 +1009,7 @@ def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
 # ==========================================
 # RECEPCIÓN MASIVA DE FACTURAS
 # ==========================================
-@router.put("/facturas/recepcion-masiva", dependencies=[Depends(requerir_permiso("editar", "crear"))])
+@router.put("/facturas/recepcion-masiva", dependencies=[Depends(requerir_permiso("editar", "crear")), Depends(requerir_no_tenant)])
 def recepcion_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depends(get_db)):
     facturas = db.query(FacturaInventario).filter(FacturaInventario.id.in_(datos.factura_ids)).all()
     
@@ -1031,7 +1031,7 @@ def recepcion_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depen
 # ==========================================
 # REVERTIR RECEPCIÓN A CERO
 # ==========================================
-@router.put("/facturas/revertir-masiva", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/facturas/revertir-masiva", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def revertir_masiva_facturas(datos: RecepcionMasivaRequest, db: Session = Depends(get_db)):
     facturas = db.query(FacturaInventario).filter(FacturaInventario.id.in_(datos.factura_ids)).all()
     

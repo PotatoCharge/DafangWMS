@@ -12,6 +12,34 @@ from typing import Optional, Union
 
 RutaValor = Union[str, Path]
 
+EXTENSIONES_IMAGEN_PERMITIDAS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+MEDIA_TYPES_IMAGEN = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def validar_bytes_imagen(contenido: bytes, extension: str) -> bool:
+    """Comprueba extensión permitida y firma binaria real (JPEG, PNG o WEBP).
+
+    Evita que archivos HTML, SVG, scripts u otros payloads se almacenen
+    renombrados como imagen.
+    """
+    ext = str(extension or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+    if ext not in EXTENSIONES_IMAGEN_PERMITIDAS or not contenido:
+        return False
+    if contenido.startswith(b"\xff\xd8\xff"):
+        return True
+    if contenido.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if len(contenido) >= 12 and contenido[:4] == b"RIFF" and contenido[8:12] == b"WEBP":
+        return True
+    return False
+
 
 class RutaNoPermitida(ValueError):
     """La ruta no es relativa, no está normalizada o se sale de la base."""

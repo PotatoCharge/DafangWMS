@@ -12,7 +12,12 @@ from app.models import Contenedor, FacturaInventario, FotoComprobanteHuerfana, U
 from app.pagination import coincide_sin_acentos, normalizar_limit, patron_like_sin_acentos
 from app.rutas_seguras import borrar_foto_segura, borrar_huerfana_segura, borrar_imagen_segura
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
-from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, factura_pertenece_a_tenant
+from app.security_tenant import (
+    aplicar_filtro_tenant,
+    es_usuario_tenant,
+    factura_pertenece_a_tenant,
+    requerir_no_tenant,
+)
 
 router = APIRouter(prefix="/api/inventario", tags=["Contenedores y Viajes"])
 
@@ -119,7 +124,7 @@ def opciones_contenedores(
         for fila in filas
     ]
 
-@router.post("/contenedor/", dependencies=[Depends(requerir_permiso("crear"))])
+@router.post("/contenedor/", dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)])
 def crear_contenedor_manual(datos: ContenedorUpdate, db: Session = Depends(get_db)):
     if not datos.numero_interno or not datos.numero_interno.strip():
         raise HTTPException(400, "El número de contenedor es obligatorio")
@@ -213,7 +218,7 @@ def obtener_detalle_contenedor(
         "facturas": facturas
     }
 
-@router.put("/contenedor/{contenedor_id}", dependencies=[Depends(requerir_permiso("editar"))])
+@router.put("/contenedor/{contenedor_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 def actualizar_contenedor(contenedor_id: int, datos: ContenedorUpdate, db: Session = Depends(get_db)):
     c = db.query(Contenedor).filter(Contenedor.id == contenedor_id).first()
     if not c:
@@ -243,7 +248,7 @@ def actualizar_contenedor(contenedor_id: int, datos: ContenedorUpdate, db: Sessi
     db.commit()
     return {"mensaje": "Contenedor actualizado y estado de facturas ajustado"}
 
-@router.delete("/contenedor/{contenedor_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete("/contenedor/{contenedor_id}", dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)])
 def eliminar_contenedor(contenedor_id: int, db: Session = Depends(get_db)):
     c = db.query(Contenedor).filter(Contenedor.id == contenedor_id).first()
     if not c:

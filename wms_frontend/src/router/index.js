@@ -11,6 +11,7 @@ const DespachosView = () => import('../views/DespachosView.vue')
 const LegacyView = () => import('../views/LegacyView.vue')
 const UsuariosView = () => import('../views/UsuariosView.vue')
 const RespaldosView = () => import('../views/RespaldosView.vue')
+const SinAccesoView = () => import('../views/SinAccesoView.vue')
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -31,8 +32,14 @@ const router = createRouter({
           name: 'home',
           redirect: () => {
             const auth = useAuthStore()
-            return `/${auth.primeraVista}`
+            return auth.rutaInicial
           },
+        },
+        {
+          path: 'sin-acceso',
+          name: 'sin-acceso',
+          component: SinAccesoView,
+          meta: { requiresAuth: true, title: 'Sin módulos asignados' },
         },
         {
           path: 'facturas',
@@ -105,7 +112,7 @@ router.beforeEach(async (to) => {
 
   if (to.meta.guestOnly) {
     if (auth.autenticado) {
-      return `/${auth.primeraVista}`
+      return auth.rutaInicial
     }
     return true
   }
@@ -117,8 +124,12 @@ router.beforeEach(async (to) => {
     }
   }
 
+  if (to.name === 'sin-acceso') {
+    return auth.primeraVista ? auth.rutaInicial : true
+  }
+
   if (to.meta.requiresAdmin && !auth.esAdmin) {
-    return `/${auth.primeraVista}`
+    return auth.rutaInicial
   }
 
   const permitido = to.meta.permisos
@@ -128,7 +139,7 @@ router.beforeEach(async (to) => {
       : true
 
   if (!permitido) {
-    return `/${auth.primeraVista}`
+    return auth.rutaInicial
   }
 
   return true

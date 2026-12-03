@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { crearPermisosDefault, permisosParaRol } from '../../composables/permisos'
+import { useAuthStore } from '../../stores/auth'
 import { useToast } from '../../composables/useToast'
 import BaseModal from '../ui/BaseModal.vue'
 import AppButton from '../ui/AppButton.vue'
@@ -16,7 +17,27 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'guardar'])
 
+const auth = useAuthStore()
 const { toastWarning } = useToast()
+
+const PERMISOS_CLIENTE_KEYS = [
+  'mod_facturas',
+  'mod_legacy',
+  'ver_foto_factura',
+  'ver_foto_item',
+  'ver_firmas',
+]
+
+function sanearPermisosCliente(permisosObj) {
+  const base = crearPermisosDefault()
+  for (const k of Object.keys(base)) {
+    base[k] = false
+  }
+  for (const k of PERMISOS_CLIENTE_KEYS) {
+    base[k] = Boolean(permisosObj?.[k])
+  }
+  return base
+}
 
 function buildInitialForm() {
   if (props.usuario) {
@@ -75,6 +96,9 @@ function enviar() {
     return
   }
 
+  const permisosFinales =
+    form.value.rol === 'cliente' ? sanearPermisosCliente(form.value.permisos) : form.value.permisos
+
   emit('guardar', {
     id: form.value.id,
     username: form.value.username.trim(),
@@ -85,8 +109,8 @@ function enviar() {
         ? form.value.codigos_clientes_asignados.join(', ')
         : null,
     puede_ver_firmas:
-      form.value.rol === 'admin' ? true : Boolean(form.value.permisos.ver_firmas),
-    permisos: form.value.permisos,
+      form.value.rol === 'admin' ? true : Boolean(permisosFinales.ver_firmas),
+    permisos: permisosFinales,
     activo: form.value.activo,
     exceptuar_horario:
       form.value.rol === 'visor' ? Boolean(form.value.exceptuar_horario) : false,
@@ -132,7 +156,7 @@ function enviar() {
       <div>
         <label class="wms-label">Tipo de cuenta *</label>
         <select v-model="form.rol" @change="alCambiarRol" class="wms-input font-semibold">
-          <option value="admin">Administrador Total (todos los permisos)</option>
+          <option v-if="auth.esAdmin" value="admin">Administrador Total (todos los permisos)</option>
           <option value="visor">Operador / Visor Personalizado</option>
           <option value="cliente">Cliente / Broker (filtrado por código)</option>
         </select>
@@ -146,7 +170,7 @@ function enviar() {
       <PermisosCheckboxes v-model="form.permisos" :rol="form.rol" />
 
       <label
-        v-if="form.rol === 'visor'"
+        v-if="form.rol === 'visor' && auth.esAdmin"
         class="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--wms-surface-2)] border border-[var(--wms-border)] text-sm cursor-pointer select-none"
       >
         <input
