@@ -612,6 +612,8 @@ async def actualizar_factura(
         with db.no_autoflush:
             if contenedor_numero and contenedor_numero.strip():
                 num_cont = contenedor_numero.strip().upper()
+                if num_cont in {"S/N", "N/A"}:
+                    raise HTTPException(400, f"Número de contenedor inválido: '{num_cont}'.")
                 cont_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_cont).first()
                 if not cont_db:
                     cont_db = Contenedor(numero_interno=num_cont)
@@ -621,6 +623,13 @@ async def actualizar_factura(
 
             if codigo_cliente and codigo_cliente.strip():
                 cod_cli = codigo_cliente.strip()
+                if (
+                    cod_cli.casefold() in {"n/a", "s/n", "_huerfanas"}
+                    or "/" in cod_cli
+                    or "\\" in cod_cli
+                    or "\x00" in cod_cli
+                ):
+                    raise HTTPException(400, f"Código de cliente inválido: '{cod_cli}'.")
                 cli_db = db.query(Cliente).filter(Cliente.codigo_cliente == cod_cli).first()
                 if not cli_db:
                     cli_db = Cliente(codigo_cliente=cod_cli, nombre=f"Cliente {cod_cli}")
@@ -787,7 +796,7 @@ def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
 @router.put("/item/{item_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def actualizar_item(
     item_id: int,
-    descripcion: str = Form(...),
+    descripcion: str = Form(""),
     cantidad: int = Form(...),
     medidas: str = Form(""),
     cbm: float = Form(0.0),
@@ -800,6 +809,9 @@ async def actualizar_item(
     if not item:
         raise HTTPException(status_code=404, detail="Artículo no encontrado")
 
+    desc_limpia = (descripcion or "").strip()
+    if not desc_limpia:
+        raise HTTPException(status_code=400, detail="La descripción del artículo es obligatoria.")
     if cantidad < 0:
         raise HTTPException(status_code=400, detail="La cantidad del artículo no puede ser negativa.")
     for campo, val in (("cbm", cbm), ("peso_unitario", peso_unitario), ("peso_total", peso_total)):
@@ -807,7 +819,7 @@ async def actualizar_item(
             raise HTTPException(status_code=400, detail=f"El campo '{campo}' debe ser un número válido mayor o igual a 0.")
 
     diferencia_cajas = cantidad - (item.cantidad or 0)
-    item.descripcion_traducida = descripcion
+    item.descripcion_traducida = desc_limpia
     item.cantidad = cantidad
     item.medidas_caja = medidas
     item.cbm_caja = cbm

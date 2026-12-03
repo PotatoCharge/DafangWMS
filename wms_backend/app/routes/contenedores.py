@@ -254,8 +254,8 @@ def actualizar_contenedor(contenedor_id: int, datos: ContenedorUpdate, db: Sessi
                 raise HTTPException(400, "Ese número ya existe")
             c.numero_interno = num_nuevo
         
-    if datos.serial is not None:
-        c.serial = datos.serial
+    if "serial" in datos.model_fields_set:
+        c.serial = (datos.serial or "").strip() or None
         
     if datos.estado is not None:
         estado_nuevo = datos.estado.strip()

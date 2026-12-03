@@ -19,16 +19,19 @@ const sugeridos = ref([])
 const abierto = ref(false)
 const buscando = ref(false)
 let timer = null
+let seqSugerencias = 0
 
 async function cargarSugerencias(q) {
+  const seq = ++seqSugerencias
   buscando.value = true
   try {
     const items = await dataStore.buscarClientes(q, 25)
+    if (seq !== seqSugerencias) return
     sugeridos.value = items.filter((c) => !props.modelValue.includes(c.codigo))
   } catch {
-    sugeridos.value = []
+    if (seq === seqSugerencias) sugeridos.value = []
   } finally {
-    buscando.value = false
+    if (seq === seqSugerencias) buscando.value = false
   }
 }
 

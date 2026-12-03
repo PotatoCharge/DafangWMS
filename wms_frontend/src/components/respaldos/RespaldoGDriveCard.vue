@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { respaldosService } from '../../services/respaldosService'
 import { useToast } from '../../composables/useToast'
 import { useConfirm } from '../../composables/useConfirm'
@@ -54,11 +54,21 @@ const tieneCredenciales = computed(
 )
 
 const redirectUriEfectivo = computed(() => {
+  if (props.redirectUri) {
+    return props.redirectUri
+  }
   if (typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}/api/respaldos/gdrive/oauth/callback`
   }
-  return props.redirectUri || 'https://dafang.felgve.com/api/respaldos/gdrive/oauth/callback'
+  return 'https://dafang.felgve.com/api/respaldos/gdrive/oauth/callback'
 })
+
+function resetearConectandoEnBfcache() {
+  conectando.value = false
+}
+
+onMounted(() => window.addEventListener('pageshow', resetearConectandoEnBfcache))
+onBeforeUnmount(() => window.removeEventListener('pageshow', resetearConectandoEnBfcache))
 
 const badgeEstado = computed(() => {
   if (conectado.value) return { tone: 'success', label: 'Conectado' }
@@ -158,7 +168,10 @@ async function conectarConGoogle() {
     const origin = typeof window !== 'undefined' ? window.location.origin : null
     const res = await respaldosService.iniciarOAuthGDrive(origin)
     if (res?.auth_url) {
-      window.location.href = res.auth_url
+      window.location.assign(res.auth_url)
+    } else {
+      toastWarning('El servidor no devolvió una URL de autorización válida.')
+      conectando.value = false
     }
   } catch (err) {
     toastCatch(err, 'No se pudo iniciar la conexión OAuth con Google Drive.')

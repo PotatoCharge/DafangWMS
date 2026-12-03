@@ -105,7 +105,7 @@ async function cargarResumen(forzarEscaneo = false) {
     almacenamiento.value = data.almacenamiento
     estadoEjecucion.value = data.estado_ejecucion || { en_curso: false, cancelando: false, respaldo_actual: null }
     ultimoRespaldo.value = data.ultimo_respaldo
-    if (data.gdrive_cuota) gdriveCuota.value = data.gdrive_cuota
+    gdriveCuota.value = data.gdrive_cuota || null
     if (data.redirect_uri_sugerido) redirectUriSugerido.value = data.redirect_uri_sugerido
     if (estadoEjecucion.value?.en_curso) {
       iniciarPolling()
@@ -184,6 +184,28 @@ async function copiarComandoRestaurar() {
     toastSuccess('Comando copiado al portapapeles.')
   } catch {
     toastWarning('No se pudo copiar automáticamente.')
+  }
+}
+
+function alActualizarConfigGDrive(nuevaConfig) {
+  const previa = config.value
+  config.value = nuevaConfig
+  if (!nuevaConfig?.gdrive_conectado) {
+    gdriveCuota.value = null
+    if (almacenamiento.value) {
+      almacenamiento.value = {
+        ...almacenamiento.value,
+        archivos_sincronizados_drive: 0,
+        bytes_sincronizados_drive: 0,
+      }
+    }
+  }
+  const cambioConexion =
+    Boolean(previa?.gdrive_conectado) !== Boolean(nuevaConfig?.gdrive_conectado)
+  const cambioCarpeta =
+    (previa?.gdrive_folder_name || '') !== (nuevaConfig?.gdrive_folder_name || '')
+  if (cambioConexion || cambioCarpeta) {
+    cargarResumen(true)
   }
 }
 
@@ -401,7 +423,7 @@ onBeforeUnmount(() => {
         :config="config"
         :cuota="gdriveCuota"
         :redirect-uri="redirectUriSugerido"
-        @config-actualizada="config = $event"
+        @config-actualizada="alActualizarConfigGDrive"
         @cuota-actualizada="gdriveCuota = $event"
       />
       <RespaldoProgramacionCard

@@ -29,7 +29,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const dataStore = useDataStore()
 const ui = useUiStore()
-const { toastSuccess, toastCatch } = useToast()
+const { toastSuccess, toastWarning, toastCatch } = useToast()
 const { confirmarEliminar } = useConfirm()
 const { obtenerUrlMedia } = useMediaUrl()
 
@@ -100,10 +100,12 @@ function iniciarEdicion() {
   if (!props.puedeEditar) return
   itemEditandoId.value = null
   isEditing.value = true
+  const contVal = (props.factura.contenedor || '').trim()
+  const cliVal = (props.factura.codigo_cliente || '').trim()
   datosEdicion.value = {
     numero_factura: props.factura.numero_factura || '',
-    contenedor: props.factura.contenedor || '',
-    cliente: props.factura.codigo_cliente || '',
+    contenedor: contVal && contVal !== 'S/N' ? contVal : '',
+    cliente: cliVal && cliVal !== 'N/A' ? cliVal : '',
     bultos: props.factura.cantidad_esperada ?? 0,
     recibidas: props.factura.cantidad_recibida ?? 0,
     monto: props.factura.monto_mercancia ?? 0,
@@ -120,12 +122,32 @@ function cancelarEdicionFactura() {
 }
 
 async function guardarEdicion() {
+  const numFactura = (datosEdicion.value.numero_factura || '').trim()
+  if (!numFactura) {
+    toastWarning('El número de factura es obligatorio.')
+    return
+  }
+  const contNum = (datosEdicion.value.contenedor || '').trim()
+  const codCli = (datosEdicion.value.cliente || '').trim()
+  if (contNum.toUpperCase() === 'S/N' || contNum.toUpperCase() === 'N/A') {
+    toastWarning('Ingresa un número de contenedor válido o déjalo vacío.')
+    return
+  }
+  if (['N/A', 'S/N', '_HUERFANAS'].includes(codCli.toUpperCase())) {
+    toastWarning('Ingresa un código de cliente válido o déjalo vacío.')
+    return
+  }
+
   guardandoFactura.value = true
   try {
     const formData = new FormData()
-    formData.append('numero_factura', datosEdicion.value.numero_factura || '')
-    formData.append('contenedor_numero', datosEdicion.value.contenedor || '')
-    formData.append('codigo_cliente', datosEdicion.value.cliente || '')
+    formData.append('numero_factura', numFactura)
+    if (contNum) {
+      formData.append('contenedor_numero', contNum)
+    }
+    if (codCli) {
+      formData.append('codigo_cliente', codCli)
+    }
     formData.append('monto_mercancia', datosEdicion.value.monto || 0)
     formData.append('cbm_total', datosEdicion.value.cbm || 0)
     formData.append('cantidad_esperada', datosEdicion.value.bultos || 0)
@@ -141,7 +163,7 @@ async function guardarEdicion() {
     dataStore.opcionesFacturas.loaded = false
     isEditing.value = false
     emit('cerrar-edicion')
-    toastSuccess(`Factura ${datosEdicion.value.numero_factura} actualizada`)
+    toastSuccess(`Factura ${numFactura} actualizada`)
     emit('recargar')
   } catch (err) {
     toastCatch(err, 'No se pudo actualizar la factura.')
@@ -160,8 +182,8 @@ async function borrarNotaRapida() {
   try {
     await facturasService.guardarNota(props.factura.id, '')
     invalidarCachesFactura()
-    props.factura.notas_faltante = ''
     toastSuccess('Observación eliminada')
+    emit('recargar')
   } catch (err) {
     toastCatch(err, 'No se pudo borrar la nota.')
   }
@@ -246,10 +268,15 @@ function recalcularPesoTotalEdicion() {
 }
 
 async function guardarEdicionItem(id) {
+  const descripcionLimpia = (datosItem.value.descripcion || '').trim()
+  if (!descripcionLimpia) {
+    toastWarning('La descripción del artículo es obligatoria.')
+    return
+  }
   guardandoItem.value = true
   try {
     const formData = new FormData()
-    formData.append('descripcion', datosItem.value.descripcion || '')
+    formData.append('descripcion', descripcionLimpia)
     formData.append('cantidad', datosItem.value.cantidad || 0)
     formData.append('medidas', datosItem.value.medidas || '')
     formData.append('cbm', datosItem.value.cbm || 0)
@@ -450,7 +477,7 @@ watch(
             <div class="flex items-center gap-2">
               <input
                 type="file"
-                accept="image/*"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                 @change="(e) => { datosEdicion.foto = e.target.files[0] || null }"
                 class="wms-input text-xs file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border file:border-[var(--wms-accent-border)] file:text-xs file:font-semibold file:bg-[var(--wms-accent-soft)] file:text-[var(--wms-accent-text)]"
               />
@@ -657,7 +684,7 @@ watch(
                     <div class="flex items-center gap-1">
                       <input
                         type="file"
-                        accept="image/*"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                         @change="(e) => { datosItem.foto = e.target.files[0] || null }"
                         class="w-24 text-[11px] wms-text-secondary"
                       />
@@ -781,7 +808,7 @@ watch(
                 </div>
                 <div>
                   <label class="wms-label">Foto artículo</label>
-                  <input type="file" accept="image/*" @change="(e) => { datosItem.foto = e.target.files[0] || null }" class="wms-input text-xs" />
+                  <input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" @change="(e) => { datosItem.foto = e.target.files[0] || null }" class="wms-input text-xs" />
                 </div>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--wms-divider)]">

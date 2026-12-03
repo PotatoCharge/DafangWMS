@@ -14,7 +14,7 @@ from fpdf.enums import XPos, YPos
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import cast, Date, String, or_
+from sqlalchemy import cast, String, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 from app.database import get_db
@@ -59,6 +59,11 @@ router = APIRouter(
 MAX_FIRMA_BYTES = 15 * 1024 * 1024  # 15 MB
 EXTENSIONES_FIRMA = {"jpg", "jpeg", "png", "webp"}
 ESTADOS_DESPACHO_VALIDOS = frozenset({"En Carga", "Confirmado"})
+
+
+def _ahora_local_naive() -> datetime:
+    """Devuelve la fecha y hora local del servidor sin zona ni microsegundos."""
+    return datetime.now().replace(microsecond=0)
 
 
 def _clave_orden_natural(valor):
@@ -445,8 +450,6 @@ def historial_despachos(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    _sanear_huerfanos_despacho(db)
-
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
 
     if fecha:
@@ -643,8 +646,12 @@ def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session
     if datos.fecha and datos.fecha.strip():
         try:
             nueva_fecha = datetime.strptime(datos.fecha.strip(), "%Y-%m-%d")
-            ahora = datetime.now()
-            d.fecha = nueva_fecha.replace(hour=ahora.hour, minute=ahora.minute, second=ahora.second)
+            hora_base = d.fecha or _ahora_local_naive()
+            d.fecha = nueva_fecha.replace(
+                hour=hora_base.hour,
+                minute=hora_base.minute,
+                second=hora_base.second,
+            )
         except ValueError:
             raise HTTPException(400, "Formato de fecha inválido. Use YYYY-MM-DD.")
 
@@ -672,14 +679,20 @@ def actualizar_despacho(codigo_despacho: str, datos: DespachoUpdate, db: Session
     if datos.ruta is not None:
         d.ruta = datos.ruta.strip() or None
 
-    if datos.retiro_cliente is not None:
-        if datos.retiro_cliente or datos.chofer_id == 0:
+    if datos.retiro_cliente is not None or datos.chofer_id is not None:
+        es_retiro = (
+            bool(datos.retiro_cliente)
+            if datos.retiro_cliente is not None
+            else (datos.chofer_id == 0)
+        )
+        if es_retiro or datos.chofer_id == 0:
             d.retiro_cliente = True
             d.chofer_id = None
         else:
-            if not datos.chofer_id:
+            cid = datos.chofer_id if datos.chofer_id is not None else d.chofer_id
+            if not cid:
                 raise HTTPException(400, "Debe seleccionar un chofer válido si no es retiro personal.")
-            chofer_db = db.query(Chofer).filter(Chofer.id == datos.chofer_id).first()
+            chofer_db = db.query(Chofer).filter(Chofer.id == cid).first()
             if not chofer_db:
                 raise HTTPException(404, "El chofer seleccionado no existe.")
             d.retiro_cliente = False
@@ -751,10 +764,16 @@ def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_d
 # ==========================================
 @router.post("/crear", dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)])
 def crear_camion(datos: DespachoCreate, db: Session = Depends(get_db)):
-    if not datos.retiro_cliente and (not datos.chofer_id or datos.chofer_id == 0):
-        raise HTTPException(status_code=400, detail="Debe asignar un chofer si no es retiro personal.")
+    chofer_id_final = None
+    if not datos.retiro_cliente:
+        if not datos.chofer_id or datos.chofer_id == 0:
+            raise HTTPException(status_code=400, detail="Debe asignar un chofer si no es retiro personal.")
+        chofer_db = db.query(Chofer).filter(Chofer.id == datos.chofer_id).first()
+        if not chofer_db:
+            raise HTTPException(status_code=404, detail="El chofer seleccionado no existe.")
+        chofer_id_final = chofer_db.id
 
-    ahora = datetime.now()
+    ahora = _ahora_local_naive()
     if datos.fecha and datos.fecha.strip():
         try:
             fecha_base = datetime.strptime(datos.fecha.strip(), "%Y-%m-%d")
@@ -764,20 +783,32 @@ def crear_camion(datos: DespachoCreate, db: Session = Depends(get_db)):
     else:
         fecha_final = ahora
 
-    codigo = f"DESP-{fecha_final.strftime('%Y%m%d')}-{ahora.strftime('%H%M%S')}"
+    ruta_limpia = datos.ruta.strip() or None if isinstance(datos.ruta, str) else datos.ruta
+    nuevo_despacho = None
+    codigo = ""
+    for _ in range(5):
+        codigo = f"DESP-{fecha_final.strftime('%Y%m%d')}-{ahora.strftime('%H%M%S')}-{uuid4().hex[:4].upper()}"
+        nuevo_despacho = DespachoCamion(
+            codigo_despacho=codigo,
+            estado="En Carga",
+            ruta=ruta_limpia,
+            retiro_cliente=datos.retiro_cliente,
+            chofer_id=chofer_id_final,
+            hora=ahora.strftime("%I:%M %p"),
+            fecha=fecha_final,
+        )
+        db.add(nuevo_despacho)
+        try:
+            db.commit()
+            db.refresh(nuevo_despacho)
+            break
+        except IntegrityError:
+            db.rollback()
+            nuevo_despacho = None
 
-    nuevo_despacho = DespachoCamion(
-        codigo_despacho=codigo,
-        estado="En Carga",
-        ruta=datos.ruta,
-        retiro_cliente=datos.retiro_cliente,
-        chofer_id=datos.chofer_id if not datos.retiro_cliente else None,
-        hora=ahora.strftime("%I:%M %p"),
-        fecha=fecha_final
-    )
-    db.add(nuevo_despacho)
-    db.commit()
-    db.refresh(nuevo_despacho)
+    if nuevo_despacho is None:
+        raise HTTPException(status_code=409, detail="No se pudo generar un código de despacho único. Intenta nuevamente.")
+
     return {"id": nuevo_despacho.id, "codigo_despacho": codigo}
 
 
@@ -1333,14 +1364,14 @@ def exportar_pdf(
 
         pdf.set_font("helvetica", 'B', 11)
         fecha_str = despacho.fecha.strftime('%Y-%m-%d') if despacho.fecha else "N/A"
-        pdf.cell(0, 8, f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}".rstrip(), **NL)
+        pdf.cell(0, 8, _texto_pdf(f"Fecha y Hora de Salida: {fecha_str}  {formatear_hora_12h(despacho.hora)}".rstrip()), **NL)
 
         texto_cond, texto_placa = _datos_chofer(despacho)
         texto_ruta = despacho.ruta if despacho.ruta else "________________________________________"
 
-        pdf.cell(95, 8, f"Conductor/Cliente: {texto_cond}", **SAME)
-        pdf.cell(95, 8, f"Placa: {texto_placa}", **NL)
-        pdf.cell(0, 8, f"Ruta: {texto_ruta}", **NL)
+        pdf.cell(95, 8, _texto_pdf(f"Conductor/Cliente: {texto_cond}"), **SAME)
+        pdf.cell(95, 8, _texto_pdf(f"Placa: {texto_placa}"), **NL)
+        pdf.cell(0, 8, _texto_pdf(f"Ruta: {texto_ruta}"), **NL)
         pdf.cell(95, 8, f"CBM Total: {total_cbm:.2f} m³", **SAME)
         pdf.cell(95, 8, f"Peso Total: {total_peso:.2f} kg", **NL)
         pdf.ln(5)
@@ -1725,6 +1756,9 @@ def exportar_balance_diario(
     except ValueError:
         raise HTTPException(400, "Formato de fecha inválido.")
 
+    inicio_dia = datetime.combine(fecha_obj, time.min)
+    fin_dia = inicio_dia + timedelta(days=1)
+
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
     despachos_del_dia = (
         query.options(
@@ -1736,7 +1770,7 @@ def exportar_balance_diario(
             .joinedload(DetalleDespacho.factura)
             .joinedload(FacturaInventario.contenedor),
         )
-        .filter(cast(DespachoCamion.fecha, Date) == fecha_obj)
+        .filter(DespachoCamion.fecha >= inicio_dia, DespachoCamion.fecha < fin_dia)
         .all()
     )
 

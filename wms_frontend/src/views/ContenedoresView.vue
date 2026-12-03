@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { contenedoresService } from '../services/contenedoresService'
 import { useAuthStore } from '../stores/auth'
@@ -276,12 +276,6 @@ watch(busquedaDebounced, (nuevoQ) => {
   }
 })
 
-onMounted(() => {
-  if (!numeroRuta.value) {
-    cargarTodosGrupos({ forzar: false })
-  }
-})
-
 function irAContenedor(numero, tab = 'resumen') {
   if (!numero) return
   const basePath = `/contenedores/${encodeURIComponent(numero)}`
@@ -375,7 +369,7 @@ async function guardarEdicion() {
     const nuevoNum = datosEdicion.value.numero_interno.trim().toUpperCase()
     await contenedoresService.actualizar(datosEdicion.value.id, {
       numero_interno: nuevoNum,
-      serial: datosEdicion.value.serial.trim() || null,
+      serial: datosEdicion.value.serial.trim(),
       estado: datosEdicion.value.estado,
     })
     editandoContenedor.value = false

@@ -35,13 +35,15 @@ const { obtenerUrlMedia } = useMediaUrl()
 const puedeCrear = computed(() => auth.tienePermiso('crear'))
 const puedeEditar = computed(() => auth.tienePermiso('editar'))
 const puedeEliminar = computed(() => auth.tienePermiso('eliminar'))
+const puedeQuitarFactura = computed(() => puedeEliminar.value || puedeEditar.value)
 const puedeVerFirmas = computed(() => auth.tienePermiso('ver_firmas'))
 
 const cargando = ref(false)
 const detalle = ref(null)
 const facturasDetalle = ref({})
-const cargandoFacturasDetalle = ref(false)
+const cargandoFacturaIds = ref({})
 const facturasExpandidas = ref([])
+let seqDetalle = 0
 
 // Edit dispatch header
 const editandoDatos = ref(false)
@@ -119,11 +121,36 @@ const firmasFirmadas = computed(() =>
 
 const totalFacturasViaje = computed(() => (detalle.value?.detalles || []).length)
 
+async function cargarFacturaDetalle(facturaId, { forzar = false, seq = seqDetalle } = {}) {
+  if (!facturaId) return
+  if (!forzar && facturasDetalle.value[facturaId]) return
+  cargandoFacturaIds.value = { ...cargandoFacturaIds.value, [facturaId]: true }
+  try {
+    const data = await dataStore.obtenerFactura(facturaId, forzar)
+    if (seq !== seqDetalle) return
+    facturasDetalle.value = { ...facturasDetalle.value, [facturaId]: data }
+  } catch {
+    // La UI muestra aviso si alguna factura no carga
+  } finally {
+    const copia = { ...cargandoFacturaIds.value }
+    delete copia[facturaId]
+    cargandoFacturaIds.value = copia
+  }
+}
+
 async function cargarDetalle({ limpiarBuscador = true } = {}) {
   if (!props.codigo) return
+  const seq = ++seqDetalle
   cargando.value = true
   try {
     const res = await despachosService.obtenerDetalle(props.codigo)
+    if (seq !== seqDetalle) return
+    if (res && Array.isArray(res.detalles)) {
+      res.detalles = res.detalles.map((d) => ({
+        ...d,
+        _cajas_original: d.cajas_enviadas,
+      }))
+    }
     detalle.value = res
     editandoDatos.value = false
     if (limpiarBuscador) {
@@ -132,25 +159,29 @@ async function cargarDetalle({ limpiarBuscador = true } = {}) {
       mostrarDropdown.value = false
     }
 
-    const ids = [...new Set((res.detalles || []).map((d) => d.factura_id))]
-    if (ids.length > 0) {
-      cargandoFacturasDetalle.value = true
-      Promise.all(
-        ids.map(async (id) => {
-          try {
-            facturasDetalle.value[id] = await dataStore.obtenerFactura(id, true)
-          } catch {
-            // La UI muestra aviso si alguna factura no carga
-          }
-        }),
-      ).finally(() => {
-        cargandoFacturasDetalle.value = false
-      })
+    const idsActivos = new Set((res?.detalles || []).map((d) => d.factura_id))
+    facturasExpandidas.value = facturasExpandidas.value.filter((id) => idsActivos.has(id))
+    const copiaDetalle = { ...facturasDetalle.value }
+    for (const key of Object.keys(copiaDetalle)) {
+      if (!idsActivos.has(Number(key))) {
+        delete copiaDetalle[key]
+      }
+    }
+    facturasDetalle.value = copiaDetalle
+
+    if (facturasExpandidas.value.length > 0) {
+      await Promise.all(
+        facturasExpandidas.value.map((id) => cargarFacturaDetalle(id, { forzar: true, seq })),
+      )
     }
   } catch (err) {
-    toastCatch(err, 'No se pudo cargar el detalle del despacho.')
+    if (seq === seqDetalle) {
+      toastCatch(err, 'No se pudo cargar el detalle del despacho.')
+    }
   } finally {
-    cargando.value = false
+    if (seq === seqDetalle) {
+      cargando.value = false
+    }
   }
 }
 
@@ -159,6 +190,7 @@ watch(
   () => {
     facturasExpandidas.value = []
     facturasDetalle.value = {}
+    cargandoFacturaIds.value = {}
     cargarDetalle()
   },
   { immediate: true },
@@ -412,12 +444,16 @@ async function confirmarAgregarFactura() {
 async function actualizarCantidad(det) {
   try {
     await despachosService.actualizarCantidadDetalle(det.detalle_id, Number(det.cajas_enviadas))
+    det._cajas_original = Number(det.cajas_enviadas)
     dataStore.invalidarFactura(det.factura_id)
     dataStore.facturasLoaded = false
     toastSuccess('Cantidad actualizada')
     await cargarDetalle()
     emit('recargar')
   } catch (err) {
+    if (det._cajas_original !== undefined) {
+      det.cajas_enviadas = det._cajas_original
+    }
     toastCatch(err, 'No se pudo actualizar la cantidad.')
   }
 }
@@ -446,6 +482,7 @@ function toggleFactura(facturaId) {
     facturasExpandidas.value = facturasExpandidas.value.filter((x) => x !== facturaId)
   } else {
     facturasExpandidas.value = [...facturasExpandidas.value, facturaId]
+    cargarFacturaDetalle(facturaId, { forzar: false })
   }
 }
 
@@ -494,6 +531,12 @@ async function subirFirma(detalleId, archivo) {
       fila.foto_firma = res?.ruta_foto || fila.foto_firma
       if (fila.factura_id) {
         dataStore.invalidarFactura(fila.factura_id)
+        const copiaDetalle = { ...facturasDetalle.value }
+        delete copiaDetalle[fila.factura_id]
+        facturasDetalle.value = copiaDetalle
+        if (facturasExpandidas.value.includes(fila.factura_id)) {
+          cargarFacturaDetalle(fila.factura_id, { forzar: true })
+        }
       }
       dataStore.facturasLoaded = false
       toastSuccess(`Firma guardada en factura ${fila.numero_factura}`)
@@ -837,7 +880,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                   <th class="px-4 py-3 text-center">Contenedor</th>
                   <th class="px-4 py-3 text-center">Cajas enviadas</th>
                   <th class="px-4 py-3 text-left">Entrega y firma</th>
-                  <th v-if="detalle.estado === 'En Carga'" class="px-4 py-3 text-right w-28">Quitar</th>
+                  <th v-if="detalle.estado === 'En Carga' && puedeQuitarFactura" class="px-4 py-3 text-right w-28">Quitar</th>
                 </tr>
               </thead>
               <tbody class="wms-divide-y">
@@ -943,9 +986,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                         </AppButton>
                       </div>
                     </td>
-                    <td v-if="detalle.estado === 'En Carga'" class="px-4 py-3.5 text-right">
+                    <td v-if="detalle.estado === 'En Carga' && puedeQuitarFactura" class="px-4 py-3.5 text-right">
                       <AppButton
-                        v-if="puedeEliminar"
                         variant="danger-soft"
                         size="xs"
                         icon="trash"
@@ -957,7 +999,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                   </tr>
 
                   <tr v-if="facturasExpandidas.includes(det.factura_id)">
-                    <td :colspan="detalle.estado === 'En Carga' ? 6 : 5" class="p-4 bg-[var(--wms-bg)] border-l-4 border-l-[var(--wms-accent)]">
+                    <td :colspan="detalle.estado === 'En Carga' && puedeQuitarFactura ? 6 : 5" class="p-4 bg-[var(--wms-bg)] border-l-4 border-l-[var(--wms-accent)]">
                       <TarjetaFactura
                         v-if="facturasDetalle[det.factura_id]"
                         :factura="facturasDetalle[det.factura_id]"
@@ -966,7 +1008,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                         @recargar="() => cargarDetalle({ limpiarBuscador: false })"
                       />
                       <p v-else class="text-center text-xs wms-text-muted py-4">
-                        {{ cargandoFacturasDetalle ? 'Cargando cajas...' : 'No se pudo cargar el detalle.' }}
+                        {{ cargandoFacturaIds[det.factura_id] ? 'Cargando cajas...' : 'No se pudo cargar el detalle.' }}
                       </p>
                     </td>
                   </tr>
@@ -1074,7 +1116,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
               </div>
 
               <AppButton
-                v-if="detalle.estado === 'En Carga' && puedeEliminar"
+                v-if="detalle.estado === 'En Carga' && puedeQuitarFactura"
                 variant="danger-soft"
                 size="xs"
                 block
@@ -1093,7 +1135,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                   @recargar="() => cargarDetalle({ limpiarBuscador: false })"
                 />
                 <p v-else class="text-center text-xs wms-text-muted py-3">
-                  {{ cargandoFacturasDetalle ? 'Cargando factura...' : 'Detalle no disponible.' }}
+                  {{ cargandoFacturaIds[det.factura_id] ? 'Cargando factura...' : 'Detalle no disponible.' }}
                 </p>
               </div>
             </div>
@@ -1106,7 +1148,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
     <input
       ref="inputCamara"
       type="file"
-      accept="image/*"
+      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
       capture="environment"
       tabindex="-1"
       aria-hidden="true"
@@ -1116,7 +1158,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
     <input
       ref="inputGaleria"
       type="file"
-      accept="image/*"
+      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
       tabindex="-1"
       aria-hidden="true"
       class="fixed top-0 left-0 w-px h-px opacity-0 overflow-hidden pointer-events-none"

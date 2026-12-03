@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDataStore } from '../../stores/data'
 import { despachosService } from '../../services/despachosService'
@@ -25,12 +25,15 @@ const form = ref({
   ruta: '',
 })
 
+const buscadorRef = ref(null)
 const buscarFactura = ref('')
 const buscarDebounced = useDebouncedValue(buscarFactura, 250)
+const mostrarResultados = ref(false)
 const resultados = ref([])
 const buscando = ref(false)
 const carrito = ref([])
 const guardando = ref(false)
+const despachoCreadoCodigo = ref('')
 let seqBusqueda = 0
 
 watch(buscarDebounced, async (val) => {
@@ -52,6 +55,15 @@ watch(buscarDebounced, async (val) => {
   }
 })
 
+function onPointerDownOutside(e) {
+  if (buscadorRef.value && !buscadorRef.value.contains(e.target)) {
+    mostrarResultados.value = false
+  }
+}
+
+onMounted(() => document.addEventListener('pointerdown', onPointerDownOutside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownOutside))
+
 function disponible(fac) {
   return Math.max(0, (Number(fac.cantidad_recibida) || 0) - (Number(fac.cantidad_despachada) || 0))
 }
@@ -60,6 +72,7 @@ function agregarACarrito(fac) {
   if (carrito.value.some((c) => c.id === fac.id)) {
     buscarFactura.value = ''
     resultados.value = []
+    mostrarResultados.value = false
     return
   }
   const disp = disponible(fac)
@@ -78,6 +91,7 @@ function agregarACarrito(fac) {
   })
   buscarFactura.value = ''
   resultados.value = []
+  mostrarResultados.value = false
 }
 
 async function crearViaje() {
@@ -87,16 +101,27 @@ async function crearViaje() {
   }
 
   guardando.value = true
+  let codigo = despachoCreadoCodigo.value
   try {
     const esRetiro = Number(form.value.chofer_id) === 0
-    const resCrear = await despachosService.crear({
-      ruta: form.value.ruta.trim(),
-      retiro_cliente: esRetiro,
-      chofer_id: esRetiro ? null : Number(form.value.chofer_id),
-      fecha: form.value.fecha,
-    })
+    if (!codigo) {
+      const resCrear = await despachosService.crear({
+        ruta: form.value.ruta.trim(),
+        retiro_cliente: esRetiro,
+        chofer_id: esRetiro ? null : Number(form.value.chofer_id),
+        fecha: form.value.fecha,
+      })
+      codigo = resCrear.codigo_despacho
+      despachoCreadoCodigo.value = codigo
+    } else {
+      await despachosService.actualizar(codigo, {
+        ruta: form.value.ruta.trim(),
+        retiro_cliente: esRetiro,
+        chofer_id: esRetiro ? null : Number(form.value.chofer_id),
+        fecha: form.value.fecha,
+      })
+    }
 
-    const codigo = resCrear.codigo_despacho
     if (carrito.value.length > 0) {
       await despachosService.cargarFacturas(
         codigo,
@@ -109,12 +134,20 @@ async function crearViaje() {
       )
     }
 
+    despachoCreadoCodigo.value = ''
     toastSuccess(`Despacho ${codigo} creado`)
     dataStore.historialFecha = form.value.fecha
     dataStore.facturasLoaded = false
     emit('creado', codigo)
   } catch (err) {
-    toastCatch(err, 'No se pudo crear el despacho.')
+    if (codigo) {
+      toastCatch(
+        err,
+        `El borrador ${codigo} quedó creado, pero no se pudieron cargar las facturas. Ajusta y reintenta para continuar en el mismo viaje.`,
+      )
+    } else {
+      toastCatch(err, 'No se pudo crear el despacho.')
+    }
   } finally {
     guardando.value = false
   }
@@ -162,17 +195,21 @@ async function crearViaje() {
         </p>
       </div>
 
-      <div class="relative">
+      <div ref="buscadorRef" class="relative">
         <AppIcon name="search" :size="17" class="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--wms-text-muted)] pointer-events-none" />
         <input
           v-model="buscarFactura"
           type="text"
           class="wms-input pl-10"
           placeholder="Buscar por N° de factura o cliente disponible..."
+          @focus="mostrarResultados = true"
+          @click="mostrarResultados = true"
+          @input="mostrarResultados = true"
+          @keydown.esc="mostrarResultados = false"
         />
 
         <div
-          v-if="buscarFactura.trim() && (buscando || resultados.length > 0)"
+          v-if="mostrarResultados && buscarFactura.trim() && (buscando || resultados.length > 0)"
           class="absolute z-30 left-0 right-0 mt-1.5 max-h-60 overflow-y-auto wms-popover wms-divide-y"
         >
           <div v-if="buscando" class="px-4 py-3 text-xs wms-text-muted">Buscando...</div>
@@ -227,7 +264,13 @@ async function crearViaje() {
     <div class="flex flex-col-reverse sm:flex-row justify-end gap-2.5">
       <AppButton variant="secondary" @click="emit('cancelar')">Cancelar</AppButton>
       <AppButton type="submit" variant="primary" size="lg" icon="truck" :loading="guardando">
-        {{ carrito.length > 0 ? `Crear viaje (${carrito.length} factura/s)` : 'Crear borrador de viaje' }}
+        {{
+          despachoCreadoCodigo
+            ? `Reintentar carga en ${despachoCreadoCodigo}`
+            : carrito.length > 0
+              ? `Crear viaje (${carrito.length} factura/s)`
+              : 'Crear borrador de viaje'
+        }}
       </AppButton>
     </div>
   </form>

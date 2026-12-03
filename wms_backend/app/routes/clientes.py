@@ -2,6 +2,7 @@ from collections import defaultdict
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 from typing import Optional
@@ -38,6 +39,26 @@ def _normalizar_direccion(valor: Optional[str]) -> Optional[str]:
     return texto or None
 
 
+def _validar_codigo_y_nombre_cliente(codigo: str, nombre: str) -> tuple[str, str]:
+    codigo_limpio = (codigo or "").strip()
+    nombre_limpio = (nombre or "").strip()
+    if not codigo_limpio or not nombre_limpio:
+        raise HTTPException(400, "El código y el nombre del cliente son obligatorios.")
+    if (
+        codigo_limpio in {".", ".."}
+        or "/" in codigo_limpio
+        or "\\" in codigo_limpio
+        or "\x00" in codigo_limpio
+        or codigo_limpio.casefold() == "_huerfanas"
+        or sanitizar_carpeta_ruta(codigo_limpio, "").casefold() == "_huerfanas"
+    ):
+        raise HTTPException(
+            400,
+            "El código de cliente contiene un valor reservado o caracteres no permitidos.",
+        )
+    return codigo_limpio, nombre_limpio
+
+
 def _actualizar_codigos_usuarios(db: Session, codigo_anterior: str, codigo_nuevo: str) -> None:
     """Actualiza referencias en Usuario.codigo_cliente_asignado (único o separado por coma)."""
     usuarios = db.query(Usuario).filter(Usuario.codigo_cliente_asignado.isnot(None)).all()
@@ -67,10 +88,9 @@ def _actualizar_codigos_usuarios(db: Session, codigo_anterior: str, codigo_nuevo
 
 @router.post("/cliente/", dependencies=[Depends(requerir_permiso("crear")), Depends(requerir_no_tenant)])
 def crear_cliente_manual(datos: ClienteCreateUpdate, db: Session = Depends(get_db)):
-    codigo_limpio = (datos.codigo_cliente or "").strip()
-    nombre_limpio = (datos.nombre or "").strip()
-    if not codigo_limpio or not nombre_limpio:
-        raise HTTPException(400, "El código y el nombre del cliente son obligatorios.")
+    codigo_limpio, nombre_limpio = _validar_codigo_y_nombre_cliente(
+        datos.codigo_cliente, datos.nombre
+    )
     if db.query(Cliente).filter(Cliente.codigo_cliente == codigo_limpio).first():
         raise HTTPException(400, "El código de cliente ya está en uso.")
     nuevo_cliente = Cliente(
@@ -80,7 +100,11 @@ def crear_cliente_manual(datos: ClienteCreateUpdate, db: Session = Depends(get_d
         direccion=_normalizar_direccion(datos.direccion),
     )
     db.add(nuevo_cliente)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "El código de cliente ya está en uso.")
     return {"mensaje": "Cliente creado exitosamente"}
 
 @router.put("/cliente/{cliente_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
@@ -88,10 +112,9 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
     cliente = db.query(Cliente).filter(Cliente.id == cliente_id).first()
     if not cliente:
         raise HTTPException(404, "Cliente no encontrado")
-    codigo_nuevo = (datos.codigo_cliente or "").strip()
-    nombre_nuevo = (datos.nombre or "").strip()
-    if not codigo_nuevo or not nombre_nuevo:
-        raise HTTPException(400, "El código y el nombre del cliente son obligatorios.")
+    codigo_nuevo, nombre_nuevo = _validar_codigo_y_nombre_cliente(
+        datos.codigo_cliente, datos.nombre
+    )
     if codigo_nuevo != cliente.codigo_cliente and db.query(Cliente).filter(Cliente.codigo_cliente == codigo_nuevo).first():
         raise HTTPException(400, "El nuevo código de cliente ya pertenece a otra persona.")
     codigo_anterior = cliente.codigo_cliente
@@ -101,61 +124,65 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
     if "direccion" in datos.model_fields_set:
         cliente.direccion = _normalizar_direccion(datos.direccion)
 
-    db.flush()
     movidos = []
-    if codigo_nuevo != codigo_anterior:
-        _actualizar_codigos_usuarios(db, codigo_anterior, codigo_nuevo)
-
-        pagos_fac = (
-            db.query(PagoFactura)
-            .filter(PagoFactura.cliente_id == cliente.id)
-            .all()
-        )
-        pagos_por_numero = defaultdict(list)
-        for pf in pagos_fac:
-            pagos_por_numero[pf.numero_factura].append(pf)
-
-        rutas_mapeadas: dict[str, str] = {}
-        numeros_reubicados: set[str] = set()
-        for factura in cliente.facturas:
-            numeros_reubicados.add(factura.numero_factura)
-            movidos.extend(
-                reubicar_archivos_factura(
-                    factura,
-                    cliente.codigo_cliente,
-                    factura.numero_factura,
-                    pagos_factura=pagos_por_numero.get(factura.numero_factura),
-                    rutas_mapeadas=rutas_mapeadas,
-                )
-            )
-
-        # Reubicar comprobantes de PagoFactura que ya no tengan fila activa en FacturaInventario
-        cli_seg = sanitizar_carpeta_ruta(cliente.codigo_cliente, "N_A")
-        for num_fac, lista_pf in pagos_por_numero.items():
-            if num_fac in numeros_reubicados:
-                continue
-            fac_seg = sanitizar_carpeta_ruta(num_fac, "factura")
-            for pf in lista_pf:
-                if not pf.comprobante_url:
-                    continue
-                ruta_norm = str(pf.comprobante_url).strip().lstrip("/")
-                if ruta_norm in rutas_mapeadas:
-                    pf.comprobante_url = rutas_mapeadas[ruta_norm]
-                    continue
-                try:
-                    origen = ruta_de_imagen(pf.comprobante_url, debe_existir=True)
-                except RutaNoPermitida:
-                    continue
-                resultado = mover_archivo_bajo_imagenes(
-                    origen, Path("static", "images", cli_seg, fac_seg)
-                )
-                if resultado is not None:
-                    destino_resuelto, nueva_ruta = resultado
-                    rutas_mapeadas[ruta_norm] = nueva_ruta
-                    movidos.append((origen, destino_resuelto))
-                    pf.comprobante_url = nueva_ruta
     try:
+        db.flush()
+        if codigo_nuevo != codigo_anterior:
+            _actualizar_codigos_usuarios(db, codigo_anterior, codigo_nuevo)
+
+            pagos_fac = (
+                db.query(PagoFactura)
+                .filter(PagoFactura.cliente_id == cliente.id)
+                .all()
+            )
+            pagos_por_numero = defaultdict(list)
+            for pf in pagos_fac:
+                pagos_por_numero[pf.numero_factura].append(pf)
+
+            rutas_mapeadas: dict[str, str] = {}
+            numeros_reubicados: set[str] = set()
+            for factura in cliente.facturas:
+                numeros_reubicados.add(factura.numero_factura)
+                movidos.extend(
+                    reubicar_archivos_factura(
+                        factura,
+                        cliente.codigo_cliente,
+                        factura.numero_factura,
+                        pagos_factura=pagos_por_numero.get(factura.numero_factura),
+                        rutas_mapeadas=rutas_mapeadas,
+                    )
+                )
+
+            # Reubicar comprobantes de PagoFactura que ya no tengan fila activa en FacturaInventario
+            cli_seg = sanitizar_carpeta_ruta(cliente.codigo_cliente, "N_A")
+            for num_fac, lista_pf in pagos_por_numero.items():
+                if num_fac in numeros_reubicados:
+                    continue
+                fac_seg = sanitizar_carpeta_ruta(num_fac, "factura")
+                for pf in lista_pf:
+                    if not pf.comprobante_url:
+                        continue
+                    ruta_norm = str(pf.comprobante_url).strip().lstrip("/")
+                    if ruta_norm in rutas_mapeadas:
+                        pf.comprobante_url = rutas_mapeadas[ruta_norm]
+                        continue
+                    try:
+                        origen = ruta_de_imagen(pf.comprobante_url, debe_existir=True)
+                    except RutaNoPermitida:
+                        continue
+                    resultado = mover_archivo_bajo_imagenes(
+                        origen, Path("static", "images", cli_seg, fac_seg)
+                    )
+                    if resultado is not None:
+                        destino_resuelto, nueva_ruta = resultado
+                        rutas_mapeadas[ruta_norm] = nueva_ruta
+                        movidos.append((origen, destino_resuelto))
+                        pf.comprobante_url = nueva_ruta
         db.commit()
+    except IntegrityError:
+        revertir_archivos_movidos(movidos)
+        db.rollback()
+        raise HTTPException(400, "El nuevo código de cliente ya pertenece a otra persona.")
     except Exception:
         revertir_archivos_movidos(movidos)
         db.rollback()

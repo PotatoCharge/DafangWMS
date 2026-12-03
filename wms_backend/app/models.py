@@ -10,6 +10,11 @@ def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def localnow():
+    """Hora local naive del servidor para fechas operativas diarias (DespachoCamion)."""
+    return datetime.now().replace(microsecond=0)
+
+
 class Cliente(Base):
     __tablename__ = "clientes"
     id = Column(Integer, primary_key=True, index=True)
@@ -141,7 +146,7 @@ class DespachoCamion(Base):
     id = Column(Integer, primary_key=True, index=True)
     codigo_despacho = Column(String, unique=True, index=True, nullable=False)
     estado = Column(String, default="En Carga")
-    fecha = Column(DateTime, default=utcnow)
+    fecha = Column(DateTime, default=localnow)
     hora = Column(String, nullable=True)
     ruta = Column(String, nullable=True)
     retiro_cliente = Column(Boolean, default=False)

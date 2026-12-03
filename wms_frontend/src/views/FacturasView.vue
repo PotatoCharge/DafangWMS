@@ -110,7 +110,6 @@ async function cargar(skip = 0, { conservarExpandidas = false } = {}) {
 }
 
 watch([qDebounced, filtroCliente, filtroContenedor, filtroEstado, agruparFacturas], () => {
-  if (!facturasLoaded.value) return
   cargar(0, { conservarExpandidas: false })
 })
 

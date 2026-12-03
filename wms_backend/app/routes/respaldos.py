@@ -75,33 +75,57 @@ class EjecutarRespaldoRequest(BaseModel):
     sincronizar_firmas_legacy: Optional[bool] = None
 
 
-def _origenes_permitidos() -> set[str]:
-    cors_env = os.getenv("CORS_ORIGINS", "https://dafang.felgve.com")
-    origenes = {o.strip().rstrip("/") for o in cors_env.split(",") if o.strip()}
+def _origenes_permitidos_lista() -> list[str]:
+    origenes: list[str] = []
     pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if pub:
-        origenes.add(pub)
+        origenes.append(pub)
+    cors_env = os.getenv("CORS_ORIGINS", "https://dafang.felgve.com")
+    for o in cors_env.split(","):
+        limpio = o.strip().rstrip("/")
+        if limpio and limpio not in origenes:
+            origenes.append(limpio)
+    if not origenes:
+        origenes.append("https://dafang.felgve.com")
     return origenes
 
 
+def _origenes_permitidos() -> set[str]:
+    return set(_origenes_permitidos_lista())
+
+
 def _resolver_redirect_uri(request: Request, origin_solicitado: Optional[str] = None) -> str:
-    """Calcula el Redirect URI autorizado respetando PUBLIC_BASE_URL, CORS_ORIGINS y proxy headers."""
-    pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    """Calcula el Redirect URI autorizado respetando PUBLIC_BASE_URL y la lista blanca de orígenes."""
+    permitidos_lista = _origenes_permitidos_lista()
+    permitidos = set(permitidos_lista)
+
     if origin_solicitado:
         limpio = origin_solicitado.strip().rstrip("/")
-        if limpio in _origenes_permitidos():
+        if limpio in permitidos:
             return f"{limpio}/api/respaldos/gdrive/oauth/callback"
+
+    pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if pub:
         return f"{pub}/api/respaldos/gdrive/oauth/callback"
 
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
-    return f"{proto}://{host}/api/respaldos/gdrive/oauth/callback"
+    if proto in ("http", "https") and host:
+        candidato = f"{proto}://{host}".rstrip("/")
+        if candidato in permitidos:
+            return f"{candidato}/api/respaldos/gdrive/oauth/callback"
+
+    return f"{permitidos_lista[0]}/api/respaldos/gdrive/oauth/callback"
 
 
 def _url_retorno_frontend(redirect_uri: str, params: dict) -> str:
     parsed = urllib.parse.urlparse(redirect_uri)
-    base = f"{parsed.scheme}://{parsed.netloc}/respaldos" if parsed.scheme and parsed.netloc else "/respaldos"
+    origen = (
+        f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+        if parsed.scheme in ("http", "https") and parsed.netloc
+        else ""
+    )
+    base = f"{origen}/respaldos" if origen and origen in _origenes_permitidos() else "/respaldos"
     query = urllib.parse.urlencode(params)
     return f"{base}?{query}" if query else base
 

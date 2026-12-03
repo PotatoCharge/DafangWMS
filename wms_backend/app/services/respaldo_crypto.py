@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 import threading
 import time
@@ -48,20 +49,31 @@ def _obtener_fernet(secret_key: str | None = None) -> Fernet:
     return Fernet(base64.urlsafe_b64encode(digest))
 
 
-# Cachea el objeto Fernet por hash de SECRET_KEY para no recomputar PBKDF2 en cada llamada.
+# Cachea el objeto Fernet por clave para no recomputar PBKDF2 en cada llamada.
 _fernet_cache_lock = threading.Lock()
 _fernet_cache: Dict[str, Fernet] = {}
 
 
-def _fernet_actual() -> Fernet:
-    clave = SECRET_KEY
+def _obtener_clave_maestra_respaldos() -> str:
+    clave_backup = (os.getenv("BACKUP_ENCRYPTION_KEY") or "").strip()
+    if clave_backup:
+        return clave_backup
+    return SECRET_KEY
+
+
+def _fernet_para_clave(clave: str) -> Fernet:
     with _fernet_cache_lock:
         inst = _fernet_cache.get(clave)
         if inst is None:
             inst = _obtener_fernet(clave)
-            _fernet_cache.clear()
+            if len(_fernet_cache) >= 8:
+                _fernet_cache.clear()
             _fernet_cache[clave] = inst
         return inst
+
+
+def _fernet_actual() -> Fernet:
+    return _fernet_para_clave(_obtener_clave_maestra_respaldos())
 
 
 def cifrar_secreto(texto: str) -> str:
@@ -76,12 +88,24 @@ def descifrar_secreto(token_cifrado: str | None) -> str:
     """Descifra un secreto previamente cifrado con ``cifrar_secreto``."""
     if not token_cifrado:
         return ""
+    raw_bytes = str(token_cifrado).encode("ascii")
     try:
-        return _fernet_actual().decrypt(str(token_cifrado).encode("ascii")).decode("utf-8")
-    except (InvalidToken, ValueError, TypeError) as exc:
+        return _fernet_actual().decrypt(raw_bytes).decode("utf-8")
+    except InvalidToken as exc:
+        clave_backup = (os.getenv("BACKUP_ENCRYPTION_KEY") or "").strip()
+        if clave_backup and clave_backup != SECRET_KEY:
+            try:
+                return _fernet_para_clave(SECRET_KEY).decrypt(raw_bytes).decode("utf-8")
+            except (InvalidToken, ValueError, TypeError):
+                pass
         raise ErrorDescifradoSecreto(
             "No se pudieron descifrar las credenciales guardadas de Google Drive "
-            "(es posible que haya cambiado SECRET_KEY). Vuelve a guardar las credenciales y reconectar."
+            "(es posible que haya cambiado BACKUP_ENCRYPTION_KEY o SECRET_KEY). Vuelve a guardar las credenciales y reconectar."
+        ) from exc
+    except (ValueError, TypeError) as exc:
+        raise ErrorDescifradoSecreto(
+            "No se pudieron descifrar las credenciales guardadas de Google Drive "
+            "(es posible que haya cambiado BACKUP_ENCRYPTION_KEY o SECRET_KEY). Vuelve a guardar las credenciales y reconectar."
         ) from exc
 
 

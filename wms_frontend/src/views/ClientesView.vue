@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useAuthStore } from '../stores/auth'
@@ -45,13 +45,11 @@ const busquedaClientes = ref(clientesQ.value || '')
 const busquedaDebounced = useDebouncedValue(busquedaClientes, 300)
 
 // Profile deep-link state
-const codigoRuta = computed(() => {
-  const raw = route.params.codigo
-  return raw ? decodeURIComponent(String(raw)) : ''
-})
+const codigoRuta = computed(() => (route.params.codigo ? String(route.params.codigo) : ''))
 const clienteActual = ref(null)
 const facturasCliente = ref([])
 const cargandoPerfil = ref(false)
+let seqPerfil = 0
 const filtroFacturasTexto = ref('')
 const filtroContenedorCliente = ref('')
 const claveFacturaSeleccionada = ref('')
@@ -77,20 +75,23 @@ async function cargarDirectorio(skip = 0) {
 }
 
 watch(busquedaDebounced, () => {
-  if (!clientesLoaded.value || codigoRuta.value) return
+  if (codigoRuta.value) return
   cargarDirectorio(0)
 })
 
 async function cargarPerfil(codigo) {
+  const seq = ++seqPerfil
   if (!codigo) {
     clienteActual.value = null
     facturasCliente.value = []
     claveFacturaSeleccionada.value = ''
+    cargandoPerfil.value = false
     return
   }
   cargandoPerfil.value = true
   try {
     const res = await clientesService.obtenerDetalle(codigo)
+    if (seq !== seqPerfil) return
     clienteActual.value = res.cliente
     const codigoCliente = res.cliente?.codigo || ''
     const nombreCliente = res.cliente?.nombre || ''
@@ -109,10 +110,13 @@ async function cargarPerfil(codigo) {
       claveFacturaSeleccionada.value = ''
     }
   } catch (err) {
+    if (seq !== seqPerfil) return
     toastCatch(err, 'No se pudo cargar el perfil del cliente.')
     clienteActual.value = null
   } finally {
-    cargandoPerfil.value = false
+    if (seq === seqPerfil) {
+      cargandoPerfil.value = false
+    }
   }
 }
 
@@ -258,12 +262,6 @@ async function alGuardarFacturaManual() {
   dataStore.opcionesFacturas.loaded = false
   await cargarPerfil(codigoRuta.value)
 }
-
-onMounted(() => {
-  if (!codigoRuta.value && !clientesLoaded.value) {
-    cargarDirectorio(0)
-  }
-})
 </script>
 
 <template>

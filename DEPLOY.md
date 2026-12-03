@@ -98,8 +98,11 @@ DATABASE_URL="postgresql://usuario:password@host:5432/nombre_db?sslmode=require"
 SECRET_KEY="cadena_aleatoria_larga_y_estable"
 SETUP_TOKEN="otra_cadena_aleatoria_larga"
 CORS_ORIGINS="https://dafang.felgve.com"
+PUBLIC_BASE_URL="https://dafang.felgve.com"
 COOKIE_SECURE="true"
 COOKIE_SAMESITE="lax"
+# Opcional: llave independiente para credenciales OAuth de Drive (si falta, usa SECRET_KEY)
+# BACKUP_ENCRYPTION_KEY="otra_cadena_aleatoria_larga_y_estable"
 ```
 
 Generar secretos:
@@ -109,8 +112,9 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 - `COOKIE_SECURE="true"` es obligatorio en producción (HTTPS).
-- `COOKIE_SAMESITE="lax"` funciona cuando Caddy sirve frontend y API en el mismo dominio. Si frontend y backend están en dominios distintos, usa `none` (siempre con `COOKIE_SECURE=true`).
-- No cambies `SECRET_KEY` entre reinicios: invalida todas las sesiones.
+- `COOKIE_SAMESITE="lax"` funciona cuando Caddy sirve frontend y API en el mismo dominio (y es necesario para el retorno cross-site desde Google OAuth en `/respaldos`; **nunca** uses `"strict"` si vas a conectar Google Drive). Si frontend y backend están en dominios distintos, usa `none` (siempre con `COOKIE_SECURE=true`).
+- `PUBLIC_BASE_URL` fija el dominio autorizado para construir el Redirect URI de Google Drive sin depender de cabeceras `X-Forwarded-*`.
+- No cambies `SECRET_KEY` entre reinicios: invalida todas las sesiones (y las credenciales de Drive si no definiste `BACKUP_ENCRYPTION_KEY`).
 - No agregues `http://localhost:5173` a `CORS_ORIGINS` en producción.
 
 ### 3.3 Directorio de imágenes
@@ -353,7 +357,7 @@ El sistema incluye un módulo exclusivo para usuarios con rol **`admin`** (`/res
    ```
 4. Descarga `credentials.json`, entra en `https://dafang.felgve.com/respaldos` como administrador, impórtalo en la tarjeta de Google Drive y pulsa **Conectar con Google Drive**.
 
-> No requiere modificar `/etc/caddy/Caddyfile` porque Caddy ya reenvía `/api/*` al backend. Las credenciales y el `refresh_token` se guardan cifrados con Fernet usando `SECRET_KEY`.
+> No requiere modificar `/etc/caddy/Caddyfile` porque Caddy ya reenvía `/api/*` al backend. Asegúrate de tener configurado `PUBLIC_BASE_URL="https://dafang.felgve.com"` y `COOKIE_SAMESITE="lax"` (no `"strict"`, para que la sesión sobreviva al redirect desde Google). Las credenciales y el `refresh_token` se guardan cifrados con Fernet usando `BACKUP_ENCRYPTION_KEY` (o `SECRET_KEY` si no se define).
 
 ### 9.2 Verificación y restauración de un respaldo de BD
 

@@ -125,7 +125,7 @@ app.add_middleware(
 )
 
 os.makedirs(os.path.join("static", "images"), exist_ok=True)
-os.makedirs(os.path.join("static", "Facturas_Firmadas"), exist_ok=True)
+os.makedirs(obtener_dir_firmas_legacy(), exist_ok=True)
 
 
 @app.get("/archivos/{path:path}")
@@ -213,7 +213,8 @@ def obtener_archivo_protegido(
             for cod in codigos_permitidos
         } | set(codigos_permitidos)
         codigos_sanitizados.discard("")
-        if carpeta_cliente not in codigos_sanitizados:
+        codigos_norm = {c.casefold() for c in codigos_sanitizados if c}
+        if carpeta_cliente_norm not in codigos_norm:
             raise HTTPException(status_code=403, detail="No tienes permiso para ver archivos de este cliente.")
 
     es_firma = (
@@ -286,10 +287,7 @@ app.include_router(
     dependencies=[Depends(requerir_permiso("mod_contenedores", "mod_inventario"))],
 )
 app.include_router(despachos.router, dependencies=[Depends(requerir_permiso("mod_despachos"))])
-app.include_router(
-    pagos.router,
-    dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)],
-)
+app.include_router(pagos.router)
 @app.get("/")
 def read_root():
     return {"status": "Servidor WMS modular inicializado", "framework": "FastAPI"}

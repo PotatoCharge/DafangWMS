@@ -77,7 +77,6 @@ async function cargar(skip = 0) {
 }
 
 watch([qDebounced, fechaSeleccionada], () => {
-  if (!historialLoaded.value) return
   cargar(0)
 })
 

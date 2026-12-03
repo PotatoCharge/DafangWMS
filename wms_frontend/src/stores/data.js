@@ -215,18 +215,13 @@ export const useDataStore = defineStore('data', {
       }
     },
 
-    actualizarFechaHistorial(codigoOrFecha, nuevaFecha) {
-      const fecha = nuevaFecha !== undefined ? nuevaFecha : codigoOrFecha
-      if (fecha !== undefined) {
-        this.historialFecha = fecha
-      }
-      if (nuevaFecha !== undefined && codigoOrFecha) {
-        const item = this.historial.find(
-          (d) => d.codigo === codigoOrFecha || d.codigo_despacho === codigoOrFecha,
-        )
-        if (item && nuevaFecha) {
-          item.fecha = nuevaFecha
-        }
+    actualizarFechaHistorial(codigo, nuevaFecha) {
+      if (!codigo || !nuevaFecha) return
+      const item = this.historial.find(
+        (d) => d.codigo === codigo || d.codigo_despacho === codigo,
+      )
+      if (item) {
+        item.fecha = nuevaFecha
       }
     },
 
@@ -319,12 +314,19 @@ export const useDataStore = defineStore('data', {
     },
 
     limpiar() {
+      this._seqFacturas += 1
+      this._seqClientes += 1
+      this._seqHistorial += 1
+      this._seqContenedores['1'] = (this._seqContenedores['1'] || 0) + 1
+      this._seqContenedores['2'] = (this._seqContenedores['2'] || 0) + 1
+      this._seqContenedores.otros = (this._seqContenedores.otros || 0) + 1
+
       this.facturas = []
       this.facturasTotal = 0
       this.facturasSkip = 0
       this.facturasLoaded = false
       this.facturasLoading = false
-      this.facturasFiltros = { q: '', estado: '', contenedor: '', cliente: '' }
+      this.facturasFiltros = { q: '', estado: '', contenedor: '', cliente: '', agrupar: true }
 
       this.clientes = []
       this.clientesTotal = 0

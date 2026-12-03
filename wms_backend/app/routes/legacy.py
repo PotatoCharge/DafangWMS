@@ -62,6 +62,7 @@ def panel_legacy(
 ):
     """Resumen, filtros y página de facturas en una sola llamada."""
     codigos = _codigos_tenant_opcional(current_user)
+    ver_firmas = bool(obtener_permisos_usuario(current_user).get("ver_firmas", False))
     eff_limit = normalizar_limit(limit) if limit > 0 else 50
     return obtener_panel_legacy(
         db=db,
@@ -73,6 +74,7 @@ def panel_legacy(
         offset=offset,
         limit=eff_limit,
         codigos_tenant=codigos,
+        ver_firmas=ver_firmas,
     )
 
 
@@ -89,6 +91,7 @@ def obtener_facturas_legacy(
     current_user: Usuario = Depends(get_current_user),
 ):
     codigos = _codigos_tenant_opcional(current_user)
+    ver_firmas = bool(obtener_permisos_usuario(current_user).get("ver_firmas", False))
     eff_limit = normalizar_limit(limit) if limit > 0 else 50
     return listar_facturas_legacy(
         db=db,
@@ -100,6 +103,7 @@ def obtener_facturas_legacy(
         offset=offset,
         limit=eff_limit,
         codigos_tenant=codigos,
+        ver_firmas=ver_firmas,
     )
 
 
@@ -115,6 +119,7 @@ async def subir_firma_factura_legacy(
     current_user: Usuario = Depends(get_current_user),
 ):
     codigos = _codigos_tenant_opcional(current_user)
+    ver_firmas = bool(obtener_permisos_usuario(current_user).get("ver_firmas", False))
     contenido = await leer_upload_con_limite(foto, MAX_UPLOAD_IMAGE_BYTES, "La imagen de firma")
     try:
         actualizada = guardar_firma_legacy(
@@ -123,6 +128,7 @@ async def subir_firma_factura_legacy(
             file_bytes=contenido,
             despacho_id=despacho_id,
             codigos_tenant=codigos,
+            ver_firmas=ver_firmas,
         )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))

@@ -17,7 +17,8 @@ const ui = useUiStore()
 const { toastSuccess, toastCatch } = useToast()
 const { obtenerUrlMedia } = useMediaUrl()
 
-const puedeSubirFirma = computed(() => auth.tienePermiso('editar') || auth.tienePermiso('crear'))
+const esTenant = computed(() => auth.rol === 'cliente' || Boolean((auth.codigoCliente || '').trim()))
+const puedeSubirFirma = computed(() => !esTenant.value && (auth.tienePermiso('editar') || auth.tienePermiso('crear')))
 const puedeVerFirmas = computed(() => auth.tienePermiso('ver_firmas'))
 
 const cargando = ref(false)
@@ -368,15 +369,25 @@ onMounted(() => {
               </td>
               <td class="px-4 py-3.5">
                 <div class="flex flex-wrap gap-1">
-                  <button
+                  <template
                     v-for="cont in (fac.contenedores?.length ? fac.contenedores : [fac.container || 'S/N'])"
                     :key="cont"
-                    type="button"
-                    @click="filtroContenedor = String(cont)"
-                    class="px-2 py-0.5 rounded-md bg-[var(--wms-surface-2)] border border-[var(--wms-border-strong)] hover:border-[var(--wms-accent-border)] wms-text-secondary hover:text-[var(--wms-accent-text)] text-xs font-bold cursor-pointer"
                   >
-                    {{ cont }}
-                  </button>
+                    <button
+                      v-if="String(cont) !== 'S/N'"
+                      type="button"
+                      @click="filtroContenedor = String(cont)"
+                      class="px-2 py-0.5 rounded-md bg-[var(--wms-surface-2)] border border-[var(--wms-border-strong)] hover:border-[var(--wms-accent-border)] wms-text-secondary hover:text-[var(--wms-accent-text)] text-xs font-bold cursor-pointer"
+                    >
+                      {{ cont }}
+                    </button>
+                    <span
+                      v-else
+                      class="px-2 py-0.5 rounded-md bg-[var(--wms-surface-2)] border border-[var(--wms-border)] wms-text-subtle text-xs font-semibold"
+                    >
+                      S/N
+                    </span>
+                  </template>
                 </div>
               </td>
               <td class="px-4 py-3.5">
@@ -554,7 +565,7 @@ onMounted(() => {
     <input
       ref="inputArchivoFirma"
       type="file"
-      accept="image/*"
+      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
       tabindex="-1"
       aria-hidden="true"
       class="fixed top-0 left-0 w-px h-px opacity-0 overflow-hidden pointer-events-none"

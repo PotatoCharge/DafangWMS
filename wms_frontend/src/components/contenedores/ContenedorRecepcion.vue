@@ -162,6 +162,26 @@ function llenarCantidadEsperada(item) {
   cantidadesDraft[item.id] = Number(item.cantidad) || 0
 }
 
+function todasNoRecibidas(grupo) {
+  const lista = grupo?.facturas || []
+  return lista.length > 0 && lista.every((f) => f.estado_llegada === 'No Recibido')
+}
+
+function algunaNoRecibida(grupo) {
+  const lista = grupo?.facturas || []
+  return lista.some((f) => f.estado_llegada === 'No Recibido')
+}
+
+function revertiblesGrupo(grupo) {
+  return (grupo?.facturas || [])
+    .filter(
+      (f) =>
+        ((Number(f.cantidad_recibida) || 0) > 0 || f.estado_llegada === 'No Recibido') &&
+        (Number(f.cantidad_despachada) || 0) === 0,
+    )
+    .map((f) => f.id)
+}
+
 function abrirFoto(ruta, titulo) {
   const url = obtenerUrlMedia(ruta)
   if (url) ui.abrirVisor(url, titulo)
@@ -432,14 +452,20 @@ async function guardarRecepcionItem(item) {
               Recibir todo del cliente
             </AppButton>
             <template v-else-if="grupo.pendientesIds.length === 0">
-              <StatusBadge status="Recibida">Inventario completo</StatusBadge>
+              <StatusBadge v-if="todasNoRecibidas(grupo)" status="No Recibido">
+                No recibido
+              </StatusBadge>
+              <StatusBadge v-else-if="algunaNoRecibida(grupo)" status="Llegada Parcial">
+                Conteo cerrado (con faltantes)
+              </StatusBadge>
+              <StatusBadge v-else status="Recibida">Inventario completo</StatusBadge>
               <AppButton
-                v-if="puedeContar && !contenedorEnTransito"
+                v-if="puedeContar && !contenedorEnTransito && revertiblesGrupo(grupo).length > 0"
                 variant="danger-soft"
                 size="xs"
                 icon="refresh"
                 :loading="procesandoAccion"
-                @click="revertirMasivo(grupo.facturas.map((f) => f.id))"
+                @click="revertirMasivo(revertiblesGrupo(grupo))"
               >
                 Revertir a 0
               </AppButton>

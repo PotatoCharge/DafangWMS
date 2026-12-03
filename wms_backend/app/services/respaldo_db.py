@@ -35,9 +35,10 @@ from app.database import Base
 BATCH_READ_SIZE = 500
 INSERT_GROUP_SIZE = 50
 
-# Tablas internas de caché/historial de respaldos que no conviene congelar dentro
-# de cada volcado (evita grabar una fila 'en_progreso' o cachés ligados a otra cuenta Drive).
+# Tablas internas de caché/configuración/historial de respaldos que no conviene congelar dentro
+# de cada volcado (evita grabar secretos OAuth cifrados, cachés Drive o filas 'en_progreso').
 TABLAS_EXCLUIDAS_DUMP = frozenset({
+    "configuracion_respaldos",
     "historial_respaldos",
     "respaldos_archivos_sync",
     "respaldos_drive_carpetas",
@@ -129,18 +130,39 @@ def formatear_literal_sql(valor: Any, dialect: str = "postgresql") -> str:
 
 def _obtener_tablas_ordenadas(conn) -> List[str]:
     """Devuelve las tablas existentes en orden topológico de claves foráneas."""
+    try:
+        import app.models  # noqa: F401
+    except ImportError:
+        pass
+
     inspector = inspect(conn)
     existentes = set(inspector.get_table_names())
     ordenadas: List[str] = []
     vistas = set()
 
+    # 1. Orden real por claves foráneas inspeccionadas en la BD conectada.
+    try:
+        for nombre, _fkc in inspector.get_sorted_table_and_fkc_names():
+            if (
+                nombre
+                and nombre in existentes
+                and nombre not in vistas
+                and nombre not in TABLAS_EXCLUIDAS_DUMP
+                and nombre != "alembic_version"
+            ):
+                ordenadas.append(nombre)
+                vistas.add(nombre)
+    except Exception:
+        pass
+
+    # 2. Complementar con Base.metadata.sorted_tables por si alguna relación solo existe en ORM.
     for tabla in Base.metadata.sorted_tables:
         nombre = tabla.name
-        if nombre in existentes and nombre not in TABLAS_EXCLUIDAS_DUMP and nombre != "alembic_version":
+        if nombre in existentes and nombre not in vistas and nombre not in TABLAS_EXCLUIDAS_DUMP and nombre != "alembic_version":
             ordenadas.append(nombre)
             vistas.add(nombre)
 
-    # Incluye cualquier tabla adicional de usuario que no esté en Base.metadata.
+    # 3. Incluye cualquier tabla adicional de usuario restante.
     for nombre in sorted(existentes):
         if nombre in vistas or nombre in TABLAS_EXCLUIDAS_DUMP or nombre == "alembic_version":
             continue

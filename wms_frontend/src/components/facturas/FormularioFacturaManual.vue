@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { facturasService } from '../../services/facturasService'
 import { extraerMensajeError, useToast } from '../../composables/useToast'
@@ -9,6 +9,7 @@ import AppButton from '../ui/AppButton.vue'
 const props = defineProps({
   clienteFijo: { type: Object, default: null },
   contenedorFijo: { type: String, default: '' },
+  mostrarCancelar: { type: Boolean, default: true },
 })
 
 const emit = defineEmits(['guardado', 'cancelar'])
@@ -18,9 +19,11 @@ const { toastSuccess } = useToast()
 
 const guardando = ref(false)
 const error = ref('')
+let nextItemUid = 1
 
 function crearItem() {
   return {
+    _uid: nextItemUid++,
     descripcion: '',
     cantidad: 1,
     medidas: '',
@@ -89,6 +92,10 @@ watch(
     }, 320)
   },
 )
+
+onBeforeUnmount(() => {
+  if (timerCliente) window.clearTimeout(timerCliente)
+})
 
 function recalcularPeso(item) {
   const cantidad = Number(item.cantidad) || 0
@@ -182,7 +189,7 @@ async function enviar() {
           <label class="wms-label">Foto de la Factura</label>
           <input
             type="file"
-            accept="image/*"
+            accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
             @change="(e) => { form.foto_factura = e.target.files[0] || null }"
             class="wms-input text-xs file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border file:border-[var(--wms-accent-border)] file:text-xs file:font-semibold file:bg-[var(--wms-accent-soft)] file:text-[var(--wms-accent-text)]"
           />
@@ -230,7 +237,7 @@ async function enviar() {
 
       <div
         v-for="(item, index) in form.items"
-        :key="index"
+        :key="item._uid"
         class="wms-subcard p-4 space-y-3"
       >
         <div class="flex items-center justify-between">
@@ -306,7 +313,7 @@ async function enviar() {
             <label class="wms-label">Foto de la caja</label>
             <input
               type="file"
-              accept="image/*"
+              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
               @change="(e) => { item.foto = e.target.files[0] || null }"
               class="wms-input text-xs file:mr-2 file:py-1 file:px-2 file:rounded-lg file:border file:border-[var(--wms-accent-border)] file:text-xs file:font-semibold file:bg-[var(--wms-accent-soft)] file:text-[var(--wms-accent-text)]"
             />
@@ -321,7 +328,7 @@ async function enviar() {
 
     <!-- Actions -->
     <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-3 pt-2">
-      <AppButton v-if="$attrs.onCancelar" variant="secondary" @click="emit('cancelar')">
+      <AppButton v-if="mostrarCancelar" variant="secondary" @click="emit('cancelar')">
         Cancelar
       </AppButton>
       <AppButton type="submit" variant="primary" size="lg" icon="check" :loading="guardando">

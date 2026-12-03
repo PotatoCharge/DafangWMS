@@ -405,8 +405,9 @@ def obtener_firmas_factura(
         for det in fac.detalles_despacho:
             if det.foto_firma_url:
                 ruta_norm = det.foto_firma_url.lstrip("/")
-                if ruta_norm not in rutas_vistas:
-                    rutas_vistas.add(ruta_norm)
+                if ruta_norm in rutas_vistas:
+                    continue
+                rutas_vistas.add(ruta_norm)
                 desp = det.despacho
                 responsable = (
                     "Retiro Personal (Cliente)"
@@ -597,7 +598,14 @@ def crear_usuario(datos: UsuarioCreate, db: Session = Depends(get_db), current_a
     return {"mensaje": f"Usuario '{username_limpio}' creado exitosamente."}
 
 @router.put("/usuarios/{usuario_id}")
-def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depends(get_db), current_admin: Usuario = Depends(requerir_admin)):
+def actualizar_usuario(
+    usuario_id: int,
+    datos: UsuarioUpdate,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_admin: Usuario = Depends(requerir_admin),
+):
     if datos.rol not in TIPOS_ROL_VALIDOS:
         raise HTTPException(400, "Rol de usuario inválido.")
 
@@ -657,6 +665,27 @@ def actualizar_usuario(usuario_id: int, datos: UsuarioUpdate, db: Session = Depe
         incrementar_token_version(u)
 
     db.commit()
+
+    if u.id == current_admin.id and cambio_sensible and u.activo:
+        tv_nuevo = obtener_token_version(u)
+        nuevo_access = create_access_token(data={
+            "sub": u.username,
+            "tv": tv_nuevo,
+            "rol": u.rol,
+            "codigo_cliente": u.codigo_cliente_asignado,
+            "puede_ver_firmas": permiso_firmas,
+        })
+        nuevo_refresh = create_refresh_token(data={"sub": u.username, "tv": tv_nuevo})
+        csrf_token = request.cookies.get(CSRF_COOKIE) or nuevo_csrf_token()
+        set_session_cookies(response, nuevo_access, nuevo_refresh, csrf_token)
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "mensaje": "Usuario actualizado correctamente.",
+            "sesion_actualizada": True,
+            "username": u.username,
+            "csrf_token": csrf_token,
+        }
+
     return {"mensaje": "Usuario actualizado correctamente."}
 
 

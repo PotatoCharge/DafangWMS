@@ -16,7 +16,7 @@ from app.rutas_seguras import (
     validar_bytes_imagen,
 )
 from app.security import get_current_user, requerir_permiso
-from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant
+from app.security_tenant import aplicar_filtro_tenant, es_usuario_tenant, requerir_no_tenant
 from app.utils import MAX_UPLOAD_IMAGE_BYTES, leer_upload_con_limite
 
 router = APIRouter(
@@ -37,7 +37,10 @@ def _grupo_factura(
 ):
     """Devuelve las filas (una por contenedor) y el cliente de la factura comercial."""
     query = aplicar_filtro_tenant(
-        db.query(FacturaInventario).filter(FacturaInventario.numero_factura == numero_factura),
+        db.query(FacturaInventario).filter(
+            FacturaInventario.numero_factura == numero_factura,
+            FacturaInventario.cliente_id.isnot(None),
+        ),
         current_user,
         join_model=FacturaInventario
     ).order_by(FacturaInventario.id.asc())
@@ -135,7 +138,10 @@ def _contenedores(filas):
     return sorted({f.contenedor.numero_interno for f in filas if f.contenedor})
 
 
-@router.get("/factura/{numero_factura}")
+@router.get(
+    "/factura/{numero_factura}",
+    dependencies=[Depends(requerir_permiso("mod_facturas", "editar", "eliminar"))],
+)
 def resumen_pago_factura(
     numero_factura: str,
     codigo_cliente: str = None,
@@ -146,8 +152,6 @@ def resumen_pago_factura(
     filas, cliente = _grupo_factura(db, current_user, numero_factura, codigo_cliente)
     total, pagado = _totales(db, filas, cliente)
     estado = _estado(total, pagado)
-    _marcar_estado(filas, estado)
-    db.commit()
 
     pagos = []
     if cliente:
@@ -179,7 +183,10 @@ def resumen_pago_factura(
     }
 
 
-@router.post("/registrar/{numero_factura}")
+@router.post(
+    "/registrar/{numero_factura}",
+    dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)],
+)
 async def registrar_pago(
     numero_factura: str,
     monto: float = Form(...),
@@ -293,24 +300,22 @@ async def registrar_pago(
     }
 
 
-@router.delete("/{pago_id}", dependencies=[Depends(requerir_permiso("eliminar"))])
+@router.delete(
+    "/{pago_id}",
+    dependencies=[Depends(requerir_permiso("eliminar")), Depends(requerir_no_tenant)],
+)
 def eliminar_pago(
     pago_id: int,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
     """Elimina un pago del grupo y recalcula el estado de la factura completa."""
+    if es_usuario_tenant(current_user):
+        raise HTTPException(status_code=403, detail="No tienes permiso sobre este pago.")
+
     pago = db.query(PagoFactura).filter(PagoFactura.id == pago_id).first()
     if not pago:
         raise HTTPException(status_code=404, detail="Pago no encontrado.")
-
-    cliente = aplicar_filtro_tenant(
-        db.query(Cliente).filter(Cliente.id == pago.cliente_id),
-        current_user,
-        join_model=Cliente
-    ).first()
-    if not cliente and es_usuario_tenant(current_user):
-        raise HTTPException(status_code=403, detail="No tienes permiso sobre este pago.")
 
     cliente_id = pago.cliente_id
     numero_factura = pago.numero_factura

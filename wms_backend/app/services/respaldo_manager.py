@@ -290,6 +290,12 @@ def guardar_config_respaldos(
         raise HTTPException(status_code=400, detail="La retención en Google Drive debe estar entre 1 y 365 copias.")
 
     cfg = _leer_o_crear_config(db, crear=True)
+    dias_anteriores = _parsear_dias_crudo(cfg.dias_semana, estricto=False)
+    cambio_programacion = (
+        bool(cfg.programacion_habilitada) != bool(programacion_habilitada)
+        or (cfg.hora_programada or "") != hora_norm
+        or dias_anteriores != dias_limpios
+    )
     cfg.programacion_habilitada = bool(programacion_habilitada)
     cfg.dias_semana = json.dumps(dias_limpios)
     cfg.hora_programada = hora_norm
@@ -298,6 +304,8 @@ def guardar_config_respaldos(
     cfg.sincronizar_firmas_legacy = bool(sincronizar_firmas_legacy)
     cfg.retencion_local = int(retencion_local)
     cfg.retencion_gdrive = int(retencion_gdrive)
+    if cambio_programacion:
+        cfg.ultima_fecha_programada = None
     cfg.proxima_ejecucion_utc = (
         calcular_proxima_ejecucion_utc(dias_limpios, hora_norm, ahora=ahora)
         if cfg.programacion_habilitada
@@ -309,6 +317,20 @@ def guardar_config_respaldos(
     return serializar_config(db, ahora=ahora)
 
 
+def _verificar_sin_respaldo_activo(db: Session) -> None:
+    """Impide mutar credenciales, carpeta o índice Drive mientras haya un respaldo en curso."""
+    with _run_lock:
+        if _active_thread and _active_thread.is_alive():
+            raise HTTPException(
+                status_code=409,
+                detail="Hay un respaldo en curso. Espera a que finalice o cancélalo antes de modificar la configuración de Google Drive.",
+            )
+    engine = db.get_bind()
+    if engine is not None and engine.dialect.name == "postgresql":
+        conn = _adquirir_pg_advisory_lock(engine)
+        _liberar_pg_advisory_lock(conn)
+
+
 def guardar_credenciales_gdrive(
     db: Session,
     *,
@@ -316,6 +338,7 @@ def guardar_credenciales_gdrive(
     client_secret: Optional[str],
     folder_name: Optional[str],
 ) -> dict:
+    _verificar_sin_respaldo_activo(db)
     cid = str(client_id or "").strip()
     if not cid:
         raise HTTPException(status_code=400, detail="Debes indicar el Client ID de OAuth 2.0.")
@@ -489,6 +512,7 @@ def obtener_cuota_gdrive_cache() -> Optional[dict]:
 
 
 def desconectar_gdrive(db: Session) -> dict:
+    _verificar_sin_respaldo_activo(db)
     cfg = _leer_o_crear_config(db, crear=False)
     if cfg:
         cfg.gdrive_refresh_token_enc = None
@@ -508,6 +532,7 @@ def desconectar_gdrive(db: Session) -> dict:
 
 
 def reiniciar_indice_sincronizacion(db: Session) -> dict:
+    _verificar_sin_respaldo_activo(db)
     eliminados_archivos = db.query(RespaldoArchivoSync).delete()
     eliminadas_carpetas = db.query(RespaldoDriveCarpeta).delete()
     db.commit()
@@ -1086,10 +1111,14 @@ def _ejecutar_trabajo_respaldo(
     db = session_factory()
     notas: List[str] = []
     hubo_advertencia = False
+    estado_final = "error"
+    fase_final = "Error inesperado"
+    detalle_final: Optional[str] = None
 
     try:
         hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first()
         if not hist:
+            estado_final = "no_encontrado"
             return
         cfg = _leer_o_crear_config(db, crear=True)
         backup_dir = obtener_dir_respaldos()
@@ -1122,9 +1151,12 @@ def _ejecutar_trabajo_respaldo(
             notas.append(f"Retención local: {podados_local} copia(s) antigua(s) eliminada(s).")
 
         if _cancel_event.is_set():
-            hist.estado = "cancelado"
-            hist.fase_actual = "Cancelado tras respaldo local de BD"
-            hist.detalle = "Respaldo cancelado por el administrador (snapshot local de BD conservado)."
+            estado_final = "cancelado"
+            fase_final = "Cancelado tras respaldo local de BD"
+            detalle_final = "Respaldo cancelado por el administrador (snapshot local de BD conservado)."
+            hist.estado = estado_final
+            hist.fase_actual = fase_final
+            hist.detalle = detalle_final
             return
 
         # FASE 2 y 3: Google Drive (BD y/o sincronización incremental de archivos)
@@ -1155,11 +1187,18 @@ def _ejecutar_trabajo_respaldo(
                             hist.gdrive_bd_file_id = str(subido_bd.get("id") or "")
                             db.commit()
 
-                            podados_drive = aplicar_retencion_gdrive(
-                                drive, db_folder_id, int(cfg.retencion_gdrive or 30)
-                            )
-                            if podados_drive:
-                                notas.append(f"Retención Drive: {podados_drive} snapshot(s) de BD purgado(s).")
+                            if not _cancel_event.is_set():
+                                try:
+                                    podados_drive = aplicar_retencion_gdrive(
+                                        drive, db_folder_id, int(cfg.retencion_gdrive or 30)
+                                    )
+                                    if podados_drive:
+                                        notas.append(f"Retención Drive: {podados_drive} snapshot(s) de BD purgado(s).")
+                                except ErrorGoogleDrive as exc_ret:
+                                    if exc_ret.revocado:
+                                        raise
+                                    hubo_advertencia = True
+                                    notas.append(f"Aviso en retención Drive: {exc_ret}")
 
                         if (sincronizar_imagenes or sincronizar_firmas_legacy) and not _cancel_event.is_set():
                             subidos, omitidos, errs, _, cancelado_sync = _sincronizar_archivos_incremental(
@@ -1178,11 +1217,25 @@ def _ejecutar_trabajo_respaldo(
                             if errs > 0:
                                 hubo_advertencia = True
                             if cancelado_sync:
-                                hist.estado = "cancelado"
-                                hist.fase_actual = "Cancelado durante sincronización de archivos"
-                                hist.detalle = " ".join(notas) + " (El progreso guardado se reanudará en el próximo respaldo)."
+                                estado_final = "cancelado"
+                                fase_final = "Cancelado durante sincronización de archivos"
+                                detalle_final = " ".join(notas) + " (El progreso guardado se reanudará en el próximo respaldo)."
+                                hist.estado = estado_final
+                                hist.fase_actual = fase_final
+                                hist.detalle = detalle_final
                                 return
                 except ErrorGoogleDrive as exc_drive:
+                    if _cancel_event.is_set():
+                        estado_final = "cancelado"
+                        fase_final = "Cancelado durante operación en Google Drive"
+                        detalle_final = " ".join(
+                            notas + ["Respaldo cancelado por el administrador."]
+                        ).strip()
+                        hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first() or hist
+                        hist.estado = estado_final
+                        hist.fase_actual = fase_final
+                        hist.detalle = detalle_final
+                        return
                     if exc_drive.revocado:
                         cfg.gdrive_conectado = False
                         db.commit()
@@ -1193,29 +1246,82 @@ def _ejecutar_trabajo_respaldo(
                     notas.append(f"Google Drive omitido: {exc_http.detail}")
 
         hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first() or hist
-        hist.estado = "parcial" if hubo_advertencia else "completado"
-        hist.fase_actual = "Finalizado con avisos" if hubo_advertencia else "Completado"
-        hist.detalle = " ".join(notas).strip() or "Respaldo completado correctamente."
+        if _cancel_event.is_set():
+            estado_final = "cancelado"
+            fase_final = "Cancelado por el administrador"
+            detalle_final = " ".join(
+                notas + ["Respaldo cancelado por el administrador."]
+            ).strip()
+        else:
+            estado_final = "parcial" if hubo_advertencia else "completado"
+            fase_final = "Finalizado con avisos" if hubo_advertencia else "Completado"
+            detalle_final = " ".join(notas).strip() or "Respaldo completado correctamente."
+        hist.estado = estado_final
+        hist.fase_actual = fase_final
+        hist.detalle = detalle_final
     except Exception as exc:
+        estado_final = "error"
+        fase_final = "Error"
+        detalle_final = str(exc)[:1000]
         try:
             db.rollback()
             hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first()
             if hist:
-                hist.estado = "error"
-                hist.fase_actual = "Error"
-                hist.detalle = str(exc)[:1000]
+                hist.estado = estado_final
+                hist.fase_actual = fase_final
+                hist.detalle = detalle_final
         except Exception:
             pass
     finally:
+        duracion = max(0.01, time.monotonic() - inicio_mono)
+        fin_ts = utcnow()
+        commit_ok = False
         try:
-            hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first()
-            if hist:
-                hist.finalizado_en = utcnow()
-                hist.duracion_segundos = max(0.01, time.monotonic() - inicio_mono)
-                db.commit()
+            if estado_final == "no_encontrado":
+                commit_ok = True
+            else:
+                hist = db.query(HistorialRespaldo).filter(HistorialRespaldo.id == historial_id).first()
+                if hist:
+                    hist.estado = estado_final
+                    hist.fase_actual = fase_final
+                    if detalle_final is not None:
+                        hist.detalle = detalle_final
+                    hist.finalizado_en = fin_ts
+                    hist.duracion_segundos = duracion
+                    db.commit()
+                commit_ok = True
         except Exception:
-            pass
-        db.close()
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        finally:
+            db.close()
+
+        if not commit_ok:
+            db_retry = session_factory()
+            try:
+                hist_retry = (
+                    db_retry.query(HistorialRespaldo)
+                    .filter(HistorialRespaldo.id == historial_id)
+                    .first()
+                )
+                if hist_retry:
+                    hist_retry.estado = estado_final
+                    hist_retry.fase_actual = fase_final
+                    if detalle_final is not None:
+                        hist_retry.detalle = detalle_final
+                    hist_retry.finalizado_en = fin_ts
+                    hist_retry.duracion_segundos = duracion
+                    db_retry.commit()
+            except Exception:
+                try:
+                    db_retry.rollback()
+                except Exception:
+                    pass
+            finally:
+                db_retry.close()
+
         _liberar_pg_advisory_lock(pg_lock_conn)
         invalidar_cache_almacenamiento()
         with _run_lock:
@@ -1364,17 +1470,13 @@ def evaluar_y_disparar_programacion(
     if ahora_utc_naive < proxima:
         return None
 
-    # Evitar doble disparo en el mismo día local y recalcular próxima ejecución antes de lanzar
-    ya_ejecutado_hoy = cfg.ultima_fecha_programada == hoy_str
-    cfg.ultima_fecha_programada = hoy_str
-    cfg.proxima_ejecucion_utc = calcular_proxima_ejecucion_utc(
-        dias,
-        cfg.hora_programada,
-        ahora=ahora_local + timedelta(minutes=1),
-    )
-    db.commit()
-
-    if ya_ejecutado_hoy:
+    if cfg.ultima_fecha_programada == hoy_str:
+        cfg.proxima_ejecucion_utc = calcular_proxima_ejecucion_utc(
+            dias,
+            cfg.hora_programada,
+            ahora=ahora_local + timedelta(minutes=1),
+        )
+        db.commit()
         return None
 
     with _run_lock:
@@ -1382,7 +1484,7 @@ def evaluar_y_disparar_programacion(
             return None
 
     try:
-        return iniciar_respaldo(
+        res = iniciar_respaldo(
             db,
             tipo="automatico",
             iniciado_por="programador",
@@ -1391,6 +1493,18 @@ def evaluar_y_disparar_programacion(
         )
     except HTTPException:
         return None
+
+    cfg_act = _leer_o_crear_config(db, crear=False)
+    if cfg_act:
+        cfg_act.ultima_fecha_programada = hoy_str
+        cfg_act.proxima_ejecucion_utc = calcular_proxima_ejecucion_utc(
+            dias,
+            cfg_act.hora_programada,
+            ahora=ahora_local + timedelta(minutes=1),
+        )
+        db.commit()
+
+    return res
 
 
 def _tick_scheduler_respaldos() -> None:

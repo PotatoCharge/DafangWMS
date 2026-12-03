@@ -26,6 +26,14 @@ def main():
             f"Facturas: {resultado['facturas']} | "
             f"Despachos: {resultado['despachos']}"
         )
+        if not resultado.get("migrado"):
+            print(f"Error: {resultado.get('detalle', 'No se pudo completar la migración.')}", file=sys.stderr)
+            sys.exit(1)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"Error al migrar SQLite legacy: {exc}", file=sys.stderr)
+        sys.exit(1)
     finally:
         db.close()
 

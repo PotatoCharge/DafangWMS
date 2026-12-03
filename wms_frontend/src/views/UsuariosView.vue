@@ -67,7 +67,13 @@ async function guardarUsuario(payload) {
       await authService.crearUsuario(payload)
       toastSuccess(`Usuario "${payload.username}" creado`)
     } else {
-      await authService.actualizarUsuario(payload.id, payload)
+      const res = await authService.actualizarUsuario(payload.id, payload)
+      if (res?.sesion_actualizada) {
+        auth.username = res.username || payload.username
+        if (res.csrf_token) {
+          auth.csrfToken = res.csrf_token
+        }
+      }
       toastSuccess(`Usuario "${payload.username}" actualizado`)
     }
     modalAbierto.value = false
