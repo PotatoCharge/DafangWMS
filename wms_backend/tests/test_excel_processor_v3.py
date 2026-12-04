@@ -1048,6 +1048,142 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                 dlg.close()
                 ventana.close()
 
+    def test_24_anclas_visuales_rowoff_coloff_onecell_y_no_robo_vecino(self):
+        import hashlib
+
+        # Construir workbook con alturas 55 pt y anchos de columna C/D reales
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Manifiesto"
+        ws.column_dimensions["C"].width = 15.375
+        ws.column_dimensions["D"].width = 10.25
+        items_desc = ["遥控器", "焊机", "太阳能灯", "头盔耳机", "遥控机械狗玩具", "打气筒"]
+        for r_idx, desc in enumerate(items_desc):
+            inv_cell = "NO.489" if r_idx == len(items_desc) - 1 else None
+            ws.append(["Cliente", "NO.21657", "0412-4353111", None, 46246, desc, 2, None, None, None, None, None, None, None, None, inv_cell])
+            ws.row_dimensions[r_idx + 1].height = 55.0
+
+        buf_wb = io.BytesIO()
+        wb.save(buf_wb)
+        wb.close()
+        raw_xlsx = buf_wb.getvalue()
+
+        # 6 imágenes únicas con anclas que rozan la fila anterior / columna 2 (caso real factura 489)
+        anchors_spec = [
+            ("rId0", "f0.png", (10, 20, 30),  0, 113665, 3, 1905,    0, 614680, 3, 502285),
+            ("rId1", "f1.png", (40, 50, 60),  0, 662940, 3, 23495,   1, 652780, 3, 695960),
+            ("rId2", "f2.png", (70, 80, 90),  1, 657225, 3, 33020,   2, 621665, 3, 694690),
+            ("rId3", "f3.png", (100, 110, 120), 2, 678180, 2, 1158240, 4, 7620, 3, 711200),
+            ("rId4", "f4.png", (130, 140, 150), 4, 86360,  3, 53975,   5, 86995,  3, 751840),
+            ("rId5", "f5.png", (160, 170, 180), 4, 679450, 2, 1151890, 5, 695325, 3, 692785),
+        ]
+        # Agregar también una oneCellAnchor en row 5? Mejor probamos oneCellAnchor aparte abajo para no interferir.
+        anchors_xml = []
+        rels_xml = []
+        archivos_extra = {}
+        md5_esperado = {}
+        for rid, fname, color, fr, fro, fc, fco, tr, tro, tc, tco in anchors_spec:
+            img_b = _img_bytes("PNG", size=(60, 60), color=color)
+            archivos_extra[f"xl/media/{fname}"] = img_b
+            md5_esperado[fname] = hashlib.md5(img_b).hexdigest()[:12]
+            anchors_xml.append(
+                f'<xdr:twoCellAnchor>'
+                f'<xdr:from><xdr:col>{fc}</xdr:col><xdr:colOff>{fco}</xdr:colOff><xdr:row>{fr}</xdr:row><xdr:rowOff>{fro}</xdr:rowOff></xdr:from>'
+                f'<xdr:to><xdr:col>{tc}</xdr:col><xdr:colOff>{tco}</xdr:colOff><xdr:row>{tr}</xdr:row><xdr:rowOff>{tro}</xdr:rowOff></xdr:to>'
+                f'<xdr:pic><xdr:blipFill><a:blip r:embed="{rid}"/></xdr:blipFill></xdr:pic>'
+                f'</xdr:twoCellAnchor>'
+            )
+            rels_xml.append(
+                f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/{fname}"/>'
+            )
+
+        drawing_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            + "".join(anchors_xml)
+            + "</xdr:wsDr>"
+        ).encode("utf-8")
+        drawing_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + "".join(rels_xml)
+            + "</Relationships>"
+        ).encode("utf-8")
+        sheet_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+            "</Relationships>"
+        ).encode("utf-8")
+
+        archivos_extra["xl/worksheets/_rels/sheet1.xml.rels"] = sheet_rels
+        archivos_extra["xl/drawings/drawing1.xml"] = drawing_xml
+        archivos_extra["xl/drawings/_rels/drawing1.xml.rels"] = drawing_rels
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw_xlsx), "r") as zin, zipfile.ZipFile(out, "w") as zout:
+            for item in zin.infolist():
+                if item.filename not in archivos_extra:
+                    zout.writestr(item, zin.read(item.filename))
+            for k, v in archivos_extra.items():
+                zout.writestr(k, v)
+        xlsx_shifted = out.getvalue()
+
+        packer = v3.LocalImagePacker(xlsx_shifted)
+        for r_idx in range(6):
+            self.assertEqual(packer.by_cell.get(r_idx, {}).get(3), [f"xl/media/f{r_idx}.png"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xlsx_path = os.path.join(tmpdir, "shifted_489.xlsx")
+            zip_path = os.path.join(tmpdir, "out.zip")
+            with open(xlsx_path, "wb") as f:
+                f.write(xlsx_shifted)
+            with patch.object(v3.Translator, "translate_batch", return_value={d: (d, "Mock", None) for d in items_desc}):
+                res = v3.ejecutar_preprocesamiento(
+                    excel_path=xlsx_path,
+                    contenedor_manual="C264",
+                    procesar_fotos_comprobantes=False,
+                    pdf_path=None,
+                    output_zip_path=zip_path,
+                    log_fn=lambda _m: None,
+                    progress_fn=lambda _p: None,
+                )
+            with zipfile.ZipFile(res["zip_path"], "r") as z:
+                manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+            items_out = manifest["facturas"][0]["items"]
+            self.assertEqual(len(items_out), 6)
+            for idx, it in enumerate(items_out):
+                self.assertEqual(it["descripcion_original"], items_desc[idx])
+                self.assertIn(md5_esperado[f"f{idx}.png"], it["foto_articulo_url"])
+
+        # Probar oneCellAnchor con xdr:ext que desborda a la fila y columna siguiente
+        import xml.etree.ElementTree as ET
+        ns = {
+            "xdr": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+            "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        }
+        one_cell_el = ET.fromstring(
+            '<xdr:oneCellAnchor xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">'
+            '<xdr:from><xdr:col>2</xdr:col><xdr:colOff>1150000</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>680000</xdr:rowOff></xdr:from>'
+            '<xdr:ext cx="600000" cy="600000"/>'
+            '</xdr:oneCellAnchor>'
+        )
+        res_one = v3._resolver_celda_visual_anchor(one_cell_el, ns, {0: 55.0, 1: 55.0}, {2: 15.375, 3: 10.25}, 15.0, 8.43)
+        self.assertEqual(res_one[:2], (1, 3))
+
+        # Protección anti-robo en buscar_en_bloque: ítem 0 sin foto no roba la única foto del ítem 1
+        packer_guard = v3.LocalImagePacker(_construir_xlsx_sintetico(hojas={"Hoja1": [["A"]]}))
+        packer_guard.by_cell = {1: {3: ["xl/media/solo_1.png"]}}
+        packer_guard._col_counts_items = {3: 1}
+        usadas_g: set = set()
+        self.assertIsNone(packer_guard.buscar_en_bloque(0, 0, (), range(4), usadas_g, filas_con_item={0, 1}))
+        self.assertEqual(
+            packer_guard.buscar_en_bloque(1, 0, (), range(4), usadas_g, filas_con_item={0, 1}),
+            "xl/media/solo_1.png",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2744,6 +2744,199 @@ def _normalizar_ruta_ooxml(target: str, base_dir: str = "xl") -> str:
     return posixpath.normpath(posixpath.join(base_dir, raw)).lstrip("/")
 
 
+def _leer_dimensiones_hoja(
+    z: zipfile.ZipFile, sheet_path: str,
+) -> tuple[dict[int, float], dict[int, float], float, float]:
+    """Extrae alturas de fila (pt) y anchos de columna (caracteres) desde el XML de la hoja."""
+    import xml.etree.ElementTree as ET
+
+    row_heights_pt: dict[int, float] = {}
+    col_widths_ch: dict[int, float] = {}
+    default_row_h_pt = 15.0
+    default_col_w_ch = 8.43
+    if not sheet_path or sheet_path not in z.namelist():
+        return row_heights_pt, col_widths_ch, default_row_h_pt, default_col_w_ch
+
+    try:
+        root = ET.fromstring(z.read(sheet_path))
+        for el in root.iter():
+            tag = el.tag.split("}")[-1]
+            if tag == "sheetFormatPr":
+                raw_drh = el.attrib.get("defaultRowHeight")
+                raw_dcw = el.attrib.get("defaultColWidth")
+                if raw_drh:
+                    try:
+                        val = float(raw_drh)
+                        if val > 0:
+                            default_row_h_pt = val
+                    except ValueError:
+                        pass
+                if raw_dcw:
+                    try:
+                        val = float(raw_dcw)
+                        if val > 0:
+                            default_col_w_ch = val
+                    except ValueError:
+                        pass
+            elif tag == "col":
+                raw_min = el.attrib.get("min")
+                raw_max = el.attrib.get("max")
+                raw_w = el.attrib.get("width")
+                if raw_min and raw_max and raw_w:
+                    try:
+                        cmin = max(1, int(raw_min))
+                        cmax = min(int(raw_max), 256)
+                        w_val = float(raw_w)
+                        if w_val > 0 and cmax >= cmin:
+                            for c_idx in range(cmin - 1, cmax):
+                                col_widths_ch[c_idx] = w_val
+                    except ValueError:
+                        pass
+            elif tag == "row":
+                raw_r = el.attrib.get("r")
+                raw_ht = el.attrib.get("ht")
+                if raw_r and raw_ht:
+                    try:
+                        r_idx = int(raw_r) - 1
+                        ht_val = float(raw_ht)
+                        if r_idx >= 0 and ht_val > 0:
+                            row_heights_pt[r_idx] = ht_val
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+    return row_heights_pt, col_widths_ch, default_row_h_pt, default_col_w_ch
+
+
+def _resolver_celda_visual_anchor(
+    anchor,
+    ns: dict[str, str],
+    row_heights_pt: dict[int, float],
+    col_widths_ch: dict[int, float],
+    default_row_h_pt: float,
+    default_col_w_ch: float,
+) -> Optional[tuple[int, int, float]]:
+    """Resuelve (best_row, best_col, y_sort) donde recae visualmente la mayor parte de la imagen."""
+    frm = anchor.find("xdr:from", ns)
+    if frm is None:
+        return None
+    row_el = frm.find("xdr:row", ns)
+    col_el = frm.find("xdr:col", ns)
+    if row_el is None or col_el is None or row_el.text is None or col_el.text is None:
+        return None
+
+    def _anchor_int(parent, tag_name: str, default: int = 0) -> int:
+        el = parent.find(tag_name, ns) if parent is not None else None
+        if el is None or el.text is None:
+            return default
+        try:
+            return int(float(el.text.strip()))
+        except ValueError:
+            return default
+
+    try:
+        from_row = int(float(row_el.text.strip()))
+        from_col = int(float(col_el.text.strip()))
+    except ValueError:
+        return None
+    if from_row < 0 or from_col < 0:
+        return None
+
+    from_row_off = max(0, _anchor_int(frm, "xdr:rowOff", 0))
+    from_col_off = max(0, _anchor_int(frm, "xdr:colOff", 0))
+
+    def _row_emu(r: int) -> float:
+        return max(1.0, row_heights_pt.get(r, default_row_h_pt)) * 12700.0
+
+    def _col_emu(c: int) -> float:
+        return max(1.0, col_widths_ch.get(c, default_col_w_ch) * 7.5 + 5.0) * 9525.0
+
+    to = anchor.find("xdr:to", ns)
+    to_row_el = to.find("xdr:row", ns) if to is not None else None
+    to_col_el = to.find("xdr:col", ns) if to is not None else None
+    if (
+        to is not None
+        and to_row_el is not None and to_row_el.text is not None
+        and to_col_el is not None and to_col_el.text is not None
+    ):
+        try:
+            to_row = int(float(to_row_el.text.strip()))
+            to_col = int(float(to_col_el.text.strip()))
+        except ValueError:
+            return from_row, from_col, float(from_row)
+
+        to_row_off = max(0, _anchor_int(to, "xdr:rowOff", 0))
+        to_col_off = max(0, _anchor_int(to, "xdr:colOff", 0))
+
+        if to_row <= from_row or (to_row - from_row) > 500:
+            best_row = from_row
+        else:
+            best_row, best_ov_r = from_row, -1.0
+            for r in range(from_row, to_row + 1):
+                rh = max(_row_emu(r), float(from_row_off) if r == from_row else 0.0)
+                y0 = float(from_row_off) if r == from_row else 0.0
+                y1 = float(to_row_off) if r == to_row else rh
+                ov = max(0.0, min(rh, y1) - max(0.0, y0))
+                if ov > best_ov_r:
+                    best_ov_r, best_row = ov, r
+
+        if to_col <= from_col or (to_col - from_col) > 100:
+            best_col = from_col
+        else:
+            best_col, best_ov_c = from_col, -1.0
+            for c in range(from_col, to_col + 1):
+                cw = max(_col_emu(c), float(from_col_off) if c == from_col else 0.0)
+                x0 = float(from_col_off) if c == from_col else 0.0
+                x1 = float(to_col_off) if c == to_col else cw
+                ov = max(0.0, min(cw, x1) - max(0.0, x0))
+                if ov > best_ov_c:
+                    best_ov_c, best_col = ov, c
+
+        denom_r = max(_row_emu(from_row), float(from_row_off) + 1.0)
+        y_sort = best_row + (from_row_off / denom_r if best_row == from_row else 0.0)
+        return best_row, best_col, y_sort
+
+    ext = anchor.find("xdr:ext", ns)
+    if ext is not None:
+        try:
+            cx = max(0.0, float(ext.attrib.get("cx", "0") or 0))
+            cy = max(0.0, float(ext.attrib.get("cy", "0") or 0))
+        except ValueError:
+            cx, cy = 0.0, 0.0
+
+        best_row, best_ov_r = from_row, -1.0
+        rem_y = cy
+        for step in range(50):
+            r = from_row + step
+            rh = _row_emu(r)
+            avail = max(0.0, rh - float(from_row_off)) if step == 0 else rh
+            ov = min(rem_y, avail)
+            if ov > best_ov_r:
+                best_ov_r, best_row = ov, r
+            rem_y -= ov
+            if rem_y <= 0.0:
+                break
+
+        best_col, best_ov_c = from_col, -1.0
+        rem_x = cx
+        for step in range(30):
+            c = from_col + step
+            cw = _col_emu(c)
+            avail = max(0.0, cw - float(from_col_off)) if step == 0 else cw
+            ov = min(rem_x, avail)
+            if ov > best_ov_c:
+                best_ov_c, best_col = ov, c
+            rem_x -= ov
+            if rem_x <= 0.0:
+                break
+
+        denom_r = max(_row_emu(from_row), float(from_row_off) + 1.0)
+        y_sort = best_row + (from_row_off / denom_r if best_row == from_row else 0.0)
+        return best_row, best_col, y_sort
+
+    return from_row, from_col, float(from_row)
+
+
 class LocalImagePacker:
     def __init__(
         self,
@@ -2755,6 +2948,7 @@ class LocalImagePacker:
     ):
         self.by_cell: dict[int, dict[int, list[str]]] = {}
         self.by_dispimg_id: dict[str, str] = {}
+        self._col_counts_items: dict[int, int] = {}
         self._saved_by_key: dict[tuple[str, str, str, str, str], str] = {}
         self._file_bytes = file_content
         self.archivos_zip: dict[str, bytes] = {}
@@ -2792,6 +2986,10 @@ class LocalImagePacker:
                                 first_sheet_path = wb_rels[rid]
                                 break
 
+                row_heights_pt, col_widths_ch, default_row_h_pt, default_col_w_ch = _leer_dimensiones_hoja(
+                    z, first_sheet_path
+                )
+
                 sheet_dir = posixpath.dirname(first_sheet_path)
                 sheet_base = posixpath.basename(first_sheet_path)
                 sheet_rels_path = posixpath.join(sheet_dir, "_rels", f"{sheet_base}.rels")
@@ -2808,6 +3006,8 @@ class LocalImagePacker:
                     if "xl/drawings/drawing1.xml" in namelist:
                         drawings.append("xl/drawings/drawing1.xml")
 
+                celdas_tmp: dict[tuple[int, int], list[tuple[float, int, str]]] = {}
+                orden_seq = 0
                 for d in drawings:
                     d_dir = posixpath.dirname(d)
                     d_base = posixpath.basename(d)
@@ -2821,17 +3021,30 @@ class LocalImagePacker:
                             rels[r_id] = _normalizar_ruta_ooxml(target, d_dir)
 
                     for anchor in list(ET.fromstring(z.read(d))):
-                        frm, blip = anchor.find("xdr:from", ns), anchor.find(".//a:blip", ns)
-                        if frm is None or blip is None:
-                            continue
-                        row_el, col_el = frm.find("xdr:row", ns), frm.find("xdr:col", ns)
-                        if row_el is None or col_el is None:
+                        blip = anchor.find(".//a:blip", ns)
+                        if blip is None:
                             continue
                         r_id = blip.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed")
-                        if r_id and r_id in rels:
-                            lista_celda = self.by_cell.setdefault(int(row_el.text), {}).setdefault(int(col_el.text), [])
-                            if rels[r_id] not in lista_celda:
-                                lista_celda.append(rels[r_id])
+                        if not r_id or r_id not in rels:
+                            continue
+                        res_celda = _resolver_celda_visual_anchor(
+                            anchor, ns, row_heights_pt, col_widths_ch, default_row_h_pt, default_col_w_ch
+                        )
+                        if res_celda is None:
+                            continue
+                        best_row, best_col, y_sort = res_celda
+                        media_path = rels[r_id]
+                        celdas_tmp.setdefault((best_row, best_col), []).append((y_sort, orden_seq, media_path))
+                        orden_seq += 1
+
+                for (best_row, best_col), entries in celdas_tmp.items():
+                    entries.sort(key=lambda item: (item[0], item[1]))
+                    lista_celda = self.by_cell.setdefault(best_row, {}).setdefault(best_col, [])
+                    for _ys, _seq, media_path in entries:
+                        if media_path not in lista_celda:
+                            lista_celda.append(media_path)
+                            if 0 <= best_col <= 3:
+                                self._col_counts_items[best_col] = self._col_counts_items.get(best_col, 0) + 1
 
                 if "xl/cellimages.xml" in namelist and "xl/_rels/cellimages.xml.rels" in namelist:
                     rels_ci = {}
@@ -2875,6 +3088,8 @@ class LocalImagePacker:
                 lista_celda = self.by_cell.setdefault(r, {}).setdefault(c, [])
                 if media not in lista_celda:
                     lista_celda.append(media)
+                    if 0 <= c <= 3:
+                        self._col_counts_items[c] = self._col_counts_items.get(c, 0) + 1
 
     def fotos_comprobante(self, min_col: int = 14) -> list[tuple[int, str]]:
         result = []
@@ -2888,22 +3103,43 @@ class LocalImagePacker:
     def buscar_en_bloque(
         self, row_idx: int, bloque_inicio: int, row_tuple: tuple = (),
         col_range=range(4), usadas: Optional[set] = None,
+        *, filas_con_item: Optional[set[int]] = None,
     ) -> Optional[str]:
         if usadas is None:
             usadas = set()
-        # Primero la fila propia; luego hacia atrás; +1 al final por fotos desplazadas.
-        for r_idx in [row_idx, row_idx - 1, row_idx - 2, row_idx - 3, row_idx + 1]:
-            if r_idx < bloque_inicio or r_idx not in self.by_cell:
-                continue
-            for c_idx in col_range:
-                for media in self.by_cell[r_idx].get(c_idx, []):
+        cols_ordenadas = sorted(
+            col_range,
+            key=lambda c: (-self._col_counts_items.get(c, 0), -c),
+        )
+
+        # 1) Prioridad absoluta: foto en la fila exacta del ítem (o fórmula DISPIMG).
+        if row_idx in self.by_cell:
+            for c_idx in cols_ordenadas:
+                for media in self.by_cell[row_idx].get(c_idx, []):
                     if media and media not in usadas:
                         return media
-        for c_idx in col_range:
+        for c_idx in cols_ordenadas:
             if c_idx < len(row_tuple) and row_tuple[c_idx] is not None:
                 m = re.search(r'DISPIMG\(\s*"([^"]+)"', str(row_tuple[c_idx]))
                 if m:
                     media = self.by_dispimg_id.get(m.group(1))
+                    if media and media not in usadas:
+                        return media
+
+        # 2) Respaldo en filas vecinas del mismo bloque sin robar fotos propias de otro ítem.
+        for r_cand in (row_idx - 1, row_idx + 1, row_idx - 2):
+            if r_cand < bloque_inicio or r_cand not in self.by_cell:
+                continue
+            es_fila_item = (filas_con_item is not None and r_cand in filas_con_item)
+            if es_fila_item and r_cand > row_idx:
+                total_imgs_item = sum(
+                    len(self.by_cell[r_cand].get(c_idx, []))
+                    for c_idx in cols_ordenadas
+                )
+                if total_imgs_item <= 1:
+                    continue
+            for c_idx in cols_ordenadas:
+                for media in self.by_cell[r_cand].get(c_idx, []):
                     if media and media not in usadas:
                         return media
         return None
@@ -3436,6 +3672,26 @@ def ejecutar_preprocesamiento(
                 f"{total_cant} cajas ({len(items_preparados)} ítems){log_peso} │ {icono_foto}{log_nota}"
             )
 
+    filas_con_item: set[int] = set()
+    for r_i, rw in enumerate(todas_filas):
+        if r_i >= MAX_ROWS:
+            break
+        if es_fila_cabecera_tabla(rw) or es_fila_resumen_contenedor(rw):
+            continue
+        q_i = parse_int_qty(rw[col_qty]) if len(rw) > col_qty else None
+        if not q_i:
+            continue
+        d_raw = str(rw[col_desc]).strip() if len(rw) > col_desc and rw[col_desc] is not None else None
+        d_orig = " ".join(d_raw.replace("\n", " ").split()).strip() if d_raw else None
+        if d_orig and d_orig.lower() == "nan":
+            d_orig = None
+        d_es_item = bool(d_orig) and not es_descripcion_no_item(d_orig, rw)
+        med_i, _ = detectar_medida_con_col(rw)
+        inv_i, _ = detectar_inv_no(rw, col_inv_dinamica, permitir_numerico_inv)
+        d_ref = bool(inv_i is not None and not med_i and d_orig and _parece_referencia(d_orig))
+        if (d_es_item or (med_i and not d_orig)) and not d_ref and not es_fila_trampa(d_orig or ""):
+            filas_con_item.add(r_i)
+
     for row_idx, row in enumerate(todas_filas):
         if row_idx >= MAX_ROWS:
             break
@@ -3525,7 +3781,10 @@ def ejecutar_preprocesamiento(
             if inv_no is not None and qty and (desc_es_item or (medida and not desc_original)) \
                     and not desc_referencia_en_cierre and not es_fila_trampa(desc_original or ""):
                 if medida or desc_es_item:
-                    foto_media = img_packer.buscar_en_bloque(row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque)
+                    foto_media = img_packer.buscar_en_bloque(
+                        row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque,
+                        filas_con_item=filas_con_item,
+                    )
                     if foto_media:
                         fotos_usadas_bloque.add(foto_media)
                     texto_guardar = desc_original or "Sin descripción"
@@ -3556,7 +3815,10 @@ def ejecutar_preprocesamiento(
                         inv_col = col_inv_dinamica or 16
                         es_cierre_fantasma = True
                     elif medida or desc_es_item:
-                        foto_media = img_packer.buscar_en_bloque(row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque)
+                        foto_media = img_packer.buscar_en_bloque(
+                            row_idx, bloque_inicio, row, range(4), fotos_usadas_bloque,
+                            filas_con_item=filas_con_item,
+                        )
                         if foto_media:
                             fotos_usadas_bloque.add(foto_media)
                         texto_guardar = desc_original or "Sin descripción"
