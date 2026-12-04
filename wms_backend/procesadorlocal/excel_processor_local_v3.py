@@ -46,15 +46,24 @@ except ImportError:
 
 try:
     from PySide6.QtCore import Qt, QThread, QTimer, Signal
-    from PySide6.QtGui import QFont, QTextCursor
+    from PySide6.QtGui import QFont, QImage, QPixmap, QTextCursor
     from PySide6.QtWidgets import (
-        QApplication, QCheckBox, QFileDialog, QFormLayout, QGroupBox,
-        QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-        QProgressBar, QPushButton, QTextEdit, QVBoxLayout, QWidget,
+        QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+        QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+        QProgressBar, QPushButton, QSlider, QTextEdit, QVBoxLayout, QWidget,
     )
     _HAS_PYSIDE6 = True
 except ImportError:
     _HAS_PYSIDE6 = False
+
+try:
+    import cv2
+    import numpy as np
+    _HAS_CV2 = True
+except ImportError:
+    cv2 = None
+    np = None
+    _HAS_CV2 = False
 
 try:
     from dotenv import load_dotenv
@@ -79,6 +88,9 @@ _CARPETAS_RESERVADAS = frozenset({"_huerfanas", "firmas"})
 _PREFIJOS_HUERFANA = ("HUERFANA_", "PDF_HUERFANA_PAG_")
 CBM_MIN, CBM_MAX = 0.001, 300.0
 _TESSERACT_WHITELIST = "-c tessedit_char_whitelist=0123456789No.N°º"
+MODOS_ESCANEO_VALIDOS = frozenset({"color", "bw", "original"})
+ESCANEO_MODO_DEFAULT = "color"
+ESCANEO_INTENSIDAD_DEFAULT = 55
 
 # DeepSeek API (traducción por lotes) y rutas locales
 _PROCESADOR_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -709,6 +721,436 @@ def _normalizar_bytes_imagen(
         return out_bytes, ext_out
     except Exception:
         return None
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  MEJORA DE FACTURAS ESTILO CAMSCANNER (REALCE MÁGICO / ENDEREZADO)
+# ═══════════════════════════════════════════════════════════════════
+def extraer_numero_parentesis(ruta_excel: str) -> str:
+    """Extrae el número dentro de paréntesis chinos （） o estándar () del nombre del Excel."""
+    nombre_base = os.path.splitext(os.path.basename(ruta_excel))[0]
+
+    coincidencia = re.search(r"[（(]\s*(\d+)\s*[）)]", nombre_base)
+    if coincidencia:
+        return coincidencia.group(1)
+
+    coincidencia_texto = re.search(r"[（(]\s*([^）)]+?)\s*[）)]", nombre_base)
+    if coincidencia_texto:
+        limpio = re.sub(r"[^\w\-]", "_", coincidencia_texto.group(1).strip())
+        if limpio:
+            return limpio
+
+    return re.sub(r"[^\w\-]", "_", nombre_base).strip("_") or "guia"
+
+
+def extraer_contenedor_parentesis(ruta_excel: str) -> Optional[str]:
+    """Devuelve el número o código dentro de （...） o (...) si existe; None en caso contrario."""
+    nombre_base = os.path.splitext(os.path.basename(ruta_excel))[0]
+    coincidencia = re.search(r"[（(]\s*(\d+)\s*[）)]", nombre_base)
+    if coincidencia:
+        return coincidencia.group(1)
+    coincidencia_texto = re.search(r"[（(]\s*([^）)]+?)\s*[）)]", nombre_base)
+    if coincidencia_texto:
+        limpio = re.sub(r"[^\w\-]", "_", coincidencia_texto.group(1).strip()).strip("_")
+        if limpio:
+            return limpio
+    return None
+
+
+def ordenar_puntos(pts):
+    """Ordena 4 coordenadas en: arriba-izq, arriba-der, abajo-der, abajo-izq."""
+    rect = np.zeros((4, 2), dtype="float32")
+    s = pts.sum(axis=1)
+    rect[0] = pts[np.argmin(s)]
+    rect[2] = pts[np.argmax(s)]
+
+    diff = np.diff(pts, axis=1)
+    rect[1] = pts[np.argmin(diff)]
+    rect[3] = pts[np.argmax(diff)]
+    return rect
+
+
+def angulos_interiores_validos(rect, min_deg: float = 70.0, max_deg: float = 110.0) -> bool:
+    """Verifica que las 4 esquinas formen un cuadrilátero cercano a un rectángulo."""
+    for i in range(4):
+        p0 = rect[i]
+        p1 = rect[(i + 1) % 4]
+        p2 = rect[(i + 3) % 4]
+        v1 = p1 - p0
+        v2 = p2 - p0
+        norma = float(np.linalg.norm(v1) * np.linalg.norm(v2))
+        if norma < 1e-5:
+            return False
+        cos_ang = np.clip(float(np.dot(v1, v2)) / norma, -1.0, 1.0)
+        ang = float(np.degrees(np.arccos(cos_ang)))
+        if not (min_deg <= ang <= max_deg):
+            return False
+    return True
+
+
+def intentar_recorte_hoja_externa(imagen):
+    """Recorta perspectiva solo si existe un fondo oscuro real alrededor del papel."""
+    if not _HAS_CV2 or imagen is None or imagen.shape[0] < 100 or imagen.shape[1] < 100:
+        return imagen
+    h, w = imagen.shape[:2]
+    area_total = float(h * w)
+    lab = cv2.cvtColor(imagen, cv2.COLOR_BGR2LAB)
+    L = lab[:, :, 0]
+
+    margen_y = max(4, int(h * 0.03))
+    margen_x = max(4, int(w * 0.03))
+    borde_pixeles = np.concatenate(
+        [
+            L[:margen_y, :].ravel(),
+            L[-margen_y:, :].ravel(),
+            L[:, :margen_x].ravel(),
+            L[:, -margen_x:].ravel(),
+        ]
+    )
+    centro_pixeles = L[
+        int(h * 0.25) : int(h * 0.75), int(w * 0.25) : int(w * 0.75)
+    ].ravel()
+
+    brillo_borde = float(np.percentile(borde_pixeles, 35))
+    brillo_centro = float(np.median(centro_pixeles))
+
+    if (brillo_centro - brillo_borde) < 35.0:
+        return imagen
+
+    umbral = int(np.clip((brillo_borde + brillo_centro) * 0.48, 60, 200))
+    _, mascara = cv2.threshold(L, umbral, 255, cv2.THRESH_BINARY)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    mascara = cv2.morphologyEx(mascara, cv2.MORPH_CLOSE, kernel)
+    mascara = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernel)
+
+    contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contornos:
+        return imagen
+
+    mayor = max(contornos, key=cv2.contourArea)
+    hull = cv2.convexHull(mayor)
+    area = cv2.contourArea(hull)
+
+    if not (0.45 * area_total <= area <= 0.93 * area_total):
+        return imagen
+
+    perimetro = cv2.arcLength(hull, True)
+    aprox = cv2.approxPolyDP(hull, 0.025 * perimetro, True)
+    if len(aprox) != 4:
+        return imagen
+
+    rect = ordenar_puntos(aprox.reshape(4, 2))
+    if not angulos_interiores_validos(rect):
+        return imagen
+
+    centro = rect.mean(axis=0)
+    rect = centro + (rect - centro) * 1.012
+    rect[:, 0] = np.clip(rect[:, 0], 0, w - 1)
+    rect[:, 1] = np.clip(rect[:, 1], 0, h - 1)
+
+    (tl, tr, br, bl) = rect
+    max_ancho = max(int(np.linalg.norm(br - bl)), int(np.linalg.norm(tr - tl)))
+    max_alto = max(int(np.linalg.norm(tr - br)), int(np.linalg.norm(tl - bl)))
+
+    if max_ancho < 100 or max_alto < 100:
+        return imagen
+
+    destino = np.array(
+        [
+            [0, 0],
+            [max_ancho - 1, 0],
+            [max_ancho - 1, max_alto - 1],
+            [0, max_alto - 1],
+        ],
+        dtype="float32",
+    )
+    matriz = cv2.getPerspectiveTransform(rect, destino)
+    return cv2.warpPerspective(
+        imagen,
+        matriz,
+        (max_ancho, max_alto),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def enderezar_por_lineas(imagen):
+    """Detecta inclinación de líneas horizontales de la guía y nivela sin recortar bordes."""
+    if not _HAS_CV2 or imagen is None or imagen.shape[0] < 100 or imagen.shape[1] < 100:
+        return imagen
+    h, w = imagen.shape[:2]
+    gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY)
+
+    inv = cv2.adaptiveThreshold(
+        gris, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15
+    )
+
+    ancho_kernel = max(40, w // 12)
+    kernel_horiz = cv2.getStructuringElement(cv2.MORPH_RECT, (ancho_kernel, 1))
+    lineas_h = cv2.morphologyEx(inv, cv2.MORPH_OPEN, kernel_horiz)
+
+    segmentos = cv2.HoughLinesP(
+        lineas_h,
+        rho=1,
+        theta=np.pi / 720,
+        threshold=max(60, w // 10),
+        minLineLength=max(80, w // 6),
+        maxLineGap=15,
+    )
+
+    if segmentos is None:
+        return imagen
+
+    angulos = []
+    for seg in segmentos:
+        coords = np.asarray(seg).reshape(-1)
+        if coords.size < 4:
+            continue
+        x1, y1, x2, y2 = int(coords[0]), int(coords[1]), int(coords[2]), int(coords[3])
+        dx = x2 - x1
+        dy = y2 - y1
+        if abs(dx) < 40:
+            continue
+        ang = float(np.degrees(np.arctan2(dy, dx)))
+        if ang > 45:
+            ang -= 90
+        elif ang < -45:
+            ang += 90
+        if abs(ang) <= 10.0:
+            angulos.append(ang)
+
+    if not angulos:
+        return imagen
+
+    angulo_mediana = float(np.median(angulos))
+    if abs(angulo_mediana) < 0.15:
+        return imagen
+
+    matriz_rot = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angulo_mediana, 1.0)
+    return cv2.warpAffine(
+        imagen,
+        matriz_rot,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def _decodificar_bgr_con_rotacion(raw_bytes: bytes, rotar_angulo: int = 0):
+    """Decodifica imagen aplicando EXIF y rotación CCW gruesa (0/90/180/270)."""
+    if not _HAS_CV2 or not raw_bytes:
+        return None
+    arr = np.frombuffer(raw_bytes, np.uint8)
+    imagen = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if imagen is None and _HAS_PIL:
+        try:
+            pil_im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_bytes))).convert("RGB")
+            imagen = cv2.cvtColor(np.asarray(pil_im), cv2.COLOR_RGB2BGR)
+        except Exception:
+            return None
+    if imagen is None:
+        return None
+    ang = rotar_angulo % 360
+    if ang == 90:
+        imagen = cv2.rotate(imagen, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    elif ang == 180:
+        imagen = cv2.rotate(imagen, cv2.ROTATE_180)
+    elif ang == 270:
+        imagen = cv2.rotate(imagen, cv2.ROTATE_90_CLOCKWISE)
+    return imagen
+
+
+def _codificar_imagen_camscanner(
+    img_np, formato_salida: str = ".jpg", calidad_jpg: int = 88,
+) -> Optional[bytes]:
+    """Codifica imagen procesada garantizando tamaño <= MAX_IMAGE_BYTES."""
+    if not _HAS_CV2 or img_np is None:
+        return None
+    fmt = (formato_salida or ".jpg").lower()
+    if fmt == ".png":
+        ok, buf = cv2.imencode(".png", img_np)
+        if ok:
+            raw = buf.tobytes()
+            if len(raw) <= MAX_IMAGE_BYTES and len(raw) <= MAX_ZIP_ENTRY_BYTES:
+                return raw
+
+    opt_flags = [cv2.IMWRITE_JPEG_OPTIMIZE, 1] if hasattr(cv2, "IMWRITE_JPEG_OPTIMIZE") else []
+    for cal in (int(calidad_jpg), 80, 72):
+        ok, buf = cv2.imencode(
+            ".jpg", img_np, [cv2.IMWRITE_JPEG_QUALITY, max(50, min(95, cal)), *opt_flags]
+        )
+        if ok:
+            raw = buf.tobytes()
+            if len(raw) <= MAX_IMAGE_BYTES and len(raw) <= MAX_ZIP_ENTRY_BYTES:
+                return raw
+
+    h, w = img_np.shape[:2]
+    mayor = max(h, w)
+    if mayor > 2400:
+        esc = 2400.0 / mayor
+        redim = cv2.resize(
+            img_np, (max(1, int(w * esc)), max(1, int(h * esc))), interpolation=cv2.INTER_AREA
+        )
+        ok, buf = cv2.imencode(".jpg", redim, [cv2.IMWRITE_JPEG_QUALITY, 82, *opt_flags])
+        if ok:
+            raw = buf.tobytes()
+            if len(raw) <= MAX_IMAGE_BYTES and len(raw) <= MAX_ZIP_ENTRY_BYTES:
+                return raw
+    return None
+
+
+def procesar_camscanner(
+    raw_bytes: bytes,
+    modo: str = ESCANEO_MODO_DEFAULT,
+    enderezar: bool = True,
+    intensidad: int = ESCANEO_INTENSIDAD_DEFAULT,
+    *,
+    rotar_angulo: int = 0,
+    formato_salida: str = ".jpg",
+    calidad_jpg: int = 88,
+):
+    """
+    Replica el acabado 'Realce Mágico' de CamScanner para fotos de facturas del Excel:
+    - Fondo blanco uniforme (#FFFFFF) mediante división de iluminación en LAB
+    - Texto y tinta negro intenso y nítido
+    - Conservación y realce de colores (números de guía rojos, sellos, bolígrafo)
+    """
+    if not _HAS_CV2 or not raw_bytes:
+        return None, None
+
+    modo_norm = modo if modo in MODOS_ESCANEO_VALIDOS else ESCANEO_MODO_DEFAULT
+    intensidad_norm = max(15, min(90, int(intensidad)))
+
+    imagen = _decodificar_bgr_con_rotacion(raw_bytes, rotar_angulo=rotar_angulo)
+    if imagen is None:
+        return None, None
+
+    if modo_norm == "original":
+        if enderezar:
+            imagen = intentar_recorte_hoja_externa(imagen)
+            imagen = enderezar_por_lineas(imagen)
+            encoded = _codificar_imagen_camscanner(
+                imagen, formato_salida=formato_salida, calidad_jpg=calidad_jpg
+            )
+            return (encoded or raw_bytes), imagen
+        if (rotar_angulo % 360) != 0:
+            encoded = _codificar_imagen_camscanner(
+                imagen, formato_salida=formato_salida, calidad_jpg=calidad_jpg
+            )
+            return (encoded or raw_bytes), imagen
+        return raw_bytes, imagen
+
+    if enderezar:
+        imagen = intentar_recorte_hoja_externa(imagen)
+        imagen = enderezar_por_lineas(imagen)
+
+    h, w = imagen.shape[:2]
+    lab = cv2.cvtColor(imagen, cv2.COLOR_BGR2LAB)
+    L, a, b = cv2.split(lab)
+
+    escala = min(1.0, 520.0 / max(1, h, w))
+    if escala < 1.0:
+        L_peq = cv2.resize(
+            L, (max(1, int(w * escala)), max(1, int(h * escala))), interpolation=cv2.INTER_AREA
+        )
+    else:
+        L_peq = L.copy()
+
+    k_morph = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+    fondo_peq = cv2.morphologyEx(L_peq, cv2.MORPH_CLOSE, k_morph)
+    fondo_peq = cv2.GaussianBlur(fondo_peq, (0, 0), sigmaX=21, sigmaY=21)
+    fondo = cv2.resize(fondo_peq, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    L_float = L.astype(np.float32)
+    fondo_float = np.maximum(fondo.astype(np.float32), 1.0)
+    L_norm = np.clip((L_float / fondo_float) * 246.0, 0, 255)
+
+    factor = intensidad_norm / 100.0
+    punto_negro = 35.0 + factor * 40.0
+    punto_blanco = 242.0 - factor * 24.0
+
+    L_niveles = (L_norm - punto_negro) * (255.0 / max(punto_blanco - punto_negro, 10.0))
+    L_niveles = np.clip(L_niveles, 0, 255)
+
+    gamma = 1.15 + factor * 0.20
+    L_final = np.power(L_niveles / 255.0, gamma) * 255.0
+    L_u8 = np.clip(L_final, 0, 255).astype(np.uint8)
+
+    if modo_norm == "bw":
+        desenfoque = cv2.GaussianBlur(L_u8, (0, 0), sigmaX=1.2)
+        nitida = cv2.addWeighted(L_u8, 1.5, desenfoque, -0.5, 0)
+        return _codificar_imagen_camscanner(
+            nitida, formato_salida=formato_salida, calidad_jpg=calidad_jpg
+        ), nitida
+
+    a_float = a.astype(np.float32) - 128.0
+    b_float = b.astype(np.float32) - 128.0
+
+    peso_papel = np.clip((255.0 - L_niveles) / 22.0, 0.0, 1.0)
+    boost_color = 1.35
+    a_nuevo = np.clip(128.0 + a_float * boost_color * peso_papel, 0, 255).astype(np.uint8)
+    b_nuevo = np.clip(128.0 + b_float * boost_color * peso_papel, 0, 255).astype(np.uint8)
+
+    lab_resultado = cv2.merge([L_u8, a_nuevo, b_nuevo])
+    bgr_resultado = cv2.cvtColor(lab_resultado, cv2.COLOR_LAB2BGR)
+
+    suave = cv2.GaussianBlur(bgr_resultado, (0, 0), sigmaX=1.1)
+    bgr_nitido = cv2.addWeighted(bgr_resultado, 1.45, suave, -0.45, 0)
+
+    return _codificar_imagen_camscanner(
+        bgr_nitido, formato_salida=formato_salida, calidad_jpg=calidad_jpg
+    ), bgr_nitido
+
+
+def numpy_a_qpixmap(img_np, max_w: int = 380, max_h: int = 320):
+    """Convierte una imagen OpenCV (BGR o escala de grises) a QPixmap escalado de forma segura."""
+    if not (_HAS_PYSIDE6 and _HAS_CV2) or img_np is None:
+        return None
+    if len(img_np.shape) == 2:
+        h, w = img_np.shape
+        raw = np.ascontiguousarray(img_np).tobytes()
+        qimg = QImage(raw, w, h, w, QImage.Format_Grayscale8).copy()
+    else:
+        rgb = np.ascontiguousarray(cv2.cvtColor(img_np, cv2.COLOR_BGR2RGB))
+        h, w, ch = rgb.shape
+        qimg = QImage(rgb.tobytes(), w, h, ch * w, QImage.Format_RGB888).copy()
+
+    return QPixmap.fromImage(qimg).scaled(
+        max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation
+    )
+
+
+def obtener_fotos_factura_preview_excel(excel_path: str) -> tuple[bytes, list[tuple[int, str]]]:
+    """Lee un Excel y retorna (file_content, [(row_idx, media_name), ...]) de comprobantes."""
+    with open(excel_path, "rb") as f:
+        file_content = f.read()
+    validate_file(file_content, excel_path)
+    img_packer = LocalImagePacker(file_content)
+    if img_packer.by_dispimg_id:
+        wb_formulas = None
+        try:
+            wb_formulas = openpyxl.load_workbook(
+                io.BytesIO(file_content), read_only=True, data_only=False
+            )
+            ws_formulas = wb_formulas.worksheets[0]
+            img_packer.indexar_dispimg(list(ws_formulas.iter_rows(values_only=True)))
+        except Exception:
+            pass
+        finally:
+            if wb_formulas is not None:
+                try:
+                    wb_formulas.close()
+                except Exception:
+                    pass
+
+    fotos = img_packer.fotos_comprobante(min_col=10)
+    if not fotos and img_packer.by_cell:
+        max_col = max((c for cols in img_packer.by_cell.values() for c in cols), default=0)
+        fotos = img_packer.fotos_comprobante(min_col=max(0, max_col - 2))
+    return file_content, fotos
 
 
 _NOTA_DESC_RE = re.compile(
@@ -1735,7 +2177,12 @@ def _obtener_texto_ocr(image_bytes: bytes) -> list[str]:
 
 
 def leer_numero_ocr_detallado_con_angulo(
-    image_bytes: bytes, cierres_esperados: Optional[list[str]] = None,
+    image_bytes: bytes,
+    cierres_esperados: Optional[list[str]] = None,
+    *,
+    usar_respaldo_camscanner: bool = True,
+    enderezar_camscanner: bool = True,
+    intensidad_camscanner: int = ESCANEO_INTENSIDAD_DEFAULT,
 ) -> tuple[Optional[str], Optional[str], str, int]:
     if not _OCR_AVAILABLE:
         return None, None, "SIN_OCR", 0
@@ -1750,6 +2197,26 @@ def leer_numero_ocr_detallado_con_angulo(
                 return num_pdf, crudo_pdf, met_pdf, ang_pdf
             return None
 
+        def _respaldo_camscanner() -> Optional[tuple[Optional[str], Optional[str], str, int]]:
+            if not (cierres_esperados and usar_respaldo_camscanner and _HAS_CV2):
+                return None
+            bytes_cs, _ = procesar_camscanner(
+                image_bytes,
+                modo="color",
+                enderezar=enderezar_camscanner,
+                intensidad=intensidad_camscanner,
+                formato_salida=".jpg",
+                calidad_jpg=90,
+            )
+            if not bytes_cs:
+                return None
+            num_cs, crudo_cs, met_cs, ang_cs = leer_numero_ocr_pdf_con_angulo(
+                bytes_cs, cierres_esperados=cierres_esperados
+            )
+            if num_cs and ("EXACTO" in met_cs or "CORREGIDO" in met_cs):
+                return num_cs, crudo_cs, f"{met_cs} [CamScanner]", ang_cs
+            return None
+
         textos = _obtener_texto_ocr(image_bytes)
         votos_tot: Counter = Counter()
         votos_no: Counter = Counter()
@@ -1757,7 +2224,7 @@ def leer_numero_ocr_detallado_con_angulo(
             _votar_texto_pdf(t, votos_tot, votos_no)
 
         if not textos or not votos_tot:
-            respaldo = _respaldo_multi_orientacion()
+            respaldo = _respaldo_multi_orientacion() or _respaldo_camscanner()
             return respaldo if respaldo is not None else (None, None, "ILEGIBLE", 0)
 
         mejor_no = votos_no.most_common(1)[0][0] if votos_no else None
@@ -1787,6 +2254,9 @@ def leer_numero_ocr_detallado_con_angulo(
                     if len(coincidencias) == 1:
                         esp = coincidencias[0]
                         return esp, num, f"CORREGIDO ({num}➔{esp})", 0
+            respaldo_cs = _respaldo_camscanner()
+            if respaldo_cs is not None:
+                return respaldo_cs
             return None, mejor_crudo, "SIN_COINCIDENCIA", 0
 
         return mejor_crudo, mejor_crudo, "LIBRE", 0
@@ -2120,7 +2590,15 @@ def _rotar_bytes_angulo(image_bytes: bytes, angulo: int) -> bytes:
         return image_bytes
 
 
-def _procesar_una_foto(file_bytes: bytes, media: str, frow: int, cierres_esperados: list[str]) -> tuple:
+def _procesar_una_foto(
+    file_bytes: bytes,
+    media: str,
+    frow: int,
+    cierres_esperados: list[str],
+    usar_respaldo_camscanner: bool = True,
+    enderezar_camscanner: bool = True,
+    intensidad_camscanner: int = ESCANEO_INTENSIDAD_DEFAULT,
+) -> tuple:
     try:
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
             if media not in z.namelist():
@@ -2128,15 +2606,31 @@ def _procesar_una_foto(file_bytes: bytes, media: str, frow: int, cierres_esperad
             data_img = z.read(media)
     except Exception:
         return media, frow, None, None, "ERROR_ZIP", 0
-    num_final, num_crudo, metodo, angulo = leer_numero_ocr_detallado_con_angulo(
-        data_img, cierres_esperados=cierres_esperados
-    )
+    if (
+        usar_respaldo_camscanner
+        and enderezar_camscanner
+        and intensidad_camscanner == ESCANEO_INTENSIDAD_DEFAULT
+    ):
+        num_final, num_crudo, metodo, angulo = leer_numero_ocr_detallado_con_angulo(
+            data_img, cierres_esperados=cierres_esperados
+        )
+    else:
+        num_final, num_crudo, metodo, angulo = leer_numero_ocr_detallado_con_angulo(
+            data_img,
+            cierres_esperados=cierres_esperados,
+            usar_respaldo_camscanner=usar_respaldo_camscanner,
+            enderezar_camscanner=enderezar_camscanner,
+            intensidad_camscanner=intensidad_camscanner,
+        )
     return media, frow, num_final, num_crudo, metodo, angulo
 
 
 def asociar_fotos_facturas_por_ocr(
     cierres, fotos, img_packer, log_fn: Callable[[str], None], progress_fn: Callable[[int], None],
     cancel_event: Optional[threading.Event] = None,
+    usar_respaldo_camscanner: bool = True,
+    enderezar_camscanner: bool = True,
+    intensidad_camscanner: int = ESCANEO_INTENSIDAD_DEFAULT,
 ):
     asignadas: dict[str, tuple[str, int, int]] = {}
     huerfanas: list[tuple[str, int, Optional[str], int]] = []
@@ -2155,9 +2649,21 @@ def asociar_fotos_facturas_por_ocr(
 
     resultados: list[tuple[str, int, Optional[str], Optional[str], str, int]] = []
     completadas = 0
+    extra_ocr_args = (
+        ()
+        if (
+            usar_respaldo_camscanner
+            and enderezar_camscanner
+            and intensidad_camscanner == ESCANEO_INTENSIDAD_DEFAULT
+        )
+        else (usar_respaldo_camscanner, enderezar_camscanner, intensidad_camscanner)
+    )
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         futures = [
-            executor.submit(_procesar_una_foto, img_packer._file_bytes, media, frow, cierres_esperados)
+            executor.submit(
+                _procesar_una_foto,
+                img_packer._file_bytes, media, frow, cierres_esperados, *extra_ocr_args,
+            )
             for frow, media in fotos
         ]
         for future in concurrent.futures.as_completed(futures):
@@ -2239,12 +2745,23 @@ def _normalizar_ruta_ooxml(target: str, base_dir: str = "xl") -> str:
 
 
 class LocalImagePacker:
-    def __init__(self, file_content: bytes):
+    def __init__(
+        self,
+        file_content: bytes,
+        *,
+        modo_escaneo: str = "original",
+        enderezar_guia: bool = False,
+        intensidad_escaneo: int = ESCANEO_INTENSIDAD_DEFAULT,
+    ):
         self.by_cell: dict[int, dict[int, list[str]]] = {}
         self.by_dispimg_id: dict[str, str] = {}
         self._saved_by_key: dict[tuple[str, str, str, str, str], str] = {}
         self._file_bytes = file_content
         self.archivos_zip: dict[str, bytes] = {}
+        self.modo_escaneo = modo_escaneo if modo_escaneo in MODOS_ESCANEO_VALIDOS else "original"
+        self.enderezar_guia = bool(enderezar_guia)
+        self.intensidad_escaneo = max(15, min(90, int(intensidad_escaneo)))
+        self.fotos_escaneadas = 0
         self._parse()
 
     def _parse(self):
@@ -2393,7 +2910,7 @@ class LocalImagePacker:
 
     def guardar(
         self, media_name: Optional[str], prefijo: str, cliente: Any, factura: Any,
-        *, rotar_angulo: int = 0, es_huerfana: bool = False,
+        *, rotar_angulo: int = 0, es_huerfana: bool = False, escanear_factura: bool = False,
     ) -> Optional[str]:
         if not media_name:
             return None
@@ -2408,13 +2925,30 @@ class LocalImagePacker:
         ext = os.path.splitext(media_name)[1].lower() or ".jpg"
         return self.guardar_bytes(
             data, prefijo, cliente, factura, ext,
-            rotar_angulo=rotar_angulo, es_huerfana=es_huerfana,
+            rotar_angulo=rotar_angulo, es_huerfana=es_huerfana, escanear_factura=escanear_factura,
         )
 
     def guardar_bytes(
         self, data: bytes, prefijo: str, cliente: Any, factura: Any, ext: str = ".png",
-        *, rotar_angulo: int = 0, es_huerfana: bool = False,
+        *, rotar_angulo: int = 0, es_huerfana: bool = False, escanear_factura: bool = False,
     ) -> Optional[str]:
+        fue_escaneada = False
+        if escanear_factura and _HAS_CV2 and (self.modo_escaneo != "original" or self.enderezar_guia):
+            data_cs, _ = procesar_camscanner(
+                data,
+                modo=self.modo_escaneo,
+                enderezar=self.enderezar_guia,
+                intensidad=self.intensidad_escaneo,
+                rotar_angulo=rotar_angulo,
+                formato_salida=".jpg",
+                calidad_jpg=88,
+            )
+            if data_cs:
+                data = data_cs
+                ext = ".jpg"
+                rotar_angulo = 0
+                fue_escaneada = True
+
         normalizada = _normalizar_bytes_imagen(data, ext, rotar_angulo=rotar_angulo)
         if normalizada is None:
             return None
@@ -2446,6 +2980,8 @@ class LocalImagePacker:
         ruta_final = f"static/images/{carpeta_cli}/{carpeta_fac}/{nombre_archivo}"
         self.archivos_zip[ruta_final] = data_final
         self._saved_by_key[dedup_key] = ruta_final
+        if fue_escaneada:
+            self.fotos_escaneadas += 1
         return ruta_final
 
 
@@ -2517,8 +3053,14 @@ def ejecutar_preprocesamiento(
     log_fn: Callable[[str], None], progress_fn: Callable[[int], None],
     deepseek_api_key: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    modo_escaneo: str = ESCANEO_MODO_DEFAULT,
+    enderezar_guia: bool = True,
+    intensidad_escaneo: int = ESCANEO_INTENSIDAD_DEFAULT,
 ) -> dict:
     _check_cancel(cancel_event)
+    modo_escaneo_eff = modo_escaneo if modo_escaneo in MODOS_ESCANEO_VALIDOS else ESCANEO_MODO_DEFAULT
+    intensidad_eff = max(15, min(90, int(intensidad_escaneo)))
+
     with open(excel_path, "rb") as f:
         file_content = f.read()
 
@@ -2527,6 +3069,22 @@ def ejecutar_preprocesamiento(
     contenedor_num = contenedor_manual.strip().upper()
 
     log_fn(f"📦 <b>Abriendo Excel:</b> {html.escape(os.path.basename(excel_path))} <span style='color:#94a3b8;'>(Hash: {file_hash[:12]})</span>")
+    if modo_escaneo_eff != "original" or enderezar_guia:
+        if _HAS_CV2:
+            etq_modo = (
+                "CamScanner Color (Realce Mágico)"
+                if modo_escaneo_eff == "color"
+                else ("CamScanner Alto Contraste (B/N)" if modo_escaneo_eff == "bw" else "Original (Solo enderezado)")
+            )
+            log_fn(
+                f"✨ <b>Escáner de facturas Excel (CamScanner):</b> {html.escape(etq_modo)} │ "
+                f"Enderezar: {'Sí' if enderezar_guia else 'No'} │ Contraste: {intensidad_eff}%"
+            )
+        else:
+            log_fn(
+                "<span style='color:#facc15;'>⚠️ OpenCV (cv2) no detectado: las fotos de facturas del Excel "
+                "se empaquetarán sin filtro CamScanner.</span>"
+            )
     progress_fn(5)
 
     try:
@@ -2537,7 +3095,12 @@ def ejecutar_preprocesamiento(
     try:
         # Decisión 3: SIEMPRE la primera hoja del libro (no wb.active).
         ws = wb.worksheets[0]
-        img_packer = LocalImagePacker(file_content)
+        img_packer = LocalImagePacker(
+            file_content,
+            modo_escaneo=modo_escaneo_eff,
+            enderezar_guia=enderezar_guia,
+            intensidad_escaneo=intensidad_eff,
+        )
         todas_filas = list(ws.iter_rows(values_only=True))
     finally:
         wb.close()
@@ -2722,6 +3285,8 @@ def ejecutar_preprocesamiento(
         foto_por_factura_ocr, fotos_huerfanas = asociar_fotos_facturas_por_ocr(
             cierres_globales, fotos_comprobante, img_packer, log_fn, progress_fn,
             cancel_event=cancel_event,
+            enderezar_camscanner=enderezar_guia,
+            intensidad_camscanner=intensidad_eff,
         )
         foto_por_factura = {inv: (m, ang) for inv, (m, _row, ang) in foto_por_factura_ocr.items()}
     else:
@@ -2773,7 +3338,7 @@ def ejecutar_preprocesamiento(
             })
         ruta_foto_inv = img_packer.guardar(
             media_foto_inv, f"INV_{inv_no_b}", cliente_codigo, inv_no_b,
-            rotar_angulo=ang_foto_inv,
+            rotar_angulo=ang_foto_inv, escanear_factura=True,
         )
         if ruta_foto_inv:
             foto_asignada_por_numero[inv_no_b] = clave_fac
@@ -3050,7 +3615,7 @@ def ejecutar_preprocesamiento(
     for media, frow, num_ocr, ang_h in fotos_huerfanas:
         ruta = img_packer.guardar(
             media, f"HUERFANA_{frow + 1}", "_huerfanas", contenedor_num,
-            rotar_angulo=ang_h, es_huerfana=True,
+            rotar_angulo=ang_h, es_huerfana=True, escanear_factura=True,
         )
         if ruta:
             huerfanas_lista.append({"ruta_foto": ruta, "numero_ocr": num_ocr, "fila_excel": frow + 1})
@@ -3244,10 +3809,15 @@ def ejecutar_preprocesamiento(
                     metodo_rescate = ""
 
                     # ÚNICAMENTE asignar si el OCR confirma que la foto pertenece a inv_faltante
+                    extra_rescate = (
+                        ()
+                        if (enderezar_guia and intensidad_eff == ESCANEO_INTENSIDAD_DEFAULT)
+                        else (True, enderezar_guia, intensidad_eff)
+                    )
                     for _dist, frow, media in candidatas_bloque:
                         _check_cancel(cancel_event)
                         _, _, num_final, num_crudo, met_ocr, ang_cand = _procesar_una_foto(
-                            img_packer._file_bytes, media, frow, cierres_esperados
+                            img_packer._file_bytes, media, frow, cierres_esperados, *extra_rescate
                         )
                         if num_final == inv_faltante:
                             media_elegida = media
@@ -3265,7 +3835,7 @@ def ejecutar_preprocesamiento(
                         cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
                         ruta_rescate = img_packer.guardar(
                             media_elegida, f"INV_{inv_faltante}", cli_cod, inv_faltante,
-                            rotar_angulo=ang_rescate,
+                            rotar_angulo=ang_rescate, escanear_factura=True,
                         )
                         if ruta_rescate:
                             fac_target["foto_factura_url"] = ruta_rescate
@@ -3350,17 +3920,23 @@ def ejecutar_preprocesamiento(
         raise
 
     progress_fn(100)
+    log_esc = (
+        f" │ ✨ <b>Facturas Excel (CamScanner):</b> {img_packer.fotos_escaneadas}"
+        if img_packer.fotos_escaneadas > 0
+        else ""
+    )
     log_fn(
         f"<br><span style='color:#4ade80; font-size:13px;'><b>🎉 ¡PAQUETE GENERADO CON ÉXITO!</b></span><br>"
         f"&nbsp;&nbsp;📁 <b>Archivo:</b> {html.escape(output_zip_path)}<br>"
         f"&nbsp;&nbsp;🧾 <b>Facturas:</b> {len(facturas_lista)} │ 📦 <b>Ítems:</b> {total_articulos} │ "
-        f"📝 <b>Con Notas:</b> {total_notas} │ 🖼️ <b>Imágenes:</b> {len(img_packer.archivos_zip)} │ ⚠️ <b>Huérfanas:</b> {len(huerfanas_lista)}"
+        f"📝 <b>Con Notas:</b> {total_notas} │ 🖼️ <b>Imágenes:</b> {len(img_packer.archivos_zip)} │ ⚠️ <b>Huérfanas:</b> {len(huerfanas_lista)}{log_esc}"
     )
 
     return {
         "zip_path": output_zip_path, "facturas": len(facturas_lista),
         "articulos": total_articulos, "notas": total_notas,
         "imagenes": len(img_packer.archivos_zip), "huerfanas": len(huerfanas_lista),
+        "fotos_escaneadas": img_packer.fotos_escaneadas,
     }
 
 
@@ -3379,6 +3955,9 @@ if _HAS_PYSIDE6:
             pdf_path: Optional[str], output_zip: str, subir_servidor: bool,
             server_url: str, username: str, password: str,
             deepseek_api_key: Optional[str] = None,
+            modo_escaneo: str = ESCANEO_MODO_DEFAULT,
+            enderezar_guia: bool = True,
+            intensidad_escaneo: int = ESCANEO_INTENSIDAD_DEFAULT,
         ):
             super().__init__()
             self.excel_path = excel_path
@@ -3391,6 +3970,9 @@ if _HAS_PYSIDE6:
             self.username = username
             self.password = password
             self.deepseek_api_key = deepseek_api_key
+            self.modo_escaneo = modo_escaneo
+            self.enderezar_guia = enderezar_guia
+            self.intensidad_escaneo = intensidad_escaneo
             self._cancel_event = threading.Event()
 
         def cancelar(self):
@@ -3405,6 +3987,9 @@ if _HAS_PYSIDE6:
                     progress_fn=self.progress_signal.emit,
                     deepseek_api_key=self.deepseek_api_key,
                     cancel_event=self._cancel_event,
+                    modo_escaneo=self.modo_escaneo,
+                    enderezar_guia=self.enderezar_guia,
+                    intensidad_escaneo=self.intensidad_escaneo,
                 )
 
                 if self.subir_servidor:
@@ -3459,12 +4044,180 @@ if _HAS_PYSIDE6:
                 self.error_signal.emit(str(e))
 
 
+    class DialogoVistaPreviaEscaneo(QDialog):
+        def __init__(
+            self,
+            file_bytes: bytes,
+            fotos: list[tuple[int, str]],
+            modo: str = ESCANEO_MODO_DEFAULT,
+            enderezar: bool = True,
+            intensidad: int = ESCANEO_INTENSIDAD_DEFAULT,
+            parent=None,
+        ):
+            super().__init__(parent)
+            self.setWindowTitle("👁️ Vista Previa CamScanner — Facturas del Excel (Original vs Escaneada)")
+            self.resize(860, 580)
+            self.file_bytes = file_bytes
+            self.fotos = fotos
+            self.indice = 0
+            self.ultima_orig_np = None
+            self.ultima_proc_np = None
+
+            layout = QVBoxLayout(self)
+            layout.setSpacing(10)
+
+            fila_ctrl = QHBoxLayout()
+            fila_ctrl.addWidget(QLabel("Modo:"))
+            self.combo_modo = QComboBox()
+            self.combo_modo.addItem("CamScanner Color (Realce Mágico)", "color")
+            self.combo_modo.addItem("CamScanner Alto Contraste (B/N)", "bw")
+            self.combo_modo.addItem("Original (Sin filtro)", "original")
+            idx_m = self.combo_modo.findData(modo)
+            if idx_m >= 0:
+                self.combo_modo.setCurrentIndex(idx_m)
+            fila_ctrl.addWidget(self.combo_modo)
+
+            self.chk_enderezar = QCheckBox("Enderezar guía")
+            self.chk_enderezar.setChecked(bool(enderezar))
+            fila_ctrl.addWidget(self.chk_enderezar)
+
+            fila_ctrl.addSpacing(10)
+            fila_ctrl.addWidget(QLabel("Contraste:"))
+            self.slider_intensidad = QSlider(Qt.Horizontal)
+            self.slider_intensidad.setRange(15, 90)
+            self.slider_intensidad.setValue(max(15, min(90, int(intensidad))))
+            self.slider_intensidad.setFixedWidth(130)
+            self.lbl_intensidad = QLabel(f"{self.slider_intensidad.value()}%")
+            fila_ctrl.addWidget(self.slider_intensidad)
+            fila_ctrl.addWidget(self.lbl_intensidad)
+            fila_ctrl.addStretch()
+            layout.addLayout(fila_ctrl)
+
+            fila_prev = QHBoxLayout()
+            grp_orig = QGroupBox("Original (del Excel)")
+            lay_o = QVBoxLayout(grp_orig)
+            self.lbl_orig = QLabel("Original")
+            self.lbl_orig.setAlignment(Qt.AlignCenter)
+            self.lbl_orig.setFrameShape(QFrame.StyledPanel)
+            self.lbl_orig.setMinimumSize(320, 280)
+            lay_o.addWidget(self.lbl_orig)
+
+            grp_proc = QGroupBox("Escaneada (CamScanner)")
+            lay_p = QVBoxLayout(grp_proc)
+            self.lbl_proc = QLabel("Escaneada")
+            self.lbl_proc.setAlignment(Qt.AlignCenter)
+            self.lbl_proc.setFrameShape(QFrame.StyledPanel)
+            self.lbl_proc.setMinimumSize(320, 280)
+            lay_p.addWidget(self.lbl_proc)
+
+            fila_prev.addWidget(grp_orig, 1)
+            fila_prev.addWidget(grp_proc, 1)
+            layout.addLayout(fila_prev, 1)
+
+            fila_nav = QHBoxLayout()
+            self.btn_anterior = QPushButton("◀ Anterior")
+            self.btn_anterior.clicked.connect(lambda: self._cambiar_indice(-1))
+            self.lbl_info = QLabel("")
+            self.lbl_info.setAlignment(Qt.AlignCenter)
+            self.btn_siguiente = QPushButton("Siguiente ▶")
+            self.btn_siguiente.clicked.connect(lambda: self._cambiar_indice(1))
+            self.btn_aplicar = QPushButton("✅ Aplicar configuración")
+            self.btn_aplicar.clicked.connect(self.accept)
+
+            fila_nav.addWidget(self.btn_anterior)
+            fila_nav.addWidget(self.lbl_info, 1)
+            fila_nav.addWidget(self.btn_siguiente)
+            fila_nav.addSpacing(16)
+            fila_nav.addWidget(self.btn_aplicar)
+            layout.addLayout(fila_nav)
+
+            self.combo_modo.currentIndexChanged.connect(self._actualizar_preview)
+            self.chk_enderezar.toggled.connect(self._actualizar_preview)
+            self.slider_intensidad.valueChanged.connect(self._al_cambiar_intensidad)
+
+            self._actualizar_preview()
+
+        def _al_cambiar_intensidad(self, valor: int):
+            self.lbl_intensidad.setText(f"{valor}%")
+            self._actualizar_preview()
+
+        def _cambiar_indice(self, delta: int):
+            if not self.fotos:
+                return
+            self.indice = max(0, min(len(self.fotos) - 1, self.indice + delta))
+            self._actualizar_preview()
+
+        def parametros_seleccionados(self) -> tuple[str, bool, int]:
+            return (
+                str(self.combo_modo.currentData() or ESCANEO_MODO_DEFAULT),
+                bool(self.chk_enderezar.isChecked()),
+                int(self.slider_intensidad.value()),
+            )
+
+        def _actualizar_preview(self):
+            modo_act = str(self.combo_modo.currentData() or ESCANEO_MODO_DEFAULT)
+            self.slider_intensidad.setEnabled(modo_act != "original")
+
+            total = len(self.fotos)
+            self.btn_anterior.setEnabled(self.indice > 0)
+            self.btn_siguiente.setEnabled(self.indice + 1 < total)
+            if total == 0:
+                self.lbl_info.setText("Sin imágenes de facturas disponibles")
+                return
+
+            row_idx, media_name = self.fotos[self.indice]
+            self.lbl_info.setText(
+                f"Factura {self.indice + 1} de {total} │ Fila Excel {row_idx + 1} ({os.path.basename(media_name)})"
+            )
+            try:
+                with zipfile.ZipFile(io.BytesIO(self.file_bytes)) as z:
+                    raw_bytes = z.read(media_name)
+            except Exception as e:
+                self.lbl_orig.setText(f"Error leyendo imagen: {e}")
+                self.lbl_proc.setText("No disponible")
+                return
+
+            self.ultima_orig_np = _decodificar_bgr_con_rotacion(raw_bytes)
+            _, self.ultima_proc_np = procesar_camscanner(
+                raw_bytes,
+                modo=modo_act,
+                enderezar=self.chk_enderezar.isChecked(),
+                intensidad=self.slider_intensidad.value(),
+                formato_salida=".jpg",
+                calidad_jpg=88,
+            )
+            self._refrescar_pixmaps()
+
+        def _refrescar_pixmaps(self):
+            if self.ultima_orig_np is not None:
+                pix_o = numpy_a_qpixmap(
+                    self.ultima_orig_np,
+                    max(220, self.lbl_orig.width() - 12),
+                    max(180, self.lbl_orig.height() - 12),
+                )
+                if pix_o is not None:
+                    self.lbl_orig.setPixmap(pix_o)
+            if self.ultima_proc_np is not None:
+                pix_p = numpy_a_qpixmap(
+                    self.ultima_proc_np,
+                    max(220, self.lbl_proc.width() - 12),
+                    max(180, self.lbl_proc.height() - 12),
+                )
+                if pix_p is not None:
+                    self.lbl_proc.setPixmap(pix_p)
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._refrescar_pixmaps()
+
+
     class VentanaProcesadorLocal(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("🚛 WMS Barquisimeto — Pre-Procesador Local v3 (OCR Multi-Orientación & Validación Estricta)")
-            self.resize(860, 750)
+            self.setWindowTitle("🚛 WMS Barquisimeto — Pre-Procesador Local v3 (OCR Multi-Orientación & Escáner CamScanner)")
+            self.resize(920, 810)
             self.worker: Optional[ProcesadorWorker] = None
+            self._ultimo_contenedor_auto = ""
 
             central = QWidget()
             self.setCentralWidget(central)
@@ -3473,7 +4226,7 @@ if _HAS_PYSIDE6:
 
             titulo = QLabel("📦 Pre-Procesador Local de Manifiestos China (v3)")
             titulo.setFont(QFont("Segoe UI", 15, QFont.Bold))
-            subtitulo = QLabel("Extrae Cajas, Pesos, CBM, Notas y ejecuta OCR Hiper-Preciso en Excel y PDF (con rescate estricto).")
+            subtitulo = QLabel("Extrae Cajas, Pesos, CBM, Notas, aplica Realce Mágico CamScanner a facturas del Excel y ejecuta OCR Multi-Orientación.")
             subtitulo.setStyleSheet("color: #475569;")
             layout.addWidget(titulo)
             layout.addWidget(subtitulo)
@@ -3538,7 +4291,41 @@ if _HAS_PYSIDE6:
             form_arch.addRow("DeepSeek API Key:", self.input_deepseek_key)
             layout.addWidget(grp_archivos)
 
-            grp_srv = QGroupBox("2. Subida Automática al Servidor (Opcional)")
+            grp_escaneo = QGroupBox("2. Escaneo de Facturas del Excel (Estilo CamScanner)")
+            lay_escaneo = QHBoxLayout(grp_escaneo)
+            lay_escaneo.addWidget(QLabel("Modo:"))
+            self.combo_modo_escaneo = QComboBox()
+            self.combo_modo_escaneo.addItem("CamScanner Color (Realce Mágico)", "color")
+            self.combo_modo_escaneo.addItem("CamScanner Alto Contraste (B/N)", "bw")
+            self.combo_modo_escaneo.addItem("Original (Sin filtro)", "original")
+            self.combo_modo_escaneo.currentIndexChanged.connect(self.actualizar_estado_escaneo)
+            lay_escaneo.addWidget(self.combo_modo_escaneo)
+
+            self.chk_enderezar_guia = QCheckBox("Enderezar guía")
+            self.chk_enderezar_guia.setChecked(True)
+            lay_escaneo.addWidget(self.chk_enderezar_guia)
+
+            lay_escaneo.addSpacing(8)
+            lay_escaneo.addWidget(QLabel("Contraste:"))
+            self.slider_intensidad_escaneo = QSlider(Qt.Horizontal)
+            self.slider_intensidad_escaneo.setRange(15, 90)
+            self.slider_intensidad_escaneo.setValue(ESCANEO_INTENSIDAD_DEFAULT)
+            self.slider_intensidad_escaneo.setFixedWidth(110)
+            self.lbl_intensidad_escaneo = QLabel(f"{ESCANEO_INTENSIDAD_DEFAULT}%")
+            self.slider_intensidad_escaneo.valueChanged.connect(
+                lambda v: self.lbl_intensidad_escaneo.setText(f"{v}%")
+            )
+            lay_escaneo.addWidget(self.slider_intensidad_escaneo)
+            lay_escaneo.addWidget(self.lbl_intensidad_escaneo)
+
+            lay_escaneo.addStretch()
+            self.btn_preview_escaneo = QPushButton("👁️ Vista previa (1ª factura)")
+            self.btn_preview_escaneo.clicked.connect(self.mostrar_vista_previa_escaneo)
+            lay_escaneo.addWidget(self.btn_preview_escaneo)
+            self.actualizar_estado_escaneo()
+            layout.addWidget(grp_escaneo)
+
+            grp_srv = QGroupBox("3. Subida Automática al Servidor (Opcional)")
             form_srv = QFormLayout(grp_srv)
 
             self.chk_subir_auto = QCheckBox("Subir el paquete .ZIP automáticamente al servidor al finalizar")
@@ -3601,6 +4388,16 @@ if _HAS_PYSIDE6:
                 self.agregar_log("<span style='color:#facc15;'>⚠️ ADVERTENCIA: Tesseract OCR no fue detectado en el sistema.</span>")
             else:
                 self.agregar_log(f"<span style='color:#4ade80;'>✅ Motor Tesseract OCR listo en: {html.escape(str(_TESSERACT_BIN))}</span>")
+
+            if _HAS_CV2:
+                self.agregar_log(
+                    "<span style='color:#4ade80;'>✅ Motor CamScanner (OpenCV) listo para realzar fotos de facturas del Excel.</span>"
+                )
+            else:
+                self.agregar_log(
+                    "<span style='color:#facc15;'>⚠️ OpenCV (cv2) no detectado: las fotos de facturas del Excel "
+                    "se guardarán sin filtro CamScanner.</span>"
+                )
 
             if self._ultima_api_key_guardada:
                 self.agregar_log("<span style='color:#38bdf8;'>✅ DeepSeek API key cargada (oculta como ****).</span>")
@@ -3680,6 +4477,66 @@ if _HAS_PYSIDE6:
                     f"<span style='color:#facc15;'>⚠️ No se pudo guardar URL en .env: {html.escape(str(e))}</span>"
                 )
 
+        def actualizar_estado_escaneo(self):
+            if not _HAS_CV2:
+                self.combo_modo_escaneo.setEnabled(False)
+                self.chk_enderezar_guia.setEnabled(False)
+                self.slider_intensidad_escaneo.setEnabled(False)
+                self.btn_preview_escaneo.setEnabled(False)
+                aviso = "Instala opencv-python y numpy para habilitar el realce estilo CamScanner."
+                self.combo_modo_escaneo.setToolTip(aviso)
+                self.btn_preview_escaneo.setToolTip(aviso)
+                return
+            es_original = self.combo_modo_escaneo.currentData() == "original"
+            self.slider_intensidad_escaneo.setEnabled(not es_original)
+
+        def mostrar_vista_previa_escaneo(self):
+            if not _HAS_CV2:
+                QMessageBox.warning(
+                    self, "OpenCV no disponible",
+                    "Instala opencv-python y numpy para previsualizar y aplicar el escáner estilo CamScanner.",
+                )
+                return
+            excel_path = self.input_excel.text().strip()
+            if not excel_path or not os.path.isfile(excel_path):
+                QMessageBox.warning(
+                    self, "Excel requerido",
+                    "Primero selecciona un archivo Excel válido para previsualizar sus fotos de facturas.",
+                )
+                return
+            try:
+                file_bytes, fotos = obtener_fotos_factura_preview_excel(excel_path)
+            except Exception as e:
+                QMessageBox.critical(self, "Error leyendo Excel", str(e))
+                return
+            if not fotos:
+                QMessageBox.information(
+                    self, "Sin fotos de facturas",
+                    "No se encontraron imágenes incrustadas de comprobantes en este Excel.",
+                )
+                return
+
+            dlg = DialogoVistaPreviaEscaneo(
+                file_bytes=file_bytes,
+                fotos=fotos,
+                modo=str(self.combo_modo_escaneo.currentData() or ESCANEO_MODO_DEFAULT),
+                enderezar=self.chk_enderezar_guia.isChecked(),
+                intensidad=self.slider_intensidad_escaneo.value(),
+                parent=self,
+            )
+            if dlg.exec() == QDialog.Accepted:
+                modo_sel, end_sel, int_sel = dlg.parametros_seleccionados()
+                idx_sel = self.combo_modo_escaneo.findData(modo_sel)
+                if idx_sel >= 0:
+                    self.combo_modo_escaneo.setCurrentIndex(idx_sel)
+                self.chk_enderezar_guia.setChecked(end_sel)
+                self.slider_intensidad_escaneo.setValue(int_sel)
+                self.actualizar_estado_escaneo()
+                self.agregar_log(
+                    f"<span style='color:#38bdf8;'>👁️ Configuración CamScanner aplicada: modo={html.escape(modo_sel)}, "
+                    f"enderezar={'Sí' if end_sel else 'No'}, contraste={int_sel}%.</span>"
+                )
+
         def toggle_campos_servidor(self, activo: bool):
             self.input_user.setEnabled(activo)
             self.input_pass.setEnabled(activo)
@@ -3688,6 +4545,12 @@ if _HAS_PYSIDE6:
             ruta, _ = QFileDialog.getOpenFileName(self, "Seleccionar Manifiesto Excel", "", "Archivos Excel (*.xlsx *.xlsm)")
             if ruta:
                 self.input_excel.setText(ruta)
+                cont_auto = extraer_contenedor_parentesis(ruta)
+                if cont_auto:
+                    cont_actual = self.input_contenedor.text().strip()
+                    if not cont_actual or cont_actual == self._ultimo_contenedor_auto:
+                        self.input_contenedor.setText(cont_auto)
+                        self._ultimo_contenedor_auto = cont_auto
 
         def seleccionar_pdf(self):
             ruta, _ = QFileDialog.getOpenFileName(self, "Seleccionar PDF de Comprobantes", "", "Archivos PDF (*.pdf)")
@@ -3749,6 +4612,9 @@ if _HAS_PYSIDE6:
                 server_url=srv_url, username=srv_user,
                 password=srv_pass,
                 deepseek_api_key=self.input_deepseek_key.text().strip() or None,
+                modo_escaneo=str(self.combo_modo_escaneo.currentData() or ESCANEO_MODO_DEFAULT),
+                enderezar_guia=self.chk_enderezar_guia.isChecked(),
+                intensidad_escaneo=self.slider_intensidad_escaneo.value(),
             )
             self.worker.log_signal.connect(self.agregar_log)
             self.worker.progress_signal.connect(self.progress_bar.setValue)
@@ -3776,6 +4642,11 @@ if _HAS_PYSIDE6:
 
         def proceso_completado(self, res: dict):
             self.btn_procesar.setEnabled(True)
+            extra_scan = (
+                f"\n• Facturas Excel mejoradas (CamScanner): {res['fotos_escaneadas']}"
+                if res.get("fotos_escaneadas", 0) > 0
+                else ""
+            )
             extra = "\n\n🚀 ¡Además fue subido e importado automáticamente en el servidor!" if res.get("subido_servidor") else ""
             QMessageBox.information(
                 self, "Proceso Completado",
@@ -3784,7 +4655,7 @@ if _HAS_PYSIDE6:
                 f"• Artículos extraídos: {res['articulos']}\n"
                 f"• Facturas con Notas: {res.get('notas', 0)}\n"
                 f"• Imágenes empaquetadas: {res['imagenes']}\n"
-                f"• Fotos huérfanas: {res['huerfanas']}{extra}",
+                f"• Fotos huérfanas: {res['huerfanas']}{extra_scan}{extra}",
             )
 
         def proceso_error(self, mensaje: str):

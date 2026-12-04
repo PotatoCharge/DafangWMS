@@ -810,6 +810,244 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
             self.assertIn("502", res4["故障测试"][2])
             self.assertNotEqual(res4["故障测试"][2], "DeepSeek/MyMemory no disponibles")
 
+    @unittest.skipUnless(v3._HAS_CV2, "OpenCV/NumPy no disponibles")
+    def test_22_camscanner_magic_color_recorte_enderezar_y_solo_facturas_excel(self):
+        import cv2
+        import numpy as np
+
+        self.assertEqual(v3.extraer_numero_parentesis("2026-9-17（113）8267  普货.xlsx"), "113")
+        self.assertEqual(v3.extraer_contenedor_parentesis("2026-9-17（113）8267  普货.xlsx"), "113")
+        self.assertIsNone(v3.extraer_contenedor_parentesis("manifiesto.xlsx"))
+
+        # Imagen sintética de factura con fondo sombreado amarillento/gris, texto negro y tinta roja
+        img = np.zeros((300, 400, 3), dtype=np.uint8)
+        grad = np.linspace(155, 195, 400, dtype=np.uint8)
+        img[:, :, 0] = grad[None, :] - 10  # B
+        img[:, :, 1] = grad[None, :]       # G
+        img[:, :, 2] = grad[None, :] + 5   # R
+        # Líneas horizontales negras de tabla
+        cv2.line(img, (20, 60), (380, 60), (15, 15, 15), 2)
+        cv2.line(img, (20, 240), (380, 240), (15, 15, 15), 2)
+        # Número de factura rojo en cuadrante superior derecho
+        cv2.rectangle(img, (260, 20), (360, 50), (15, 15, 220), -1)
+        ok_enc, buf_png = cv2.imencode(".png", img)
+        self.assertTrue(ok_enc)
+        raw_factura_png = buf_png.tobytes()
+
+        # 1) Modo Color (Realce Mágico): blanquea fondo y conserva tinta roja
+        bytes_color, np_color = v3.procesar_camscanner(
+            raw_factura_png, modo="color", enderezar=True, intensidad=55, formato_salida=".jpg"
+        )
+        self.assertIsNotNone(bytes_color)
+        self.assertTrue(rutas_seguras.validar_bytes_imagen(bytes_color, ".jpg"))
+        fondo_orig = float(np.mean(img[100:200, 50:200]))
+        fondo_esc = float(np.mean(np_color[100:200, 50:200]))
+        self.assertGreater(fondo_esc, fondo_orig + 40.0)
+        self.assertGreater(fondo_esc, 240.0)
+        parche_rojo = np_color[25:45, 270:350]  # BGR
+        diff_rg = float(np.mean(parche_rojo[:, :, 2].astype(np.float32) - parche_rojo[:, :, 1].astype(np.float32)))
+        self.assertGreater(diff_rg, 80.0)
+
+        # 2) Modo Alto Contraste B/N
+        bytes_bw, np_bw = v3.procesar_camscanner(
+            raw_factura_png, modo="bw", enderezar=True, intensidad=55, formato_salida=".jpg"
+        )
+        self.assertIsNotNone(bytes_bw)
+        self.assertEqual(len(np_bw.shape), 2)
+        self.assertTrue(rutas_seguras.validar_bytes_imagen(bytes_bw, ".jpg"))
+
+        # 3) Modo Original sin enderezar conserva bytes intactos
+        bytes_orig, _ = v3.procesar_camscanner(raw_factura_png, modo="original", enderezar=False)
+        self.assertEqual(bytes_orig, raw_factura_png)
+
+        # 4) Recorte de hoja externa sobre marco oscuro (~56% del área total)
+        marco = np.full((300, 400, 3), 25, dtype=np.uint8)
+        cv2.rectangle(marco, (50, 40), (350, 260), (240, 240, 240), -1)
+        recortada = v3.intentar_recorte_hoja_externa(marco)
+        self.assertLess(recortada.shape[0], 295)
+        self.assertLess(recortada.shape[1], 395)
+        self.assertGreater(float(np.median(recortada)), 200.0)
+
+        # 5) Enderezado por líneas inclinadas ~4°
+        lienzo = np.full((300, 400, 3), 255, dtype=np.uint8)
+        for y in (70, 120, 170, 220):
+            cv2.line(lienzo, (40, y), (360, y), (0, 0, 0), 2)
+        mat = cv2.getRotationMatrix2D((200.0, 150.0), 4.0, 1.0)
+        inclinada = cv2.warpAffine(lienzo, mat, (400, 300), borderValue=(255, 255, 255))
+        nivelada = v3.enderezar_por_lineas(inclinada)
+        self.assertEqual(nivelada.shape, inclinada.shape)
+
+        # 6) Integración ejecutar_preprocesamiento: solo escanea fotos de factura (INV_*), NO fotos de artículo (ITEM_*)
+        item_img = np.full((120, 120, 3), (45, 70, 130), dtype=np.uint8)
+        _, buf_item = cv2.imencode(".png", item_img)
+        raw_item_png = buf_item.tobytes()
+
+        drawing1 = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:row>0</xdr:row></xdr:from>'
+            '<xdr:pic><xdr:blipFill><a:blip r:embed="rIdItem"/></xdr:blipFill></xdr:pic>'
+            '</xdr:twoCellAnchor>'
+            '<xdr:twoCellAnchor><xdr:from><xdr:col>16</xdr:col><xdr:row>0</xdr:row></xdr:from>'
+            '<xdr:pic><xdr:blipFill><a:blip r:embed="rIdInv"/></xdr:blipFill></xdr:pic>'
+            '</xdr:twoCellAnchor></xdr:wsDr>'
+        ).encode("utf-8")
+        drawing1_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdItem" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/item.png"/>'
+            '<Relationship Id="rIdInv" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/inv.png"/>'
+            '</Relationships>'
+        ).encode("utf-8")
+        sheet1_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+            '</Relationships>'
+        ).encode("utf-8")
+        filas = [
+            ["Cliente A", "NO.CA", None, None, None, "Producto A", 2, "40*30*20", 10.0, 20.0, 0.2, None, None, None, 100.0, "NO.9001"],
+        ]
+        xlsx_bytes = _construir_xlsx_sintetico(
+            hojas={"Manifiesto": filas},
+            archivos_extra={
+                "xl/worksheets/_rels/sheet1.xml.rels": sheet1_rels,
+                "xl/drawings/drawing1.xml": drawing1,
+                "xl/drawings/_rels/drawing1.xml.rels": drawing1_rels,
+                "xl/media/item.png": raw_item_png,
+                "xl/media/inv.png": raw_factura_png,
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xlsx_path = os.path.join(tmpdir, "manifiesto.xlsx")
+            zip_path = os.path.join(tmpdir, "out.zip")
+            with open(xlsx_path, "wb") as f:
+                f.write(xlsx_bytes)
+            with patch.object(v3, "leer_numero_ocr_detallado_con_angulo", return_value=("9001", "9001", "EXACTO", 0)):
+                res = v3.ejecutar_preprocesamiento(
+                    excel_path=xlsx_path,
+                    contenedor_manual="C9001",
+                    procesar_fotos_comprobantes=True,
+                    pdf_path=None,
+                    output_zip_path=zip_path,
+                    log_fn=lambda _m: None,
+                    progress_fn=lambda _p: None,
+                )
+            self.assertEqual(res["fotos_escaneadas"], 1)
+            with zipfile.ZipFile(res["zip_path"], "r") as z:
+                manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+                ruta_inv = manifest["facturas"][0]["foto_factura_url"]
+                ruta_item = manifest["facturas"][0]["items"][0]["foto_articulo_url"]
+                self.assertTrue(ruta_inv.endswith(".jpg"))
+                inv_out = cv2.imdecode(np.frombuffer(z.read(ruta_inv), np.uint8), cv2.IMREAD_COLOR)
+                item_out = cv2.imdecode(np.frombuffer(z.read(ruta_item), np.uint8), cv2.IMREAD_COLOR)
+                # La factura queda blanqueada por Realce Mágico; el artículo conserva su color original oscuro
+                self.assertGreater(float(np.mean(inv_out[100:200, 50:200])), 240.0)
+                self.assertLess(float(np.mean(item_out)), 100.0)
+
+        # 7) Respaldo OCR CamScanner dentro de leer_numero_ocr_detallado_con_angulo
+        with (
+            patch.object(v3, "_OCR_AVAILABLE", True),
+            patch.object(v3, "_obtener_texto_ocr", return_value=[]),
+            patch.object(
+                v3,
+                "leer_numero_ocr_pdf_con_angulo",
+                side_effect=[(None, None, "ILEGIBLE", 0), ("55443", "55443", "EXACTO", 0)],
+            ),
+        ):
+            nf, nc, met, ang = v3.leer_numero_ocr_detallado_con_angulo(
+                raw_factura_png, cierres_esperados=["55443"]
+            )
+        self.assertEqual((nf, nc, met, ang), ("55443", "55443", "EXACTO [CamScanner]", 0))
+
+    @unittest.skipUnless(v3._HAS_PYSIDE6 and v3._HAS_CV2, "PySide6 u OpenCV no disponibles")
+    def test_23_gui_escaneo_camscanner_parentesis_y_preview(self):
+        import cv2
+        import numpy as np
+        from PySide6.QtWidgets import QApplication
+
+        if not os.environ.get("QT_QPA_PLATFORM") and not os.environ.get("DISPLAY"):
+            os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        img = np.full((240, 320, 3), 185, dtype=np.uint8)
+        cv2.line(img, (20, 60), (300, 60), (15, 15, 15), 2)
+        cv2.rectangle(img, (210, 20), (290, 48), (15, 15, 220), -1)
+        _, buf_png = cv2.imencode(".png", img)
+
+        drawing1 = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<xdr:twoCellAnchor><xdr:from><xdr:col>16</xdr:col><xdr:row>0</xdr:row></xdr:from>'
+            '<xdr:pic><xdr:blipFill><a:blip r:embed="rIdInv"/></xdr:blipFill></xdr:pic>'
+            '</xdr:twoCellAnchor></xdr:wsDr>'
+        ).encode("utf-8")
+        drawing1_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdInv" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/inv.png"/>'
+            '</Relationships>'
+        ).encode("utf-8")
+        sheet1_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+            '</Relationships>'
+        ).encode("utf-8")
+        xlsx_bytes = _construir_xlsx_sintetico(
+            hojas={"Manifiesto": [["Cliente", "NO.1", None, None, None, "Prod", 1, None, None, None, None, None, None, None, None, "NO.9001"]]},
+            archivos_extra={
+                "xl/worksheets/_rels/sheet1.xml.rels": sheet1_rels,
+                "xl/drawings/drawing1.xml": drawing1,
+                "xl/drawings/_rels/drawing1.xml.rels": drawing1_rels,
+                "xl/media/inv.png": buf_png.tobytes(),
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, ".env")
+            xlsx_path = os.path.join(tmpdir, "2026-9-17（113）8267  普货.xlsx")
+            with open(xlsx_path, "wb") as f:
+                f.write(xlsx_bytes)
+
+            with patch.object(v3, "ENV_FILE_PATH", env_path), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DEEPSEEK_API_KEY", None)
+                os.environ.pop("WMS_SERVER_URL", None)
+                ventana = v3.VentanaProcesadorLocal()
+                self.assertEqual(ventana.combo_modo_escaneo.currentData(), "color")
+                self.assertTrue(ventana.chk_enderezar_guia.isChecked())
+                self.assertEqual(ventana.slider_intensidad_escaneo.value(), 55)
+                self.assertTrue(ventana.slider_intensidad_escaneo.isEnabled())
+
+                # Cambiar a modo original deshabilita slider de contraste
+                idx_orig = ventana.combo_modo_escaneo.findData("original")
+                ventana.combo_modo_escaneo.setCurrentIndex(idx_orig)
+                self.assertFalse(ventana.slider_intensidad_escaneo.isEnabled())
+
+                # Obtener fotos y abrir diálogo de vista previa dual
+                file_bytes, fotos = v3.obtener_fotos_factura_preview_excel(xlsx_path)
+                self.assertEqual(fotos, [(0, "xl/media/inv.png")])
+                dlg = v3.DialogoVistaPreviaEscaneo(
+                    file_bytes, fotos, modo="color", enderezar=True, intensidad=65, parent=ventana
+                )
+                self.assertIsNotNone(dlg.lbl_orig.pixmap())
+                self.assertFalse(dlg.lbl_orig.pixmap().isNull())
+                self.assertIsNotNone(dlg.lbl_proc.pixmap())
+                self.assertFalse(dlg.lbl_proc.pixmap().isNull())
+
+                idx_bw = dlg.combo_modo.findData("bw")
+                dlg.combo_modo.setCurrentIndex(idx_bw)
+                dlg.chk_enderezar.setChecked(False)
+                dlg.slider_intensidad.setValue(70)
+                self.assertEqual(dlg.parametros_seleccionados(), ("bw", False, 70))
+                dlg.close()
+                ventana.close()
+
 
 if __name__ == "__main__":
     unittest.main()
