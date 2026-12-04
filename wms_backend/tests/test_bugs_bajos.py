@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
@@ -40,7 +41,6 @@ from app.models import (
 )
 from app.routes.auth import limiter
 from app.routes.clientes import obtener_perfil_cliente, obtener_todos_los_clientes
-from app.routes.despachos import _construir_datos_excel_global
 from app.routes.importacion import upload_paquete_preprocesado
 from app.security import get_password_hash
 from app.services import gdrive_client, respaldo_crypto, respaldo_db, respaldo_manager
@@ -81,7 +81,9 @@ class TestBugsBajos(unittest.TestCase):
         respaldo_manager._guardar_cuota_gdrive_cache(None)
 
         self._samesite_original = auth_cookies.COOKIE_SAMESITE
+        self._secure_original = auth_cookies.COOKIE_SECURE
         auth_cookies.COOKIE_SAMESITE = "lax"
+        auth_cookies.COOKIE_SECURE = False
 
         self.tmpdir = Path(tempfile.mkdtemp(prefix="dafang_test_bajos_"))
         self.backup_dir = self.tmpdir / "backups"
@@ -121,6 +123,7 @@ class TestBugsBajos(unittest.TestCase):
         limiter.reset()
         respaldo_crypto.limpiar_oauth_states()
         auth_cookies.COOKIE_SAMESITE = self._samesite_original
+        auth_cookies.COOKIE_SECURE = self._secure_original
         cerrar_sesion(self.db)
         shutil.rmtree(self.tmpdir, ignore_errors=True)
         for k, v in self._env_backup.items():
@@ -519,10 +522,16 @@ class TestBugsBajos(unittest.TestCase):
         self.db.flush()
         self.db.add(DetalleDespacho(despacho_id=desp.id, factura_id=fac2.id, cajas_enviadas=1))
         self.db.commit()
-        datos_global = _construir_datos_excel_global(
-            self.db, self.admin, incluir_vivo=True, incluir_legacy=False
+        res_excel = self.client.get(
+            "/api/despachos/excel-firmas-global/todos",
+            params={"incluir_vivos": "true", "incluir_legacy": "false"},
         )
-        self.assertEqual(datos_global["CLI-44"]["F-44-B"]["Monto Total"], 160.5)
+        self.assertEqual(res_excel.status_code, 200, res_excel.text)
+        wb = load_workbook(io.BytesIO(res_excel.content), data_only=True)
+        self.assertIn("CLI-44", wb.sheetnames)
+        ws = wb["CLI-44"]
+        valores_hoja = [c for fila in ws.iter_rows(values_only=True) for c in fila]
+        self.assertIn(160.5, valores_hoja)
 
 
 if __name__ == "__main__":
