@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from sqlalchemy import func, text
@@ -142,6 +143,51 @@ def _leer_o_crear_config(db: Session, crear: bool = False) -> Optional[Configura
     return cfg
 
 
+def _resolver_zona_local() -> Optional[ZoneInfo]:
+    """Intenta resolver la zona horaria IANA del sistema para respetar cambios DST."""
+    candidatos: List[str] = []
+    tz_env = (os.getenv("TZ") or "").strip().lstrip(":")
+    if tz_env:
+        candidatos.append(tz_env)
+
+    tz_file = Path("/etc/timezone")
+    if tz_file.is_file():
+        try:
+            contenido = tz_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if contenido:
+                candidatos.append(contenido)
+        except OSError:
+            pass
+
+    localtime = Path("/etc/localtime")
+    if localtime.exists():
+        try:
+            resuelto = os.path.realpath(localtime)
+            marcador = "/zoneinfo/"
+            if marcador in resuelto:
+                candidatos.append(resuelto.split(marcador, 1)[1])
+        except OSError:
+            pass
+
+    for nombre in candidatos:
+        try:
+            return ZoneInfo(nombre)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    return None
+
+
+def _asegurar_ahora_local_con_zona(ahora: Optional[datetime] = None) -> datetime:
+    tz_local = _resolver_zona_local()
+    if ahora is None:
+        return datetime.now(tz_local) if tz_local is not None else obtener_hora_servidor()
+    if ahora.tzinfo is None:
+        if tz_local is not None:
+            return ahora.replace(tzinfo=tz_local)
+        return ahora.astimezone()
+    return ahora
+
+
 def calcular_proxima_ejecucion_utc(
     dias_semana: List[int],
     hora_programada: str,
@@ -152,9 +198,7 @@ def calcular_proxima_ejecucion_utc(
     if not dias_set:
         return None
     t_obj = parsear_hora_hhmm(hora_programada)
-    ahora_local = ahora or obtener_hora_servidor()
-    if ahora_local.tzinfo is None:
-        ahora_local = ahora_local.astimezone()
+    ahora_local = _asegurar_ahora_local_con_zona(ahora)
 
     for offset in range(0, 8):
         fecha_cand = ahora_local.date() + timedelta(days=offset)
@@ -192,7 +236,7 @@ def _dt_utc_iso(dt_naive: Optional[datetime]) -> Optional[str]:
 def serializar_config(db: Session, ahora: Optional[datetime] = None) -> dict:
     """Devuelve la configuración pública de respaldos sin exponer secretos."""
     cfg = _leer_o_crear_config(db, crear=False)
-    ahora_local = ahora or obtener_hora_servidor()
+    ahora_local = _asegurar_ahora_local_con_zona(ahora)
     hora_srv_hhmm = ahora_local.strftime("%H:%M")
 
     if cfg:
@@ -306,15 +350,16 @@ def guardar_config_respaldos(
     cfg.retencion_gdrive = int(retencion_gdrive)
     if cambio_programacion:
         cfg.ultima_fecha_programada = None
+    ahora_local = _asegurar_ahora_local_con_zona(ahora)
     cfg.proxima_ejecucion_utc = (
-        calcular_proxima_ejecucion_utc(dias_limpios, hora_norm, ahora=ahora)
+        calcular_proxima_ejecucion_utc(dias_limpios, hora_norm, ahora=ahora_local)
         if cfg.programacion_habilitada
         else None
     )
     cfg.actualizado_en = utcnow()
     db.commit()
     db.refresh(cfg)
-    return serializar_config(db, ahora=ahora)
+    return serializar_config(db, ahora=ahora_local)
 
 
 def _verificar_sin_respaldo_activo(db: Session) -> None:
@@ -456,8 +501,9 @@ def completar_conexion_gdrive(
     transport=None,
 ) -> dict:
     cid, secret, refresh_existente, cfg = obtener_credenciales_oauth_descifradas(db)
-    refresh_final = (refresh_token or "").strip() or (refresh_existente or "").strip()
-    if not refresh_final:
+    refresh_nuevo = (refresh_token or "").strip()
+    refresh_previo = (refresh_existente or "").strip()
+    if not refresh_nuevo and not refresh_previo:
         raise ErrorGoogleDrive(
             "Google no devolvió un refresh_token. Revoca el acceso anterior en tu cuenta de Google "
             "y vuelve a conectar para conceder acceso sin conexión."
@@ -466,7 +512,7 @@ def completar_conexion_gdrive(
     with GoogleDriveClient(
         cid,
         secret,
-        refresh_final,
+        refresh_nuevo,
         access_token=access_token,
         expires_in=expires_in,
         transport=transport,
@@ -474,8 +520,20 @@ def completar_conexion_gdrive(
         info = drive.obtener_info_cuenta()
         email_anterior = (cfg.gdrive_email or "").strip().lower()
         email_nuevo = (info.get("email") or "").strip().lower()
+        cambio_cuenta = bool(email_anterior and email_nuevo and email_anterior != email_nuevo)
 
-        if email_anterior and email_nuevo and email_anterior != email_nuevo:
+        if email_anterior and (not email_nuevo or cambio_cuenta) and not refresh_nuevo:
+            raise ErrorGoogleDrive(
+                "Cambiaste de cuenta de Google (o no se pudo confirmar el correo), pero Google no "
+                "devolvió un nuevo refresh_token. Revoca el acceso anterior en la nueva cuenta de "
+                "Google y vuelve a conectar."
+            )
+
+        refresh_final = refresh_nuevo or refresh_previo
+        if not refresh_nuevo:
+            drive.refresh_token = refresh_final
+
+        if cambio_cuenta:
             # Cambió la cuenta de Google: reiniciar IDs de carpetas y caché incremental
             cfg.gdrive_folder_id = None
             cfg.gdrive_db_folder_id = None
@@ -1452,9 +1510,7 @@ def evaluar_y_disparar_programacion(
     if not cfg or not cfg.programacion_habilitada:
         return None
 
-    ahora_local = ahora or obtener_hora_servidor()
-    if ahora_local.tzinfo is None:
-        ahora_local = ahora_local.astimezone()
+    ahora_local = _asegurar_ahora_local_con_zona(ahora)
     ahora_utc_naive = ahora_local.astimezone(timezone.utc).replace(tzinfo=None)
     hoy_str = ahora_local.date().isoformat()
     dias = _parsear_dias_crudo(cfg.dias_semana, estricto=False)

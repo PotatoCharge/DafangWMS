@@ -162,7 +162,7 @@ def _serializar_factura(fac: FacturaInventario, permisos: dict) -> dict:
         "cantidad_esperada": fac.cantidad_esperada,
         "cantidad_recibida": fac.cantidad_recibida,
         "cantidad_despachada": fac.cantidad_despachada,
-        "monto_mercancia": fac.monto_mercancia or 0.0,
+        "monto_mercancia": float(fac.monto_mercancia or 0),
         "cbm_total": fac.cbm_total or 0.0,
         "foto_factura_url": fac.foto_factura_url if ver_foto_fac else None,
         "foto_guia_firmada_url": getattr(fac, "foto_guia_firmada_url", None) if ver_firmas else None,
@@ -583,6 +583,8 @@ async def actualizar_factura(
     if estado_llegada is not None and estado_llegada.strip() not in ESTADOS_FACTURA_VALIDOS:
         raise HTTPException(400, f"Estado de llegada inválido: '{estado_llegada}'.")
 
+    from app.routes.pagos import _a_decimal
+
     numero_anterior = factura.numero_factura
     cliente_id_anterior = factura.cliente_id
     codigo_cliente_anterior = factura.cliente.codigo_cliente if factura.cliente else None
@@ -595,7 +597,7 @@ async def actualizar_factura(
         if numero_factura is not None:
             factura.numero_factura = numero_factura.strip()
         if monto_mercancia is not None:
-            factura.monto_mercancia = round(monto_mercancia, 2)
+            factura.monto_mercancia = _a_decimal(monto_mercancia)
         if cbm_total is not None:
             factura.cbm_total = round(cbm_total, 4)
         if cantidad_esperada is not None:
@@ -674,7 +676,7 @@ async def actualizar_factura(
                 pf.cliente_id = factura.cliente_id
                 pf.numero_factura = factura.numero_factura
 
-    if cambio_clave_pago or factura.monto_mercancia != monto_anterior:
+    if cambio_clave_pago or _a_decimal(factura.monto_mercancia) != _a_decimal(monto_anterior):
         from app.routes.pagos import _recalcular_estado_grupo
 
         if cliente_id_anterior is not None:

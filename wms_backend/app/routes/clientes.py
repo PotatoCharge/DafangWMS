@@ -237,6 +237,7 @@ def obtener_todos_los_clientes(
         query = query.filter(or_(
             coincide_sin_acentos(Cliente.codigo_cliente, patron),
             coincide_sin_acentos(Cliente.nombre, patron),
+            coincide_sin_acentos(Cliente.telefono, patron),
         ))
     total = query.count() if limit > 0 else 0
     limite = normalizar_limit(limit)
@@ -292,13 +293,14 @@ def obtener_perfil_cliente(
         "cliente": cliente.nombre,
         "codigo_cliente": cliente.codigo_cliente,
         "contenedor": fac.contenedor.numero_interno if fac.contenedor else "S/N",
+        "estado_contenedor": fac.contenedor.estado if fac.contenedor else None,
         "estado_llegada": fac.estado_llegada,
         "cantidad_esperada": fac.cantidad_esperada,
         "cantidad_recibida": fac.cantidad_recibida or 0,
         "cantidad_despachada": getattr(fac, "cantidad_despachada", 0) or 0,
-        "monto_mercancia": fac.monto_mercancia or 0.0,
+        "monto_mercancia": float(fac.monto_mercancia or 0),
         "cbm_total": fac.cbm_total or 0.0,
-        "estado_pago": getattr(fac, "estado_pago", "Pendiente"),
+        "estado_pago": getattr(fac, "estado_pago", None) or "Pendiente",
         "foto_factura_url": fac.foto_factura_url if ver_foto_fac else None,
         "foto_guia_firmada_url": getattr(fac, "foto_guia_firmada_url", None) if ver_firmas else None,
         "firmas": [det.foto_firma_url for det in fac.detalles_despacho if det.foto_firma_url] if ver_firmas else [],
@@ -306,6 +308,7 @@ def obtener_perfil_cliente(
         "items": [{
             "id": item.id,
             "cantidad": item.cantidad,
+            "cantidad_recibida": getattr(item, "cantidad_recibida", 0) or 0,
             "descripcion_traducida": item.descripcion_traducida,
             "descripcion_original": item.descripcion_original,
             "medidas_caja": item.medidas_caja,

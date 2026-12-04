@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useUiStore } from '../../stores/ui'
 import AppIcon from './AppIcon.vue'
+import { registrarModalEscape } from '../../utils/modalStack'
 
 const ui = useUiStore()
 const visor = computed(() => ui.visor)
@@ -332,10 +333,11 @@ function onTouchCancel() {
   swipeDeltaY = 0
 }
 
+let desregistrarEscape = null
+
 function onKeydown(e) {
   if (!visor.value.visible) return
-  if (e.key === 'Escape') ui.cerrarVisor()
-  else if (e.key === '+' || e.key === '=') zoomIn()
+  if (e.key === '+' || e.key === '=') zoomIn()
   else if (e.key === '-') zoomOut()
   else if (e.key === 'r' || e.key === 'R') rotar()
   else if (e.key === '0') resetVista()
@@ -349,15 +351,23 @@ watch(
       cargando.value = true
       errorCarga.value = false
       window.addEventListener('keydown', onKeydown)
+      if (!desregistrarEscape) {
+        desregistrarEscape = registrarModalEscape(() => {
+          if (visor.value.visible) ui.cerrarVisor()
+        })
+      }
       document.body.style.overflow = 'hidden'
     } else {
       finalizarArrastre()
       window.removeEventListener('keydown', onKeydown)
+      desregistrarEscape?.()
+      desregistrarEscape = null
       if (!Number(document.body.dataset.modalLocks || 0)) {
         document.body.style.overflow = ''
       }
     }
   },
+  { immediate: true },
 )
 
 watch(
@@ -374,6 +384,8 @@ watch(
 onBeforeUnmount(() => {
   finalizarArrastre()
   window.removeEventListener('keydown', onKeydown)
+  desregistrarEscape?.()
+  desregistrarEscape = null
   if (visor.value.visible && !Number(document.body.dataset.modalLocks || 0)) {
     document.body.style.overflow = ''
   }

@@ -199,7 +199,7 @@ def obtener_detalle_contenedor(
         "contenedor": c.numero_interno,
         "cliente": f.cliente.nombre if f.cliente else "N/A",
         "codigo_cliente": f.cliente.codigo_cliente if f.cliente else "N/A",
-        "monto_mercancia": f.monto_mercancia or 0.0,
+        "monto_mercancia": float(f.monto_mercancia or 0),
         "cantidad_esperada": f.cantidad_esperada,
         "cantidad_recibida": f.cantidad_recibida,
         "cantidad_despachada": getattr(f, "cantidad_despachada", 0) or 0,

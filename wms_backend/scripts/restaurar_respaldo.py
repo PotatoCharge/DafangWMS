@@ -54,9 +54,14 @@ def main() -> int:
         help="Permite restaurar aunque la revisión de Alembic no coincida exactamente.",
     )
     parser.add_argument(
+        "--database-url-env",
+        default="DATABASE_URL",
+        help="Nombre de la variable de entorno con la URL de conexión (evita exponer credenciales en ps).",
+    )
+    parser.add_argument(
         "--database-url",
         default=None,
-        help="Sobrescribe DATABASE_URL del .env (útil para restaurar en una base de pruebas).",
+        help="Obsoleto/inseguro (expone credenciales en procesos): sobrescribe la URL de BD directamente.",
     )
     args = parser.parse_args()
 
@@ -83,9 +88,18 @@ def main() -> int:
         return 2
 
     load_dotenv(BACKEND_DIR / ".env")
-    db_url = args.database_url or os.getenv("DATABASE_URL")
+    env_var = (args.database_url_env or "DATABASE_URL").strip() or "DATABASE_URL"
+    if args.database_url:
+        print(
+            "AVISO: --database-url expone credenciales en la lista de procesos; "
+            "prefiere DATABASE_URL en .env o --database-url-env.",
+            file=sys.stderr,
+        )
+        db_url = args.database_url
+    else:
+        db_url = os.getenv(env_var)
     if not db_url:
-        print("ERROR: DATABASE_URL no está configurada.", file=sys.stderr)
+        print(f"ERROR: {env_var} no está configurada.", file=sys.stderr)
         return 1
 
     engine = create_engine(db_url, pool_pre_ping=True)
@@ -94,6 +108,7 @@ def main() -> int:
             ruta=ruta,
             engine=engine,
             ignorar_revision=args.ignorar_revision,
+            info_verificada=resumen,
         )
         print(
             f"\nRestauración completada con éxito "

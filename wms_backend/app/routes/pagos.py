@@ -1,3 +1,4 @@
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
 import os
 from pathlib import Path
@@ -24,7 +25,34 @@ router = APIRouter(
     tags=["Finanzas y Cobranzas"]
 )
 
-TOLERANCIA = 0.1
+CENTAVO = Decimal("0.01")
+CERO_DEC = Decimal("0.00")
+TOLERANCIA = Decimal("0.00")
+
+
+def _a_decimal(valor) -> Decimal:
+    """Convierte valores numéricos o Decimal a Decimal cuantizado a centavos."""
+    if valor is None or isinstance(valor, bool):
+        return CERO_DEC
+    try:
+        if isinstance(valor, Decimal):
+            dec = valor
+        elif isinstance(valor, float):
+            if not math.isfinite(valor):
+                return CERO_DEC
+            dec = Decimal(str(valor))
+        elif isinstance(valor, int):
+            dec = Decimal(valor)
+        else:
+            texto = str(valor).strip()
+            if not texto:
+                return CERO_DEC
+            dec = Decimal(texto)
+        if not dec.is_finite():
+            return CERO_DEC
+        return dec.quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return CERO_DEC
 
 
 def _grupo_factura(
@@ -80,28 +108,30 @@ def _grupo_factura(
 
 
 def _totales(db: Session, filas, cliente):
-    """Total de la factura = suma de las partes de cada contenedor."""
-    total = round(sum((f.monto_mercancia or 0.0) for f in filas), 2)
+    """Total de la factura = suma exacta de las partes de cada contenedor."""
+    total = sum((_a_decimal(f.monto_mercancia) for f in filas), CERO_DEC).quantize(
+        CENTAVO, rounding=ROUND_HALF_UP
+    )
 
-    pagado = 0.0
+    pagado = CERO_DEC
     if cliente:
-        pagado = db.query(func.coalesce(func.sum(PagoFactura.monto), 0.0)).filter(
+        pagado_raw = db.query(func.coalesce(func.sum(PagoFactura.monto), 0)).filter(
             PagoFactura.cliente_id == cliente.id,
             PagoFactura.numero_factura == filas[0].numero_factura,
         ).scalar()
+        pagado = _a_decimal(pagado_raw)
 
-    pagado_f = float(pagado or 0.0)
-    if not math.isfinite(pagado_f):
-        pagado_f = 0.0
-    return total, round(pagado_f, 2)
+    return total, pagado
 
 
-def _estado(total: float, pagado: float) -> str:
-    if total <= 0:
+def _estado(total, pagado) -> str:
+    total_d = _a_decimal(total)
+    pagado_d = _a_decimal(pagado)
+    if total_d <= CERO_DEC:
         return "Pendiente"
-    if pagado >= total - TOLERANCIA:
+    if pagado_d >= total_d - TOLERANCIA:
         return "Pagada"
-    if pagado > 0:
+    if pagado_d > CERO_DEC:
         return "Parcial"
     return "Pendiente"
 
@@ -113,17 +143,16 @@ def _recalcular_estado_grupo(db: Session, cliente_id: int, numero_factura: str):
         FacturaInventario.numero_factura == numero_factura
     ).order_by(FacturaInventario.id.asc()).all()
     if not filas:
-        return None, 0.0, 0.0
+        return None, CERO_DEC, CERO_DEC
 
-    total = round(sum((f.monto_mercancia or 0.0) for f in filas), 2)
-    pagado = db.query(func.coalesce(func.sum(PagoFactura.monto), 0.0)).filter(
+    total = sum((_a_decimal(f.monto_mercancia) for f in filas), CERO_DEC).quantize(
+        CENTAVO, rounding=ROUND_HALF_UP
+    )
+    pagado_raw = db.query(func.coalesce(func.sum(PagoFactura.monto), 0)).filter(
         PagoFactura.cliente_id == cliente_id,
         PagoFactura.numero_factura == numero_factura
     ).scalar()
-    pagado_f = float(pagado or 0.0)
-    if not math.isfinite(pagado_f):
-        pagado_f = 0.0
-    pagado = round(pagado_f, 2)
+    pagado = _a_decimal(pagado_raw)
     estado = _estado(total, pagado)
     _marcar_estado(filas, estado)
     return estado, total, pagado
@@ -161,7 +190,7 @@ def resumen_pago_factura(
         ).order_by(PagoFactura.fecha.asc(), PagoFactura.id.asc()).all()
         pagos = [{
             "id": p.id,
-            "monto": p.monto,
+            "monto": float(_a_decimal(p.monto)),
             "fecha": p.fecha.strftime("%Y-%m-%d %H:%M") if p.fecha else None,
             "metodo_pago": p.metodo_pago,
             "referencia": p.referencia,
@@ -175,9 +204,9 @@ def resumen_pago_factura(
             "nombre": cliente.nombre,
         } if cliente else None,
         "contenedores": _contenedores(filas),
-        "monto_total": total,
-        "pagado": pagado,
-        "deuda": round(max(0.0, total - pagado), 2),
+        "monto_total": float(total),
+        "pagado": float(pagado),
+        "deuda": float(max(CERO_DEC, total - pagado).quantize(CENTAVO, rounding=ROUND_HALF_UP)),
         "estado": estado,
         "pagos": pagos,
     }
@@ -202,6 +231,9 @@ async def registrar_pago(
     Si el mismo número existe para varios clientes, indica ?codigo_cliente=CODIGO.
     """
     if not math.isfinite(monto) or monto <= 0:
+        raise HTTPException(status_code=400, detail="El monto debe ser un número válido mayor a 0.")
+    monto_dec = _a_decimal(monto)
+    if monto_dec <= CERO_DEC:
         raise HTTPException(status_code=400, detail="El monto debe ser un número válido mayor a 0.")
 
     metodo_limpio = (metodo_pago or "").strip()
@@ -234,17 +266,17 @@ async def registrar_pago(
         raise HTTPException(status_code=400, detail="La factura no tiene un cliente asignado.")
 
     total, pagado_previo = _totales(db, filas, cliente)
-    deuda = round(total - pagado_previo, 2)
+    deuda = (total - pagado_previo).quantize(CENTAVO, rounding=ROUND_HALF_UP)
 
-    if total <= 0 or deuda <= 0:
+    if total <= CERO_DEC or deuda <= CERO_DEC:
         raise HTTPException(
             status_code=400,
             detail="La factura no tiene deuda pendiente para registrar pagos.",
         )
-    if monto > deuda + TOLERANCIA:
+    if monto_dec > deuda + TOLERANCIA:
         raise HTTPException(
             status_code=400,
-            detail=f"El pago ({monto}) excede la deuda actual de la factura ({deuda})."
+            detail=f"El pago ({monto_dec}) excede la deuda actual de la factura ({deuda})."
         )
 
     ruta_web = None
@@ -267,13 +299,13 @@ async def registrar_pago(
     db.add(PagoFactura(
         cliente_id=cliente.id,
         numero_factura=filas[0].numero_factura,
-        monto=round(monto, 2),
+        monto=monto_dec,
         metodo_pago=metodo_limpio,
         referencia=(referencia.strip() if isinstance(referencia, str) and referencia.strip() else None),
         comprobante_url=ruta_web,
     ))
 
-    pagado_nuevo = round(pagado_previo + round(monto, 2), 2)
+    pagado_nuevo = (pagado_previo + monto_dec).quantize(CENTAVO, rounding=ROUND_HALF_UP)
     estado = _estado(total, pagado_nuevo)
     _marcar_estado(filas, estado)
     try:
@@ -292,10 +324,10 @@ async def registrar_pago(
         "factura": filas[0].numero_factura,
         "cliente": cliente.codigo_cliente,
         "contenedores": _contenedores(filas),
-        "monto_total": total,
-        "monto_abonado": round(monto, 2),
-        "pagado_total": pagado_nuevo,
-        "deuda_restante": round(max(0.0, total - pagado_nuevo), 2),
+        "monto_total": float(total),
+        "monto_abonado": float(monto_dec),
+        "pagado_total": float(pagado_nuevo),
+        "deuda_restante": float(max(CERO_DEC, total - pagado_nuevo).quantize(CENTAVO, rounding=ROUND_HALF_UP)),
         "estado_actual": estado,
     }
 
@@ -333,8 +365,8 @@ def eliminar_pago(
     return {
         "mensaje": "Pago eliminado correctamente.",
         "factura": numero_factura,
-        "monto_total": total,
-        "pagado": pagado,
-        "deuda": round(max(0.0, total - pagado), 2),
+        "monto_total": float(total),
+        "pagado": float(pagado),
+        "deuda": float(max(CERO_DEC, total - pagado).quantize(CENTAVO, rounding=ROUND_HALF_UP)),
         "estado_actual": estado,
     }

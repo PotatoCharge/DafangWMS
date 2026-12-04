@@ -1127,7 +1127,7 @@ def exportar_firmas_jefe_global(
                 fac = detalle.factura
                 cliente_codigo = fac.cliente.codigo_cliente if fac.cliente else "S/N"
                 num_fac = str(fac.numero_factura)
-                monto = fac.monto_mercancia or 0.0
+                monto = float(fac.monto_mercancia or 0)
                 container = fac.contenedor.numero_interno if fac.contenedor else "S/N"
                 firma_url = getattr(detalle, 'foto_firma_url', None) or getattr(fac, 'foto_guia_firmada_url', None)
 

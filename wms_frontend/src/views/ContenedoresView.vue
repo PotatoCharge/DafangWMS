@@ -905,6 +905,7 @@ function progresoBarra(c) {
           v-model="galeriaHuerfanasAbierta"
           :numero-contenedor="contenedorActual.contenedor.numero_interno"
           :facturas="contenedorActual.facturas || []"
+          :puede-editar="puedeEditar"
           :puede-eliminar="puedeEliminar"
           @recargar="recargarTodoTrasCambio"
         />

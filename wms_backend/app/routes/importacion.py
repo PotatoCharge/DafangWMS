@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal, ROUND_HALF_UP
 import io
 import json
 import math
@@ -291,25 +292,24 @@ def _validar_rutas_manifest(manifest, miembros_zip: Optional[set[str]] = None) -
 
 def _recalcular_estado_pago_grupo(db: Session, cliente_id: int, numero_factura: str) -> None:
     """Si la factura comercial ya tiene pagos registrados, sincroniza estado_pago en todas sus partes."""
-    pagado = db.query(func.coalesce(func.sum(PagoFactura.monto), 0.0)).filter(
+    from app.routes.pagos import _a_decimal, _estado as _estado_pago
+
+    pagado_raw = db.query(func.coalesce(func.sum(PagoFactura.monto), 0)).filter(
         PagoFactura.cliente_id == cliente_id,
         PagoFactura.numero_factura == numero_factura,
     ).scalar()
-    pagado_val = round(float(pagado or 0.0), 2)
-    if pagado_val <= 0:
+    pagado_val = _a_decimal(pagado_raw)
+    if pagado_val <= Decimal("0.00"):
         return
 
     filas = db.query(FacturaInventario).filter(
         FacturaInventario.cliente_id == cliente_id,
         FacturaInventario.numero_factura == numero_factura,
     ).all()
-    total = round(sum(float(f.monto_mercancia or 0.0) for f in filas), 2)
-    if total <= 0:
-        estado = "Pendiente"
-    elif pagado_val >= total - 0.1:
-        estado = "Pagada"
-    else:
-        estado = "Parcial"
+    total = sum((_a_decimal(f.monto_mercancia) for f in filas), Decimal("0.00")).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    estado = _estado_pago(total, pagado_val)
     for f in filas:
         f.estado_pago = estado
 
@@ -437,11 +437,13 @@ async def upload_paquete_preprocesado(
             if not inv_no:
                 raise HTTPException(status_code=400, detail="Una factura del manifiesto no tiene número de factura.")
 
+            from app.routes.pagos import _a_decimal
+
             items_data = fac_data.get("items") or []
             nota_paquete_raw = fac_data.get("notas_faltante")
             nota_paquete = str(nota_paquete_raw) if nota_paquete_raw is not None else None
             cant_fac = safe_int(fac_data.get("cantidad_esperada"))
-            monto_fac = round(safe_float(fac_data.get("monto_mercancia")), 2)
+            monto_fac = _a_decimal(safe_float(fac_data.get("monto_mercancia")))
             cbm_fac = round(safe_float(fac_data.get("cbm_total")), 4)
 
             # Buscar por (cliente_id, numero_factura, contenedor_id) para no fusionar clientes distintos
@@ -459,14 +461,16 @@ async def upload_paquete_preprocesado(
                     not items_data
                     and not factura_ex.items
                     and int(factura_ex.cantidad_esperada or 0) == cant_fac
-                    and round(float(factura_ex.monto_mercancia or 0.0), 2) == monto_fac
+                    and _a_decimal(factura_ex.monto_mercancia) == monto_fac
                     and round(float(factura_ex.cbm_total or 0.0), 4) == cbm_fac
                 ):
                     duplicados_saltados += 1
                     continue
 
                 factura_ex.cantidad_esperada = (factura_ex.cantidad_esperada or 0) + cant_fac
-                factura_ex.monto_mercancia = round((factura_ex.monto_mercancia or 0.0) + monto_fac, 2)
+                factura_ex.monto_mercancia = (_a_decimal(factura_ex.monto_mercancia) + monto_fac).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
                 factura_ex.cbm_total = round((factura_ex.cbm_total or 0.0) + cbm_fac, 4)
                 if not factura_ex.foto_factura_url and fac_data.get("foto_factura_url"):
                     factura_ex.foto_factura_url = fac_data.get("foto_factura_url")
@@ -674,12 +678,14 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
                 detail="La factura ya existe para este cliente en este contenedor",
             )
 
+        from app.routes.pagos import _a_decimal
+
         estado_inicial = "Por Confirmar" if contenedor_db.estado == "Recibida" else "En Tránsito"
         factura_db = FacturaInventario(
             cliente_id=cliente_db.id,
             contenedor_id=contenedor_db.id,
             numero_factura=num_factura,
-            monto_mercancia=round(safe_float(factura_info.get("monto")), 2),
+            monto_mercancia=_a_decimal(safe_float(factura_info.get("monto"))),
             cbm_total=round(safe_float(factura_info.get("cbm")), 4),
             cantidad_esperada=sum(safe_int(it.get("cantidad")) for it in items_lista),
             estado_llegada=estado_inicial,

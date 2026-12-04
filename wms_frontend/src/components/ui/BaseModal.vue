@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import { registrarModalEscape } from '../../utils/modalStack'
 
 const props = defineProps({
   modelValue: {
@@ -65,16 +66,12 @@ function unlockBody() {
   }
 }
 
+let desregistrarEscape = null
+
 function cerrar() {
   if (props.persistent) return
   emit('update:modelValue', false)
   emit('close')
-}
-
-function onKeydown(e) {
-  if (e.key === 'Escape' && props.modelValue && !props.persistent) {
-    cerrar()
-  }
 }
 
 watch(
@@ -82,10 +79,17 @@ watch(
   (abierto) => {
     if (abierto) {
       lockBody()
-      window.addEventListener('keydown', onKeydown)
+      if (!desregistrarEscape) {
+        desregistrarEscape = registrarModalEscape(() => {
+          if (props.modelValue && !props.persistent) {
+            cerrar()
+          }
+        })
+      }
     } else {
       unlockBody()
-      window.removeEventListener('keydown', onKeydown)
+      desregistrarEscape?.()
+      desregistrarEscape = null
     }
   },
   { immediate: true },
@@ -93,7 +97,8 @@ watch(
 
 onBeforeUnmount(() => {
   unlockBody()
-  window.removeEventListener('keydown', onKeydown)
+  desregistrarEscape?.()
+  desregistrarEscape = null
 })
 </script>
 

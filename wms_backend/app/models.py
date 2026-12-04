@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Column, Integer, String, Float, ForeignKey, DateTime, Text, Boolean, UniqueConstraint, Index
+from sqlalchemy import BigInteger, Column, Integer, String, Float, Numeric, ForeignKey, DateTime, Text, Boolean, UniqueConstraint, Index
 from sqlalchemy.sql import func, false, true
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
@@ -56,7 +56,7 @@ class FacturaInventario(Base):
     contenedor_id = Column(Integer, ForeignKey("contenedores.id"), index=True)
     
     numero_factura = Column(String, index=True, nullable=False)
-    monto_mercancia = Column(Float, nullable=True)
+    monto_mercancia = Column(Numeric(12, 2), nullable=True)
     cbm_total = Column(Float, nullable=True)
     
     cantidad_esperada = Column(Integer, nullable=False, default=0)
@@ -92,7 +92,7 @@ class Pago(Base):
     )
     id = Column(Integer, primary_key=True, index=True)
     factura_id = Column(Integer, ForeignKey("facturas_inventario.id"))
-    monto = Column(Float, nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
     fecha = Column(DateTime, default=utcnow)
     metodo_pago = Column(String, nullable=False) 
     referencia = Column(String, nullable=True)
@@ -107,7 +107,7 @@ class PagoFactura(Base):
     id = Column(Integer, primary_key=True, index=True)
     cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=False, index=True)
     numero_factura = Column(String, nullable=False, index=True)
-    monto = Column(Float, nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
     fecha = Column(DateTime, default=utcnow)
     metodo_pago = Column(String, nullable=False)
     referencia = Column(String, nullable=True)

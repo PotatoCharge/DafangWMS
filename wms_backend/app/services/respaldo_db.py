@@ -18,6 +18,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -388,6 +389,32 @@ def calcular_sha256_archivo(ruta: Path) -> str:
     return h.hexdigest()
 
 
+class _ReaderSha256(io.RawIOBase):
+    """Envuelve un stream binario calculando su SHA-256 en una sola lectura."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.hasher = hashlib.sha256()
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._stream.read(size)
+        if data:
+            self.hasher.update(data)
+        return data
+
+    def readinto(self, b) -> int:
+        data = self._stream.read(len(b))
+        if not data:
+            return 0
+        n = len(data)
+        self.hasher.update(data)
+        b[:n] = data
+        return n
+
+
 def verificar_respaldo_sql_gz(ruta: Path) -> dict:
     """Verifica integridad gzip, extrae el manifiesto final y valida el SHA-256 interno (fail-closed)."""
     archivo = Path(ruta)
@@ -399,37 +426,44 @@ def verificar_respaldo_sql_gz(ruta: Path) -> dict:
     manifest_linea: Optional[bytes] = None
     prev_line: Optional[bytes] = None
     lineas = 0
+    sha256_archivo = ""
 
     try:
-        with gzip.open(archivo, "rb") as gz:
-            for linea_bytes in gz:
-                lineas += 1
-                if manifest_linea is not None:
-                    # Solo se permiten espacios/saltos en blanco tras el manifiesto;
-                    # cualquier otro contenido (p. ej. SQL inyectado) invalida el archivo.
-                    if linea_bytes.strip():
-                        raise ErrorRespaldoBD(
-                            "Error de integridad: se detectó contenido no autorizado después del manifiesto."
-                        )
-                    continue
+        with open(archivo, "rb") as raw_f:
+            reader = _ReaderSha256(raw_f)
+            with gzip.GzipFile(fileobj=reader, mode="rb") as gz:
+                for linea_bytes in gz:
+                    lineas += 1
+                    if manifest_linea is not None:
+                        # Solo se permiten espacios/saltos en blanco tras el manifiesto;
+                        # cualquier otro contenido (p. ej. SQL inyectado) invalida el archivo.
+                        if linea_bytes.strip():
+                            raise ErrorRespaldoBD(
+                                "Error de integridad: se detectó contenido no autorizado después del manifiesto."
+                            )
+                        continue
 
-                if linea_bytes.startswith(_MANIFEST_PREFIX_BYTES):
-                    texto = linea_bytes.decode("utf-8", errors="strict")
-                    raw_json = texto[len(MANIFEST_PREFIX):].strip()
-                    candidato = json.loads(raw_json)
-                    if not isinstance(candidato, dict):
-                        raise ErrorRespaldoBD("El manifiesto del respaldo no es un objeto JSON válido.")
-                    # El salto de línea separador ('\n') anterior al manifiesto se escribió fuera del hash
-                    if prev_line is not None and prev_line != b"\n":
+                    if linea_bytes.startswith(_MANIFEST_PREFIX_BYTES):
+                        texto = linea_bytes.decode("utf-8", errors="strict")
+                        raw_json = texto[len(MANIFEST_PREFIX):].strip()
+                        candidato = json.loads(raw_json)
+                        if not isinstance(candidato, dict):
+                            raise ErrorRespaldoBD("El manifiesto del respaldo no es un objeto JSON válido.")
+                        # El salto de línea separador ('\n') anterior al manifiesto se escribió fuera del hash
+                        if prev_line is not None and prev_line != b"\n":
+                            hasher.update(prev_line)
+                        prev_line = None
+                        manifest = candidato
+                        manifest_linea = linea_bytes
+                        continue
+
+                    if prev_line is not None:
                         hasher.update(prev_line)
-                    prev_line = None
-                    manifest = candidato
-                    manifest_linea = linea_bytes
-                    continue
-
-                if prev_line is not None:
-                    hasher.update(prev_line)
-                prev_line = linea_bytes
+                    prev_line = linea_bytes
+            # Asegura hashear cualquier byte residual del archivo comprimido tras el flujo gzip.
+            while reader.read(65536):
+                pass
+            sha256_archivo = reader.hasher.hexdigest()
     except ErrorRespaldoBD:
         raise
     except (OSError, gzip.BadGzipFile, json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -454,7 +488,7 @@ def verificar_respaldo_sql_gz(ruta: Path) -> dict:
         "valido": True,
         "archivo": archivo.name,
         "tamano_bytes": archivo.stat().st_size,
-        "sha256_archivo": calcular_sha256_archivo(archivo),
+        "sha256_archivo": sha256_archivo,
         "lineas_sql": lineas,
         "sha_interno_verificado": True,
         "manifest": manifest,
@@ -559,13 +593,30 @@ def iterar_sentencias_sql(lineas: Iterable[str]) -> Iterator[str]:
         yield resto
 
 
+def _info_verificada_es_valida(ruta: Path, info: Optional[dict]) -> bool:
+    if not isinstance(info, dict) or info.get("valido") is not True or info.get("sha_interno_verificado") is not True:
+        return False
+    archivo = Path(ruta)
+    if not archivo.is_file():
+        return False
+    if info.get("archivo") != archivo.name or info.get("tamano_bytes") != archivo.stat().st_size:
+        return False
+    manifest = info.get("manifest")
+    if not isinstance(manifest, dict):
+        return False
+    sha_sql = manifest.get("sha256_sql")
+    return isinstance(sha_sql, str) and bool(_RE_SHA256_HEX.match(sha_sql.strip()))
+
+
 def restaurar_respaldo_sql_gz(
     ruta: Path,
     engine: Engine,
     ignorar_revision: bool = False,
+    info_verificada: Optional[dict] = None,
 ) -> dict:
     """Restaura un archivo ``.sql.gz`` generado por Dafang WMS dentro de una sola transacción."""
-    info = verificar_respaldo_sql_gz(ruta)
+    archivo = Path(ruta)
+    info = info_verificada if _info_verificada_es_valida(archivo, info_verificada) else verificar_respaldo_sql_gz(archivo)
     manifest = info["manifest"]
     dialect_origen = manifest.get("dialect")
     dialect_destino = engine.dialect.name
@@ -579,21 +630,30 @@ def restaurar_respaldo_sql_gz(
     with engine.connect() as conn:
         existentes = set(inspect(conn).get_table_names())
         rev_destino = _obtener_revision_alembic(conn, existentes)
-        if not ignorar_revision and rev_origen and rev_destino and rev_origen != rev_destino:
-            raise ErrorRespaldoBD(
-                f"Revisión Alembic distinta: respaldo='{rev_origen}', base destino='{rev_destino}'. "
-                "Ejecuta `alembic upgrade` o usa --ignorar-revision solo si estás seguro."
-            )
+        if not ignorar_revision and rev_origen:
+            if not rev_destino:
+                raise ErrorRespaldoBD(
+                    f"La base destino no tiene historial de Alembic ('alembic_version'), pero el respaldo "
+                    f"requiere la revisión '{rev_origen}'. Ejecuta `alembic upgrade head` o usa --ignorar-revision."
+                )
+            if rev_origen != rev_destino:
+                raise ErrorRespaldoBD(
+                    f"Revisión Alembic distinta: respaldo='{rev_origen}', base destino='{rev_destino}'. "
+                    "Ejecuta `alembic upgrade` o usa --ignorar-revision solo si estás seguro."
+                )
 
     sentencias_ejecutadas = 0
     raw_conn = engine.raw_connection()
+    cursor = None
+    fk_desactivadas = False
     try:
         cursor = raw_conn.cursor()
         if dialect_destino == "sqlite":
             # SQLite maneja PRAGMA foreign_keys fuera de la transacción explícita.
             cursor.execute("PRAGMA foreign_keys = OFF")
+            fk_desactivadas = True
 
-        with gzip.open(ruta, "rt", encoding="utf-8", newline="") as gz:
+        with gzip.open(archivo, "rt", encoding="utf-8", newline="") as gz:
             for stmt in iterar_sentencias_sql(gz):
                 upper = stmt.strip().upper()
                 if upper in {"BEGIN", "COMMIT", "PRAGMA FOREIGN_KEYS = OFF", "PRAGMA FOREIGN_KEYS = ON"}:
@@ -602,9 +662,6 @@ def restaurar_respaldo_sql_gz(
                 sentencias_ejecutadas += 1
 
         raw_conn.commit()
-        if dialect_destino == "sqlite":
-            cursor.execute("PRAGMA foreign_keys = ON")
-        cursor.close()
     except Exception as exc:
         try:
             raw_conn.rollback()
@@ -612,6 +669,16 @@ def restaurar_respaldo_sql_gz(
             pass
         raise ErrorRespaldoBD(f"Error al restaurar el respaldo (rollback aplicado): {exc}") from exc
     finally:
+        if fk_desactivadas and cursor is not None:
+            try:
+                cursor.execute("PRAGMA foreign_keys = ON")
+            except Exception:
+                pass
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
         raw_conn.close()
 
     return {

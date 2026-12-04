@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import secrets
 import time
 import urllib.parse
 from pathlib import Path
@@ -467,7 +468,7 @@ class GoogleDriveClient:
         if not existing_file_id:
             metadata["parents"] = [parent_id]
 
-        boundary = "dafang_wms_drive_boundary_7f3a"
+        boundary = f"dafang_wms_drive_{secrets.token_hex(16)}"
         meta_bytes = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
         contenido = archivo.read_bytes()
 

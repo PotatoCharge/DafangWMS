@@ -15,6 +15,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   numeroContenedor: { type: String, default: '' },
   facturas: { type: Array, default: () => [] },
+  puedeEditar: { type: Boolean, default: false },
   puedeEliminar: { type: Boolean, default: false },
 })
 
@@ -98,7 +99,7 @@ async function descartar(huerfanaId) {
   <BaseModal
     :model-value="modelValue"
     :title="`Fotos huérfanas · Contenedor ${numeroContenedor}`"
-    subtitle="Toca cualquier foto para ampliarla con zoom y asígnala a su factura correspondiente"
+    :subtitle="puedeEditar ? 'Toca cualquier foto para ampliarla con zoom y asígnala a su factura correspondiente' : 'Toca cualquier foto para ampliarla con zoom'"
     size="full"
     @update:model-value="(val) => emit('update:modelValue', val)"
   >
@@ -131,15 +132,15 @@ async function descartar(huerfanaId) {
           <span>Fila Excel: <strong class="wms-text">{{ h.fila_excel }}</strong></span>
         </div>
 
-        <select v-model="seleccionFactura[h.id]" class="wms-input-sm">
+        <select v-if="puedeEditar" v-model="seleccionFactura[h.id]" class="wms-input-sm">
           <option :value="undefined">-- Seleccionar factura --</option>
           <option v-for="fac in facturas" :key="fac.id" :value="fac.id">
             #{{ fac.numero_factura }} · {{ fac.cliente }} ({{ fac.codigo_cliente }})
           </option>
         </select>
 
-        <div class="flex items-center gap-2 mt-auto">
-          <AppButton variant="success" size="sm" class="flex-1" icon="check" @click="asignar(h.id)">
+        <div v-if="puedeEditar || puedeEliminar" class="flex items-center gap-2 mt-auto">
+          <AppButton v-if="puedeEditar" variant="success" size="sm" class="flex-1" icon="check" @click="asignar(h.id)">
             Asignar
           </AppButton>
           <AppButton
