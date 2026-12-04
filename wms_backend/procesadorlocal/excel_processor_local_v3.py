@@ -121,12 +121,49 @@ def _cargar_env_local(env_path: str = ENV_FILE_PATH) -> None:
 
 _cargar_env_local(ENV_FILE_PATH)
 
+
+def _parse_int_env(nombre: str, default: int, minimo: int = 1) -> int:
+    raw = (os.getenv(nombre) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val >= minimo else default
+    except ValueError:
+        return default
+
+
 DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
-DEEPSEEK_TIMEOUT = 120
-DEEPSEEK_MAX_RETRIES = 2
-DEEPSEEK_MAX_ITEMS = 80
-DEEPSEEK_MAX_CHARS = 10_000
+DEEPSEEK_CONNECT_TIMEOUT = 20
+DEEPSEEK_TIMEOUT = _parse_int_env("DEEPSEEK_TIMEOUT", 300, minimo=30)
+DEEPSEEK_MAX_RETRIES = 3
+DEEPSEEK_MAX_ITEMS = 50
+DEEPSEEK_MAX_CHARS = 8_000
+
+_HOST_SIN_ESQUEMA_RE = re.compile(
+    r"^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d{1,5})?(?:/\S*)?$",
+    re.IGNORECASE,
+)
+
+
+def normalizar_server_url(server_url: str) -> Optional[str]:
+    """Valida y normaliza una URL del backend (acepta dominios sin esquema y localhost)."""
+    limpia = (server_url or "").strip().rstrip("/")
+    if not limpia or any(ch.isspace() for ch in limpia):
+        return None
+    if "://" in limpia:
+        if re.match(r"^https?://[^\s/]+", limpia, re.IGNORECASE):
+            return limpia
+        return None
+    if _HOST_SIN_ESQUEMA_RE.match(limpia):
+        low = limpia.lower()
+        esquema = "http://" if (
+            low == "localhost"
+            or low.startswith(("localhost:", "localhost/", "127.", "0.0.0.0"))
+        ) else "https://"
+        return f"{esquema}{limpia}"
+    return None
 
 
 def guardar_variable_en_env(clave: str, valor: str, env_path: str = ENV_FILE_PATH) -> bool:
@@ -169,9 +206,8 @@ def guardar_variable_en_env(clave: str, valor: str, env_path: str = ENV_FILE_PAT
         if clave != "DEEPSEEK_API_URL":
             lineas_nuevas.append(f"DEEPSEEK_API_URL={os.getenv('DEEPSEEK_API_URL', DEEPSEEK_API_URL)}")
         if clave != WMS_SERVER_URL_ENV:
-            url_env = (os.getenv(WMS_SERVER_URL_ENV) or "").strip().rstrip("/")
-            if url_env and "\n" not in url_env and "\r" not in url_env:
-                lineas_nuevas.append(f"{WMS_SERVER_URL_ENV}={url_env}")
+            url_env = normalizar_server_url(os.getenv(WMS_SERVER_URL_ENV) or "") or ""
+            lineas_nuevas.append(f"{WMS_SERVER_URL_ENV}={url_env}")
 
     dir_destino = os.path.dirname(os.path.abspath(env_path))
     if dir_destino:
@@ -205,11 +241,11 @@ def guardar_deepseek_api_key_en_env(api_key: str, env_path: str = ENV_FILE_PATH)
 
 
 def guardar_server_url_en_env(server_url: str, env_path: str = ENV_FILE_PATH) -> bool:
-    """Valida y guarda WMS_SERVER_URL en el .env local sin barra final."""
-    limpia = (server_url or "").strip().rstrip("/")
-    if not limpia or not re.match(r"^https?://[^\s/]+", limpia, re.IGNORECASE):
+    """Valida, normaliza y guarda WMS_SERVER_URL en el .env local sin barra final."""
+    normalizada = normalizar_server_url(server_url)
+    if normalizada is None:
         return False
-    return guardar_variable_en_env(WMS_SERVER_URL_ENV, limpia, env_path)
+    return guardar_variable_en_env(WMS_SERVER_URL_ENV, normalizada, env_path)
 
 try:
     from deep_translator import MyMemoryTranslator
@@ -989,13 +1025,21 @@ class Translator:
         cache_path: str = TRADUCCIONES_CACHE_PATH,
         log_fn: Optional[Callable[[str], None]] = None,
     ):
-        self.api_key = (api_key or os.getenv(DEEPSEEK_API_KEY_ENV) or "").strip()
+        raw_key = (api_key or os.getenv(DEEPSEEK_API_KEY_ENV) or "").strip()
+        if set(raw_key) == {"*"} or raw_key == _DEEPSEEK_PLACEHOLDER:
+            raw_key = ""
+        self.api_key = raw_key
         self.cache_path = cache_path
         self.log_fn = log_fn
         self._pre: dict[str, tuple[str, str, Optional[str]]] = {}
         self._cache: dict[str, dict] = {}
         self._cache_dirty = False
         self._deepseek_disabled = (not bool(self.api_key)) or (requests is None)
+        self._usar_thinking_disabled = True
+        self._usar_json_mode = True
+        self._ultimo_finish_reason: Optional[str] = None
+        self._ultimo_error_deepseek: Optional[str] = None
+        self._cancel_event: Optional[threading.Event] = None
         self._cargar_cache()
         if requests is None and self.api_key:
             self._log(
@@ -1011,6 +1055,15 @@ class Translator:
     def _log(self, msg: str) -> None:
         if self.log_fn:
             self.log_fn(msg)
+
+    def _dormir_cancelable(self, segundos: float) -> None:
+        restante = max(0.0, float(segundos))
+        while restante > 0:
+            _check_cancel(self._cancel_event)
+            tramo = min(0.2, restante)
+            time.sleep(tramo)
+            restante -= tramo
+        _check_cancel(self._cancel_event)
 
     @staticmethod
     def _cache_key_agnostic(texto: str) -> str:
@@ -1094,6 +1147,9 @@ class Translator:
     def _llamar_deepseek(self, textos: list[str]) -> dict[str, str]:
         if requests is None:
             raise RuntimeError("Paquete 'requests' no instalado")
+        if not textos:
+            return {}
+        self._ultimo_finish_reason = None
         ids = {f"t{i:04d}": t for i, t in enumerate(textos, 1)}
         payload_texts: dict[str, str] = {}
         mascaras: dict[str, dict[str, str]] = {}
@@ -1117,31 +1173,91 @@ class Translator:
             ],
         }
 
+        timeout_req = (min(DEEPSEEK_CONNECT_TIMEOUT, DEEPSEEK_TIMEOUT), DEEPSEEK_TIMEOUT)
         ultimo_error = None
-        for intento in range(DEEPSEEK_MAX_RETRIES + 1):
+        intento = 0
+        while intento <= DEEPSEEK_MAX_RETRIES:
+            _check_cancel(self._cancel_event)
             payload = dict(base_payload)
-            if intento == 0:
+            if self._usar_thinking_disabled:
+                payload["thinking"] = {"type": "disabled"}
+            if self._usar_json_mode:
                 payload["response_format"] = {"type": "json_object"}
             try:
                 resp = requests.post(
-                    DEEPSEEK_API_URL, headers=headers, json=payload, timeout=DEEPSEEK_TIMEOUT
+                    DEEPSEEK_API_URL, headers=headers, json=payload, timeout=timeout_req
                 )
+                resp_text = getattr(resp, "text", None)
+                resp_preview = (str(resp_text) if resp_text is not None else "")[:200]
                 if resp.status_code in (401, 402, 403):
                     self._deepseek_disabled = True
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-                if resp.status_code == 400 and intento == 0:
-                    # Algunos modelos/proxies no aceptan response_format; reintentar sin él.
-                    ultimo_error = f"HTTP 400: {resp.text[:200]}"
-                    continue
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    raise RuntimeError(f"HTTP {resp.status_code}")
+                    err_auth = f"HTTP {resp.status_code}: {resp_preview}"
+                    self._ultimo_error_deepseek = err_auth
+                    raise RuntimeError(err_auth)
+                if resp.status_code == 400:
+                    resp_lower = resp_preview.lower()
+                    ultimo_error = f"HTTP 400: {resp_preview}"
+                    if self._usar_json_mode and "response_format" in resp_lower and "thinking" not in resp_lower:
+                        self._usar_json_mode = False
+                        continue
+                    if self._usar_thinking_disabled:
+                        self._usar_thinking_disabled = False
+                        continue
+                    if self._usar_json_mode:
+                        # Algunos modelos/proxies no aceptan response_format; reintentar sin él.
+                        self._usar_json_mode = False
+                        continue
+                    raise RuntimeError(ultimo_error)
+                if resp.status_code == 429:
+                    ultimo_error = f"HTTP 429: {resp_preview}" if resp_preview else "HTTP 429"
+                    self._ultimo_error_deepseek = ultimo_error
+                    if intento < DEEPSEEK_MAX_RETRIES and not self._deepseek_disabled:
+                        hdrs = getattr(resp, "headers", None) or {}
+                        retry_after_raw = str(hdrs.get("Retry-After") or "").strip()
+                        espera = 2.0 * (intento + 1)
+                        if retry_after_raw:
+                            try:
+                                espera = max(1.0, min(30.0, float(retry_after_raw)))
+                            except ValueError:
+                                pass
+                        self._log(
+                            f"&nbsp;&nbsp;<span style='color:#facc15;'>⏳ DeepSeek rate limit (HTTP 429); "
+                            f"reintentando en {espera:.1f}s ({intento + 1}/{DEEPSEEK_MAX_RETRIES})...</span>"
+                        )
+                        self._dormir_cancelable(espera)
+                        intento += 1
+                        continue
+                    break
+                if resp.status_code >= 500:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp_preview}" if resp_preview else f"HTTP {resp.status_code}")
                 if resp.status_code != 200:
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp_preview}")
+
+                if resp_text is not None and not str(resp_text).strip():
+                    raise RuntimeError("respuesta vacía (conexión cerrada por el servidor)")
 
                 data = resp.json()
-                content = data["choices"][0]["message"]["content"]
+                choices = data.get("choices") if isinstance(data, dict) else None
+                if not isinstance(choices, list) or not choices:
+                    raise RuntimeError("respuesta sin choices válidos")
+                choice = choices[0] or {}
+                finish_reason = choice.get("finish_reason")
+                self._ultimo_finish_reason = finish_reason
+                message = choice.get("message") or {}
+                content = message.get("content") or ""
                 parsed = _parse_json_object(content)
                 if not parsed:
+                    if finish_reason == "length":
+                        if not content.strip() and message.get("reasoning_content"):
+                            ultimo_error = (
+                                "max_tokens agotado en razonamiento sin devolver JSON (finish_reason=length)"
+                            )
+                        else:
+                            ultimo_error = "respuesta truncada por max_tokens (finish_reason=length)"
+                        self._ultimo_error_deepseek = ultimo_error
+                        if len(textos) > 1:
+                            break
+                        raise RuntimeError(ultimo_error)
                     raise RuntimeError("respuesta sin objeto JSON")
                 out: dict[str, str] = {}
                 for tid, texto in ids.items():
@@ -1151,121 +1267,228 @@ class Translator:
                 if out:
                     return out
                 raise RuntimeError("respuesta sin traducciones válidas")
+            except ProcesoCanceladoError:
+                raise
             except Exception as e:
                 ultimo_error = f"{type(e).__name__}: {e}"
+                self._ultimo_error_deepseek = ultimo_error
                 if intento < DEEPSEEK_MAX_RETRIES and not self._deepseek_disabled:
-                    time.sleep(1.2 * (intento + 1))
+                    espera = 2.0 * (intento + 1)
+                    self._log(
+                        f"&nbsp;&nbsp;<span style='color:#facc15;'>⏳ Reintento DeepSeek {intento + 1}/{DEEPSEEK_MAX_RETRIES} "
+                        f"en {espera:.0f}s ({html.escape(str(e)[:120])})...</span>"
+                    )
+                    self._dormir_cancelable(espera)
+                    intento += 1
                     continue
                 break
+        self._ultimo_error_deepseek = ultimo_error
         raise RuntimeError(f"DeepSeek no disponible: {ultimo_error}")
 
     def _traducir_mymemory(self, src: str) -> Optional[str]:
         if not _MYMEMORY_AVAILABLE:
             return None
         for intento in range(TRANSLATE_MAX_RETRIES):
+            _check_cancel(self._cancel_event)
             try:
                 mm_client = MyMemoryTranslator(source="zh-CN", target="es-ES", email="logistica@wms.com")
                 result = mm_client.translate(src)
                 if self._valido(result, src):
                     return result.strip()
             except Exception:
-                time.sleep(0.2 * (intento + 1))
+                self._dormir_cancelable(0.2 * (intento + 1))
         return None
 
     def _traducir_lote_con_division(self, lote: list[str], profundidad: int = 0) -> dict[str, str]:
+        _check_cancel(self._cancel_event)
         if self._deepseek_disabled or not lote:
             return {}
         try:
-            return self._llamar_deepseek(lote)
-        except Exception:
-            if not self._deepseek_disabled and len(lote) > 10 and profundidad < 3:
+            res = self._llamar_deepseek(lote)
+            validas = {src: trad for src, trad in res.items() if self._valido(trad, src)}
+            faltantes = [t for t in lote if t not in validas]
+            if faltantes and not self._deepseek_disabled and profundidad < 4:
+                if len(faltantes) < len(lote):
+                    truncado = self._ultimo_finish_reason == "length"
+                    motivo = " (respuesta truncada por límite de tokens)" if truncado else ""
+                    self._log(
+                        f"&nbsp;&nbsp;<span style='color:#facc15;'>⚠️ DeepSeek devolvió "
+                        f"{len(validas)}/{len(lote)} traducciones{motivo}; "
+                        f"reintentando {len(faltantes)} faltante(s)...</span>"
+                    )
+                    if truncado and len(faltantes) > 1:
+                        mitad = len(faltantes) // 2
+                        for idx_sub, sublote in enumerate((faltantes[:mitad], faltantes[mitad:]), 1):
+                            if not sublote or self._deepseek_disabled:
+                                continue
+                            try:
+                                validas.update(self._traducir_lote_con_division(sublote, profundidad + 1))
+                            except ProcesoCanceladoError:
+                                raise
+                            except Exception as sub_err:
+                                self._log(
+                                    f"&nbsp;&nbsp;<span style='color:#f87171;'>⚠️ Sublote faltante {idx_sub}/2 "
+                                    f"({len(sublote)} ítems) falló: {html.escape(str(sub_err))}</span>"
+                                )
+                    else:
+                        try:
+                            validas.update(self._traducir_lote_con_division(faltantes, profundidad + 1))
+                        except ProcesoCanceladoError:
+                            raise
+                        except Exception as sub_err:
+                            self._log(
+                                f"&nbsp;&nbsp;<span style='color:#f87171;'>⚠️ Reintento de {len(faltantes)} faltante(s) "
+                                f"falló: {html.escape(str(sub_err))}</span>"
+                            )
+                elif len(lote) > 1:
+                    mitad = len(lote) // 2
+                    self._log(
+                        f"&nbsp;&nbsp;<span style='color:#facc15;'>⚠️ DeepSeek devolvió traducciones inválidas para "
+                        f"{len(lote)}/{len(lote)} ítems; dividiendo lote ({mitad} + {len(lote) - mitad})...</span>"
+                    )
+                    for idx_sub, sublote in enumerate((lote[:mitad], lote[mitad:]), 1):
+                        if not sublote or self._deepseek_disabled:
+                            continue
+                        try:
+                            validas.update(self._traducir_lote_con_division(sublote, profundidad + 1))
+                        except ProcesoCanceladoError:
+                            raise
+                        except Exception as sub_err:
+                            self._log(
+                                f"&nbsp;&nbsp;<span style='color:#f87171;'>⚠️ Sublote {idx_sub}/2 "
+                                f"({len(sublote)} ítems) falló: {html.escape(str(sub_err))}</span>"
+                            )
+            return validas
+        except ProcesoCanceladoError:
+            raise
+        except Exception as err:
+            if not self._deepseek_disabled and len(lote) > 1 and profundidad < 4:
                 mitad = len(lote) // 2
+                self._log(
+                    f"&nbsp;&nbsp;<span style='color:#facc15;'>⚠️ Lote de {len(lote)} ítems falló "
+                    f"({html.escape(str(err))}); dividiendo en sublotes ({mitad} + {len(lote) - mitad})...</span>"
+                )
                 combinado: dict[str, str] = {}
-                for sublote in (lote[:mitad], lote[mitad:]):
+                for idx_sub, sublote in enumerate((lote[:mitad], lote[mitad:]), 1):
+                    if not sublote or self._deepseek_disabled:
+                        continue
                     try:
                         combinado.update(self._traducir_lote_con_division(sublote, profundidad + 1))
-                    except Exception:
-                        continue
+                    except ProcesoCanceladoError:
+                        raise
+                    except Exception as sub_err:
+                        self._log(
+                            f"&nbsp;&nbsp;<span style='color:#f87171;'>❌ Sublote {idx_sub}/2 "
+                            f"({len(sublote)} ítems) falló: {html.escape(str(sub_err))}</span>"
+                        )
                 if combinado:
                     return combinado
-            raise
+            raise err
 
     def translate_batch(
         self, textos, cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, tuple[str, str, Optional[str]]]:
         """Traduce todas las cadenas únicas en lotes acotados (con división automática si falla)."""
-        _check_cancel(cancel_event)
-        normalizados = {_normalizar_texto(t) for t in textos if _normalizar_texto(t)}
-        resultados: dict[str, tuple[str, str, Optional[str]]] = {}
-        pendientes: list[str] = []
-
-        for src in sorted(normalizados):
-            if not _tiene_chino(src):
-                resultados[src] = (src, "Sin traducir (Original)", None)
-                continue
-            dic = self._traducir_diccionario(src)
-            if dic:
-                resultados[src] = (dic[0], dic[1], None)
-                continue
-            cacheado = self._cache_get(src)
-            if cacheado:
-                resultados[src] = (cacheado, "Caché local", None)
-                continue
-            pendientes.append(src)
-
-        if pendientes and not self._deepseek_disabled:
-            lotes = list(_construir_lotes(pendientes))
-            self._log(
-                f"<br><b>🌐 [TRADUCCIÓN] DeepSeek:</b> {len(pendientes)} cadenas únicas "
-                f"en <b>{len(lotes)} lote(s)</b> (máx. {DEEPSEEK_MAX_ITEMS} ítems / "
-                f"{DEEPSEEK_MAX_CHARS} caracteres por lote)."
-            )
-            for idx, lote in enumerate(lotes, 1):
-                _check_cancel(cancel_event)
-                if self._deepseek_disabled:
-                    break
-                try:
-                    self._log(
-                        f"&nbsp;&nbsp;⏳ Traduciendo lote {idx}/{len(lotes)} ({len(lote)} cadenas) con DeepSeek..."
-                    )
-                    res = self._traducir_lote_con_division(lote)
-                    guardadas = 0
-                    for src, trad in res.items():
-                        if self._valido(trad, src):
-                            resultados[src] = (trad, "DeepSeek", None)
-                            self._cache_set(src, trad, "DeepSeek")
-                            guardadas += 1
-                    self._log(
-                        f"&nbsp;&nbsp;✅ Lote {idx}/{len(lotes)}: "
-                        f"{guardadas}/{len(lote)} traducidas por DeepSeek."
-                    )
-                except Exception as e:
-                    self._log(
-                        f"&nbsp;&nbsp;<span style='color:#f87171;'>❌ Lote {idx}/{len(lotes)} falló: "
-                        f"{html.escape(str(e))}</span>"
-                    )
-
-        # Fallback para lo que DeepSeek no tradujo
-        for src in pendientes:
+        prev_cancel = self._cancel_event
+        self._cancel_event = cancel_event
+        self._ultimo_error_deepseek = None
+        try:
             _check_cancel(cancel_event)
-            if src in resultados:
-                continue
-            mym = self._traducir_mymemory(src)
-            if mym:
-                resultados[src] = (mym, "MyMemory", None)
-                self._cache_set(src, mym, "MyMemory")
-            else:
-                resultados[src] = (src, "Sin traducir (Original)", "DeepSeek/MyMemory no disponibles")
+            normalizados = {_normalizar_texto(t) for t in textos if _normalizar_texto(t)}
+            resultados: dict[str, tuple[str, str, Optional[str]]] = {}
+            pendientes: list[str] = []
 
-        self._pre.update(resultados)
-        self._guardar_cache()
+            for src in sorted(normalizados):
+                if not _tiene_chino(src):
+                    resultados[src] = (src, "Sin traducir (Original)", None)
+                    continue
+                dic = self._traducir_diccionario(src)
+                if dic:
+                    resultados[src] = (dic[0], dic[1], None)
+                    continue
+                cacheado = self._cache_get(src)
+                if cacheado:
+                    resultados[src] = (cacheado, "Caché local", None)
+                    continue
+                pendientes.append(src)
 
-        conteo: dict[str, int] = {}
-        for _t, fuente, _e in resultados.values():
-            conteo[fuente] = conteo.get(fuente, 0) + 1
-        resumen = " │ ".join(f"{html.escape(k)}: {v}" for k, v in sorted(conteo.items()))
-        self._log(f"<b>🏁 Resumen traducción:</b> {resumen}")
-        return resultados
+            if pendientes and not self._deepseek_disabled:
+                lotes = list(_construir_lotes(pendientes))
+                self._log(
+                    f"<br><b>🌐 [TRADUCCIÓN] DeepSeek ({html.escape(DEEPSEEK_MODEL)}):</b> {len(pendientes)} cadenas únicas "
+                    f"en <b>{len(lotes)} lote(s)</b> (máx. {DEEPSEEK_MAX_ITEMS} ítems / "
+                    f"{DEEPSEEK_MAX_CHARS} caracteres, espera hasta {DEEPSEEK_TIMEOUT}s/solicitud)."
+                )
+                for idx, lote in enumerate(lotes, 1):
+                    _check_cancel(cancel_event)
+                    if self._deepseek_disabled:
+                        break
+                    t0 = time.monotonic()
+                    try:
+                        self._log(
+                            f"&nbsp;&nbsp;⏳ Lote {idx}/{len(lotes)}: esperando respuesta de DeepSeek ({len(lote)} cadenas)..."
+                        )
+                        res = self._traducir_lote_con_division(lote)
+                        guardadas = 0
+                        for src, trad in res.items():
+                            if self._valido(trad, src):
+                                resultados[src] = (trad, "DeepSeek", None)
+                                self._cache_set(src, trad, "DeepSeek")
+                                guardadas += 1
+                        dt = time.monotonic() - t0
+                        color_res = "#4ade80" if guardadas == len(lote) else "#facc15"
+                        icono_res = "✅" if guardadas == len(lote) else "⚠️"
+                        self._log(
+                            f"&nbsp;&nbsp;<span style='color:{color_res};'>{icono_res} Lote {idx}/{len(lotes)}: "
+                            f"{guardadas}/{len(lote)} traducidas por DeepSeek ({dt:.1f}s).</span>"
+                        )
+                    except ProcesoCanceladoError:
+                        raise
+                    except Exception as e:
+                        dt = time.monotonic() - t0
+                        self._log(
+                            f"&nbsp;&nbsp;<span style='color:#f87171;'>❌ Lote {idx}/{len(lotes)} falló ({dt:.1f}s): "
+                            f"{html.escape(str(e))}</span>"
+                        )
+
+            # Fallback para lo que DeepSeek no tradujo
+            faltan_fallback = [s for s in pendientes if s not in resultados]
+            if faltan_fallback:
+                self._log(
+                    f"&nbsp;&nbsp;<span style='color:#facc15;'>🔄 Respaldo MyMemory para {len(faltan_fallback)} cadena(s) "
+                    f"no resuelta(s) por DeepSeek...</span>"
+                )
+                motivo_ds = (
+                    "Sin API key de DeepSeek"
+                    if not self.api_key
+                    else (
+                        "Paquete 'requests' no instalado"
+                        if requests is None
+                        else (self._ultimo_error_deepseek or "DeepSeek no devolvió traducción válida")
+                    )
+                )
+                for src in faltan_fallback:
+                    _check_cancel(cancel_event)
+                    mym = self._traducir_mymemory(src)
+                    if mym:
+                        resultados[src] = (mym, "MyMemory", None)
+                        self._cache_set(src, mym, "MyMemory")
+                    else:
+                        resultados[src] = (
+                            src, "Sin traducir (Original)", f"{motivo_ds} (MyMemory tampoco disponible)"
+                        )
+
+            self._pre.update(resultados)
+            self._guardar_cache()
+
+            conteo: dict[str, int] = {}
+            for _t, fuente, _e in resultados.values():
+                conteo[fuente] = conteo.get(fuente, 0) + 1
+            resumen = " │ ".join(f"{html.escape(k)}: {v}" for k, v in sorted(conteo.items()))
+            self._log(f"<b>🏁 Resumen traducción:</b> {resumen}")
+            return resultados
+        finally:
+            self._cancel_event = prev_cancel
 
     def translate_with_source(self, text: str) -> tuple[str, str, Optional[str]]:
         if not text or not str(text).strip():
@@ -3323,7 +3546,8 @@ if _HAS_PYSIDE6:
             self.chk_subir_auto.toggled.connect(self.toggle_campos_servidor)
             form_srv.addRow("", self.chk_subir_auto)
 
-            url_inicial = (os.getenv(WMS_SERVER_URL_ENV) or "").strip().rstrip("/")
+            url_inicial_raw = (os.getenv(WMS_SERVER_URL_ENV) or "").strip().rstrip("/")
+            url_inicial = normalizar_server_url(url_inicial_raw) or url_inicial_raw
             self._ultima_url_guardada = url_inicial
             self.input_url = QLineEdit(url_inicial)
             self.input_url.setPlaceholderText("Ej: https://dafang.felgve.com (se guarda automáticamente en .env)")
@@ -3332,7 +3556,9 @@ if _HAS_PYSIDE6:
             self._timer_guardar_url.setInterval(500)
             self._timer_guardar_url.timeout.connect(self._guardar_url_auto)
             self.input_url.textEdited.connect(self._programar_guardado_url)
-            self.input_url.editingFinished.connect(self._guardar_url_auto)
+            self.input_url.editingFinished.connect(
+                lambda: self._guardar_url_auto(mostrar_aviso_invalida=True, normalizar_input=True)
+            )
 
             self.input_user = QLineEdit(os.getenv("WMS_USERNAME", ""))
             self.input_user.setPlaceholderText("Usuario autorizado")
@@ -3401,7 +3627,7 @@ if _HAS_PYSIDE6:
         def _guardar_api_key_auto(self, *, forzar: bool = False):
             self._timer_guardar_api_key.stop()
             key = self.input_deepseek_key.text().strip()
-            if not key or key == self._ultima_api_key_guardada:
+            if not key or (key == self._ultima_api_key_guardada and os.path.isfile(ENV_FILE_PATH)):
                 return
             if not forzar and len(key) < 10:
                 return
@@ -3411,29 +3637,43 @@ if _HAS_PYSIDE6:
                     self.agregar_log(
                         "<span style='color:#38bdf8;'>💾 DeepSeek API key guardada automáticamente en .env</span>"
                     )
+                    if normalizar_server_url(self.input_url.text()) is not None:
+                        self._guardar_url_auto()
             except OSError as e:
                 self.agregar_log(
                     f"<span style='color:#facc15;'>⚠️ No se pudo guardar .env: {html.escape(str(e))}</span>"
                 )
 
         def _programar_guardado_url(self, texto: str):
-            limpia = (texto or "").strip().rstrip("/")
-            if limpia and limpia != self._ultima_url_guardada:
+            norm = normalizar_server_url(texto)
+            if norm and (norm != self._ultima_url_guardada or not os.path.isfile(ENV_FILE_PATH)):
                 self._timer_guardar_url.start()
             else:
                 self._timer_guardar_url.stop()
 
-        def _guardar_url_auto(self):
+        def _guardar_url_auto(self, *, mostrar_aviso_invalida: bool = False, normalizar_input: bool = False):
             self._timer_guardar_url.stop()
-            url = self.input_url.text().strip().rstrip("/")
-            if not url or url == self._ultima_url_guardada:
+            cruda = self.input_url.text().strip()
+            if not cruda:
+                return
+            normalizada = normalizar_server_url(cruda)
+            if normalizada is None:
+                if mostrar_aviso_invalida:
+                    self.agregar_log(
+                        "<span style='color:#facc15;'>⚠️ URL del backend inválida "
+                        "(ejemplo válido: https://dafang.felgve.com). No se guardó en .env.</span>"
+                    )
+                return
+            if normalizar_input and cruda != normalizada:
+                self.input_url.setText(normalizada)
+            if normalizada == self._ultima_url_guardada and os.path.isfile(ENV_FILE_PATH):
                 return
             try:
-                if guardar_server_url_en_env(url, ENV_FILE_PATH):
-                    self._ultima_url_guardada = url
+                if guardar_server_url_en_env(normalizada, ENV_FILE_PATH):
+                    self._ultima_url_guardada = normalizada
                     self.agregar_log(
                         f"<span style='color:#38bdf8;'>💾 URL del backend guardada automáticamente en .env: "
-                        f"{html.escape(url)}</span>"
+                        f"{html.escape(normalizada)}</span>"
                     )
             except OSError as e:
                 self.agregar_log(
@@ -3441,7 +3681,6 @@ if _HAS_PYSIDE6:
                 )
 
         def toggle_campos_servidor(self, activo: bool):
-            self.input_url.setEnabled(activo)
             self.input_user.setEnabled(activo)
             self.input_pass.setEnabled(activo)
 
@@ -3477,10 +3716,10 @@ if _HAS_PYSIDE6:
                 return
 
             self._guardar_api_key_auto(forzar=True)
-            self._guardar_url_auto()
+            self._guardar_url_auto(mostrar_aviso_invalida=True, normalizar_input=True)
 
             subir_srv = self.chk_subir_auto.isChecked()
-            srv_url = self.input_url.text().strip()
+            srv_url = normalizar_server_url(self.input_url.text()) or self.input_url.text().strip().rstrip("/")
             srv_user = self.input_user.text().strip()
             srv_pass = self.input_pass.text()
             if subir_srv and (not srv_url or not srv_user or not srv_pass):
@@ -3531,6 +3770,8 @@ if _HAS_PYSIDE6:
                 self.worker.cancelar()
                 self.btn_procesar.setEnabled(False)
                 self.worker.wait()
+            self._guardar_api_key_auto(forzar=True)
+            self._guardar_url_auto()
             event.accept()
 
         def proceso_completado(self, res: dict):

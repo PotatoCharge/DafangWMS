@@ -544,12 +544,15 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             env_path = os.path.join(tmpdir, ".env")
             with patch.dict(os.environ, {}, clear=False):
-                # Creación atómica desde cero
+                os.environ.pop("WMS_SERVER_URL", None)
+                # Creación atómica desde cero (debe incluir WMS_SERVER_URL=)
                 ok = v3.guardar_deepseek_api_key_en_env("  sk-primera-clave-123456789  ", env_path)
                 self.assertTrue(ok)
                 self.assertTrue(os.path.isfile(env_path))
                 self.assertFalse(os.path.exists(f"{env_path}.tmp"))
                 self.assertEqual(os.environ.get("DEEPSEEK_API_KEY"), "sk-primera-clave-123456789")
+                contenido_inicial = Path(env_path).read_text(encoding="utf-8")
+                self.assertIn("WMS_SERVER_URL=\n", contenido_inicial)
                 if os.name == "posix":
                     self.assertEqual(os.stat(env_path).st_mode & 0o777, 0o600)
 
@@ -569,13 +572,20 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                 for invalida in ("", "   ", "sk-a\nb", "********", v3._DEEPSEEK_PLACEHOLDER):
                     self.assertFalse(v3.guardar_deepseek_api_key_en_env(invalida, env_path))
 
-                # Persistencia de WMS_SERVER_URL preservando DEEPSEEK_API_KEY y normalizando '/' final
+                # Persistencia de WMS_SERVER_URL preservando DEEPSEEK_API_KEY, normalizando esquema y '/' final
                 self.assertTrue(v3.guardar_server_url_en_env("  https://dafang.felgve.com/  ", env_path))
                 contenido_con_url = Path(env_path).read_text(encoding="utf-8")
                 self.assertIn("DEEPSEEK_API_KEY=sk-segunda-clave-987654321\n", contenido_con_url)
                 self.assertIn("WMS_SERVER_URL=https://dafang.felgve.com\n", contenido_con_url)
                 self.assertEqual(os.environ.get("WMS_SERVER_URL"), "https://dafang.felgve.com")
-                for url_invalida in ("", "dafang.felgve.com", "ftp://algo.com", "https://mal.com\nX=1"):
+
+                self.assertTrue(v3.guardar_server_url_en_env("dafang.felgve.com", env_path))
+                self.assertEqual(os.environ.get("WMS_SERVER_URL"), "https://dafang.felgve.com")
+                self.assertTrue(v3.guardar_server_url_en_env("localhost:8000/", env_path))
+                self.assertEqual(os.environ.get("WMS_SERVER_URL"), "http://localhost:8000")
+                self.assertIn("WMS_SERVER_URL=http://localhost:8000\n", Path(env_path).read_text(encoding="utf-8"))
+
+                for url_invalida in ("", "solo-texto", "ftp://algo.com", "https://mal.com\nX=1", "https://con espacios.com"):
                     self.assertFalse(v3.guardar_server_url_en_env(url_invalida, env_path))
 
     def test_19_cargar_env_local_parser_puro(self):
@@ -616,7 +626,10 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                 ),
             ):
                 ventana = v3.VentanaProcesadorLocal()
-                self.addCleanup(ventana.close)
+
+                # Campo URL habilitado incluso con chk_subir_auto desmarcado
+                self.assertFalse(ventana.chk_subir_auto.isChecked())
+                self.assertTrue(ventana.input_url.isEnabled())
 
                 # Precarga oculta con **** sin exponer la clave en logs y URL precargada sin barra final
                 self.assertEqual(ventana.input_deepseek_key.echoMode(), QLineEdit.Password)
@@ -644,6 +657,158 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                 self.assertEqual(ventana.input_deepseek_key.echoMode(), QLineEdit.Password)
                 self.assertIn("guardada automáticamente en .env", ventana.txt_log.toPlainText())
                 self.assertNotIn(nueva_key, ventana.txt_log.toPlainText())
+                ventana.close()
+
+        # Cierre rápido sin blur ni esperar timer: closeEvent normaliza dominio sin esquema y lo guarda en .env
+        with tempfile.TemporaryDirectory() as tmpdir2:
+            env_path2 = os.path.join(tmpdir2, ".env")
+            with patch.object(v3, "ENV_FILE_PATH", env_path2), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DEEPSEEK_API_KEY", None)
+                os.environ.pop("WMS_SERVER_URL", None)
+                ventana2 = v3.VentanaProcesadorLocal()
+                self.assertFalse(ventana2.chk_subir_auto.isChecked())
+                self.assertTrue(ventana2.input_url.isEnabled())
+                ventana2.input_url.setText("mi-backend.felgve.com")
+                ventana2.close()
+
+                self.assertTrue(os.path.isfile(env_path2))
+                contenido2 = Path(env_path2).read_text(encoding="utf-8")
+                self.assertIn("WMS_SERVER_URL=https://mi-backend.felgve.com\n", contenido2)
+
+    def test_21_deepseek_thinking_disabled_reintento_parcial_y_json_mode(self):
+        class FakeResp:
+            def __init__(self, status_code: int, payload_dict=None, text: str = "", headers=None):
+                self.status_code = status_code
+                self._payload = payload_dict
+                self.headers = headers or {}
+                if text:
+                    self.text = text
+                elif payload_dict is not None:
+                    self.text = json.dumps(payload_dict, ensure_ascii=False)
+                else:
+                    self.text = ""
+
+            def json(self):
+                return self._payload
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1) ReadTimeout en intento 0 -> intento 1 conserva thinking=disabled y response_format=json_object
+            #    + timeout=(20, >=300) + respuesta parcial 3/5 -> reintenta 2 faltantes con DeepSeek (5/5 sin MyMemory)
+            calls_1 = []
+
+            def fake_post_1(_url, headers=None, json=None, timeout=None):
+                import json as _json
+                calls_1.append({"json": json, "timeout": timeout})
+                req_items = _json.loads(json["messages"][1]["content"])
+                if len(calls_1) == 1:
+                    raise v3.requests.exceptions.ReadTimeout("Read timed out")
+                if len(calls_1) == 2:
+                    # Devuelve solo 3 de 5 claves
+                    parcial = {
+                        k: f"Trad_{v}"
+                        for idx, (k, v) in enumerate(req_items.items())
+                        if idx < 3
+                    }
+                    return FakeResp(
+                        200,
+                        {"choices": [{"finish_reason": "stop", "message": {"content": _json.dumps(parcial, ensure_ascii=False)}}]},
+                    )
+                completo = {k: f"Trad_{v}" for k, v in req_items.items()}
+                return FakeResp(
+                    200,
+                    {"choices": [{"finish_reason": "stop", "message": {"content": _json.dumps(completo, ensure_ascii=False)}}]},
+                )
+
+            tr1 = v3.Translator(api_key="sk-test-fake-123456", cache_path=os.path.join(tmpdir, "c1.json"))
+            cadenas_5 = ["苹果手机", "咖啡机配件", "儿童玩具", "不锈钢锅", "电动车灯"]
+            with (
+                patch.object(v3.requests, "post", side_effect=fake_post_1),
+                patch.object(tr1, "_dormir_cancelable", return_value=None),
+                patch.object(tr1, "_traducir_mymemory", side_effect=AssertionError("No debe usar MyMemory")),
+            ):
+                res1 = tr1.translate_batch(cadenas_5)
+
+            self.assertEqual(len(calls_1), 3)
+            for c in calls_1:
+                self.assertIsInstance(c["timeout"], tuple)
+                self.assertEqual(c["timeout"][0], 20)
+                self.assertGreaterEqual(c["timeout"][1], 300)
+                self.assertEqual(c["json"].get("thinking"), {"type": "disabled"})
+                self.assertEqual(c["json"].get("response_format"), {"type": "json_object"})
+            for s in cadenas_5:
+                self.assertEqual(res1[s][0], f"Trad_{s}")
+                self.assertEqual(res1[s][1], "DeepSeek")
+
+            # 2) HTTP 400 por thinking -> desactiva solo thinking y mantiene response_format
+            calls_400 = []
+
+            def fake_post_400(_url, headers=None, json=None, timeout=None):
+                import json as _json
+                calls_400.append(json)
+                if len(calls_400) == 1:
+                    return FakeResp(400, text='{"error":{"message":"unknown field: thinking"}}')
+                req_items = _json.loads(json["messages"][1]["content"])
+                resp_map = {k: f"ES_{v}" for k, v in req_items.items()}
+                return FakeResp(
+                    200,
+                    {"choices": [{"finish_reason": "stop", "message": {"content": _json.dumps(resp_map, ensure_ascii=False)}}]},
+                )
+
+            tr2 = v3.Translator(api_key="sk-test-fake-123456", cache_path=os.path.join(tmpdir, "c2.json"))
+            with (
+                patch.object(v3.requests, "post", side_effect=fake_post_400),
+                patch.object(tr2, "_dormir_cancelable", return_value=None),
+            ):
+                res2 = tr2.translate_batch(["陶瓷花瓶"])
+            self.assertEqual(len(calls_400), 2)
+            self.assertNotIn("thinking", calls_400[1])
+            self.assertEqual(calls_400[1].get("response_format"), {"type": "json_object"})
+            self.assertEqual(res2["陶瓷花瓶"][0], "ES_陶瓷花瓶")
+
+            # 3) finish_reason="length" truncado en lote de 4 -> divide de inmediato (sin agotar reintentos) y rescata 4/4
+            sizes_trunc = []
+
+            def fake_post_trunc(_url, headers=None, json=None, timeout=None):
+                import json as _json
+                req_items = _json.loads(json["messages"][1]["content"])
+                sizes_trunc.append(len(req_items))
+                if len(req_items) == 4:
+                    return FakeResp(
+                        200,
+                        {"choices": [{"finish_reason": "length", "message": {"content": '{"t0001": "Uno"'}}]},
+                    )
+                resp_map = {k: f"OK_{v}" for k, v in req_items.items()}
+                return FakeResp(
+                    200,
+                    {"choices": [{"finish_reason": "stop", "message": {"content": _json.dumps(resp_map, ensure_ascii=False)}}]},
+                )
+
+            tr3 = v3.Translator(api_key="sk-test-fake-123456", cache_path=os.path.join(tmpdir, "c3.json"))
+            cadenas_4 = ["物品甲", "物品乙", "物品丙", "物品丁"]
+            with (
+                patch.object(v3.requests, "post", side_effect=fake_post_trunc),
+                patch.object(tr3, "_dormir_cancelable", return_value=None),
+                patch.object(tr3, "_traducir_mymemory", return_value=None),
+            ):
+                res3 = tr3.translate_batch(cadenas_4)
+            # Solo 1 llamada de tamaño 4 (corte inmediato al ver length) + 2 sublotes de tamaño 2
+            self.assertEqual(sizes_trunc.count(4), 1)
+            self.assertEqual(sizes_trunc, [4, 2, 2])
+            for s in cadenas_4:
+                self.assertEqual(res3[s][0], f"OK_{s}")
+                self.assertEqual(res3[s][1], "DeepSeek")
+
+            # 4) Si DeepSeek falla definitivamente y MyMemory no está disponible, reporta el error real de DeepSeek
+            tr4 = v3.Translator(api_key="sk-test-fake-123456", cache_path=os.path.join(tmpdir, "c4.json"))
+            with (
+                patch.object(v3.requests, "post", return_value=FakeResp(502, text="Bad Gateway")),
+                patch.object(tr4, "_dormir_cancelable", return_value=None),
+                patch.object(tr4, "_traducir_mymemory", return_value=None),
+            ):
+                res4 = tr4.translate_batch(["故障测试"])
+            self.assertEqual(res4["故障测试"][1], "Sin traducir (Original)")
+            self.assertIn("502", res4["故障测试"][2])
+            self.assertNotEqual(res4["故障测试"][2], "DeepSeek/MyMemory no disponibles")
 
 
 if __name__ == "__main__":
