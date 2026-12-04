@@ -35,9 +35,9 @@ from app.utils import guardar_uploadfile, leer_upload_con_limite
 
 router = APIRouter(prefix="/api/inventario", tags=["Importación"])
 
-MAX_ZIP_BYTES = 100 * 1024 * 1024            # 100 MB comprimidos
+MAX_ZIP_BYTES = 500 * 1024 * 1024            # 500 MB comprimidos
 MAX_ZIP_ENTRIES = 5000                       # Máximo de archivos dentro del ZIP
-MAX_ZIP_UNCOMPRESSED_BYTES = 300 * 1024 * 1024  # 300 MB descomprimidos totales
+MAX_ZIP_UNCOMPRESSED_BYTES = 1500 * 1024 * 1024  # 1500 MB descomprimidos totales
 MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024       # 20 MB por entrada individual
 MAX_ZIP_COMPRESSION_RATIO = 100.0            # Ratio máximo para entradas > 1 MB
 _UMBRAL_RATIO_BYTES = 1024 * 1024

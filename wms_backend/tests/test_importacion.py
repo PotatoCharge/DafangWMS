@@ -10,7 +10,12 @@ import zipfile
 from fastapi import HTTPException
 
 from app.models import FacturaInventario, FotoComprobanteHuerfana, PaqueteImportado
-from app.routes.importacion import upload_paquete_preprocesado
+from app.routes.importacion import (
+    MAX_ZIP_BYTES,
+    MAX_ZIP_UNCOMPRESSED_BYTES,
+    _validar_limites_zip,
+    upload_paquete_preprocesado,
+)
 from tests.helpers import cerrar_sesion, nueva_sesion
 
 
@@ -183,6 +188,43 @@ class TestImportacionPaquete(unittest.TestCase):
         factura = self.db.query(FacturaInventario).first()
         self.assertEqual(factura.foto_factura_url, foto_factura)
         self.assertEqual(factura.items[0].foto_articulo_url, foto_item)
+
+    def test_limites_zip_500mb_y_1500mb_proporcionales(self):
+        self.assertEqual(MAX_ZIP_BYTES, 500 * 1024 * 1024)
+        self.assertEqual(MAX_ZIP_UNCOMPRESSED_BYTES, 1500 * 1024 * 1024)
+
+        class FakeZipInfo:
+            def __init__(self, filename, file_size, compress_size):
+                self.filename = filename
+                self.file_size = file_size
+                self.compress_size = compress_size
+
+            def is_dir(self):
+                return False
+
+        class FakeZip:
+            def __init__(self, infos):
+                self._infos = infos
+
+            def infolist(self):
+                return self._infos
+
+        # 100 entradas de 10 MB descomprimidos (1000 MB total) deben aceptarse (< 1500 MB)
+        infos_ok = [
+            FakeZipInfo(f"static/images/CLI1/F1/INV_{i}.jpg", 10 * 1024 * 1024, 5 * 1024 * 1024)
+            for i in range(100)
+        ]
+        mapa = _validar_limites_zip(FakeZip(infos_ok))
+        self.assertEqual(len(mapa), 100)
+
+        # 151 entradas de 10 MB (1510 MB total) deben rechazarse con HTTP 413 (> 1500 MB)
+        infos_exceso = [
+            FakeZipInfo(f"static/images/CLI1/F1/INV_{i}.jpg", 10 * 1024 * 1024, 5 * 1024 * 1024)
+            for i in range(151)
+        ]
+        with self.assertRaises(HTTPException) as ctx:
+            _validar_limites_zip(FakeZip(infos_exceso))
+        self.assertEqual(ctx.exception.status_code, 413)
 
 
 if __name__ == "__main__":

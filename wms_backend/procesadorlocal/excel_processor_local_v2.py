@@ -47,6 +47,10 @@ load_dotenv()
 # ═══════════════════════════════════════════════════════════════════
 MAX_FILE_BYTES = 1000 * 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_ZIP_BYTES = 500 * 1024 * 1024
+MAX_ZIP_UNCOMPRESSED_BYTES = 1500 * 1024 * 1024
+MAX_ZIP_ENTRIES = 5000
+MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 20_000
 TRANSLATE_MAX_RETRIES = 2
 XLSX_MAGIC = b"PK\x03\x04"
@@ -2460,10 +2464,54 @@ def ejecutar_preprocesamiento(
         "huerfanas": huerfanas_lista,
     }
 
-    with zipfile.ZipFile(output_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-        zout.writestr("manifest.json", json.dumps(manifest_data, ensure_ascii=False, indent=2))
-        for ruta_rel, img_bytes in img_packer.archivos_zip.items():
-            zout.writestr(ruta_rel, img_bytes)
+    if not output_zip_path.lower().endswith(".zip"):
+        output_zip_path = f"{output_zip_path}.zip"
+
+    manifest_bytes = json.dumps(manifest_data, ensure_ascii=False, indent=2).encode("utf-8")
+    total_entries = 1 + len(img_packer.archivos_zip)
+    if total_entries > MAX_ZIP_ENTRIES:
+        raise ValueError(
+            f"El paquete contiene {total_entries} archivos y supera el máximo permitido ({MAX_ZIP_ENTRIES})."
+        )
+    if len(manifest_bytes) > MAX_ZIP_ENTRY_BYTES:
+        raise ValueError(
+            f"manifest.json ({len(manifest_bytes) / (1024 * 1024):.1f} MB) supera el máximo por archivo "
+            f"({MAX_ZIP_ENTRY_BYTES // (1024 * 1024)} MB)."
+        )
+    total_uncompressed = len(manifest_bytes)
+    for ruta_rel, img_bytes in img_packer.archivos_zip.items():
+        if len(img_bytes) > MAX_ZIP_ENTRY_BYTES:
+            raise ValueError(
+                f"La imagen '{ruta_rel}' ({len(img_bytes) / (1024 * 1024):.1f} MB) supera el máximo por archivo "
+                f"({MAX_ZIP_ENTRY_BYTES // (1024 * 1024)} MB)."
+            )
+        total_uncompressed += len(img_bytes)
+    if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+        raise ValueError(
+            f"El tamaño descomprimido del paquete ({total_uncompressed / (1024 * 1024):.1f} MB) "
+            f"supera el límite del servidor ({MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)} MB)."
+        )
+
+    tmp_zip_path = f"{output_zip_path}.tmp"
+    try:
+        with zipfile.ZipFile(tmp_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            zout.writestr("manifest.json", manifest_bytes)
+            for ruta_rel, img_bytes in img_packer.archivos_zip.items():
+                zout.writestr(ruta_rel, img_bytes)
+        zip_size = os.path.getsize(tmp_zip_path)
+        if zip_size > MAX_ZIP_BYTES:
+            raise ValueError(
+                f"El paquete ZIP generado ({zip_size / (1024 * 1024):.1f} MB) "
+                f"supera el límite del servidor ({MAX_ZIP_BYTES // (1024 * 1024)} MB)."
+            )
+        os.replace(tmp_zip_path, output_zip_path)
+    except Exception:
+        if os.path.exists(tmp_zip_path):
+            try:
+                os.remove(tmp_zip_path)
+            except OSError:
+                pass
+        raise
 
     progress_fn(100)
     log_fn(
@@ -2707,6 +2755,8 @@ class VentanaProcesadorLocal(QMainWindow):
         output_zip, _ = QFileDialog.getSaveFileName(self, "Guardar Paquete Pre-procesado (.zip)", nombre_sugerido, "Archivo ZIP (*.zip)")
         if not output_zip:
             return
+        if not output_zip.lower().endswith(".zip"):
+            output_zip = f"{output_zip}.zip"
 
         self.btn_procesar.setEnabled(False)
         self.progress_bar.setValue(0)
