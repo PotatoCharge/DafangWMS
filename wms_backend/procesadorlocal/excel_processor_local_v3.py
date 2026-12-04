@@ -45,7 +45,7 @@ except ImportError:
     requests = None
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal
+    from PySide6.QtCore import Qt, QThread, QTimer, Signal
     from PySide6.QtGui import QFont, QTextCursor
     from PySide6.QtWidgets import (
         QApplication, QCheckBox, QFileDialog, QFormLayout, QGroupBox,
@@ -58,9 +58,8 @@ except ImportError:
 
 try:
     from dotenv import load_dotenv
-    load_dotenv()
 except ImportError:
-    pass
+    load_dotenv = None
 
 # ═══════════════════════════════════════════════════════════════════
 #  CONFIGURACIÓN Y DEPENDENCIAS
@@ -81,17 +80,136 @@ _PREFIJOS_HUERFANA = ("HUERFANA_", "PDF_HUERFANA_PAG_")
 CBM_MIN, CBM_MAX = 0.001, 300.0
 _TESSERACT_WHITELIST = "-c tessedit_char_whitelist=0123456789No.N°º"
 
-# DeepSeek API (traducción por lotes)
+# DeepSeek API (traducción por lotes) y rutas locales
+_PROCESADOR_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_FILE_PATH = os.path.join(_PROCESADOR_DIR, ".env")
+TRADUCCIONES_CACHE_PATH = os.path.join(_PROCESADOR_DIR, "traducciones_cache.json")
+DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
+WMS_SERVER_URL_ENV = "WMS_SERVER_URL"
+_DEEPSEEK_PLACEHOLDER = "sk-reemplazar-con-tu-api-key"
+
+
+def _cargar_env_local(env_path: str = ENV_FILE_PATH) -> None:
+    """Carga variables desde el archivo .env local sin sobrescribir el entorno actual."""
+    if load_dotenv is not None:
+        if os.path.isfile(env_path):
+            load_dotenv(dotenv_path=env_path, override=False)
+        load_dotenv(override=False)
+        return
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_linea in f:
+                linea = raw_linea.strip()
+                if not linea or linea.startswith("#"):
+                    continue
+                if linea.startswith("export "):
+                    linea = linea[7:].strip()
+                if "=" not in linea:
+                    continue
+                clave, valor = linea.split("=", 1)
+                clave = clave.strip()
+                valor = valor.strip()
+                if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in ("'", '"'):
+                    valor = valor[1:-1]
+                if clave:
+                    os.environ.setdefault(clave, valor)
+    except OSError:
+        pass
+
+
+_cargar_env_local(ENV_FILE_PATH)
+
 DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 DEEPSEEK_TIMEOUT = 120
 DEEPSEEK_MAX_RETRIES = 2
 DEEPSEEK_MAX_ITEMS = 80
 DEEPSEEK_MAX_CHARS = 10_000
-DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
-TRADUCCIONES_CACHE_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "traducciones_cache.json"
-)
+
+
+def guardar_variable_en_env(clave: str, valor: str, env_path: str = ENV_FILE_PATH) -> bool:
+    """Guarda una variable KEY=VALUE en el archivo .env de forma atómica y actualiza os.environ."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", clave or ""):
+        return False
+    limpia = (valor or "").strip()
+    if not limpia or "\n" in limpia or "\r" in limpia:
+        return False
+
+    lineas_nuevas: list[str] = []
+    if os.path.isfile(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            lineas_orig = f.read().splitlines()
+        reemplazada = False
+        patron_clave = re.compile(rf"^\s*(?:export\s+)?{re.escape(clave)}\s*=")
+        for linea in lineas_orig:
+            if patron_clave.match(linea):
+                if not reemplazada:
+                    lineas_nuevas.append(f"{clave}={limpia}")
+                    reemplazada = True
+            else:
+                lineas_nuevas.append(linea)
+        if not reemplazada:
+            lineas_nuevas.append(f"{clave}={limpia}")
+    else:
+        lineas_nuevas = [f"{clave}={limpia}"]
+        if clave != DEEPSEEK_API_KEY_ENV:
+            key_env = (os.getenv(DEEPSEEK_API_KEY_ENV) or "").strip()
+            if (
+                key_env
+                and "\n" not in key_env
+                and "\r" not in key_env
+                and set(key_env) != {"*"}
+                and key_env != _DEEPSEEK_PLACEHOLDER
+            ):
+                lineas_nuevas.append(f"{DEEPSEEK_API_KEY_ENV}={key_env}")
+        if clave != "DEEPSEEK_MODEL":
+            lineas_nuevas.append(f"DEEPSEEK_MODEL={os.getenv('DEEPSEEK_MODEL', DEEPSEEK_MODEL)}")
+        if clave != "DEEPSEEK_API_URL":
+            lineas_nuevas.append(f"DEEPSEEK_API_URL={os.getenv('DEEPSEEK_API_URL', DEEPSEEK_API_URL)}")
+        if clave != WMS_SERVER_URL_ENV:
+            url_env = (os.getenv(WMS_SERVER_URL_ENV) or "").strip().rstrip("/")
+            if url_env and "\n" not in url_env and "\r" not in url_env:
+                lineas_nuevas.append(f"{WMS_SERVER_URL_ENV}={url_env}")
+
+    dir_destino = os.path.dirname(os.path.abspath(env_path))
+    if dir_destino:
+        os.makedirs(dir_destino, exist_ok=True)
+
+    tmp_path = f"{env_path}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lineas_nuevas) + "\n")
+        os.replace(tmp_path, env_path)
+        if os.name == "posix":
+            os.chmod(env_path, 0o600)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+    os.environ[clave] = limpia
+    return True
+
+
+def guardar_deepseek_api_key_en_env(api_key: str, env_path: str = ENV_FILE_PATH) -> bool:
+    """Valida y guarda DEEPSEEK_API_KEY en el .env local."""
+    limpia = (api_key or "").strip()
+    if not limpia or set(limpia) == {"*"} or limpia == _DEEPSEEK_PLACEHOLDER:
+        return False
+    return guardar_variable_en_env(DEEPSEEK_API_KEY_ENV, limpia, env_path)
+
+
+def guardar_server_url_en_env(server_url: str, env_path: str = ENV_FILE_PATH) -> bool:
+    """Valida y guarda WMS_SERVER_URL en el .env local sin barra final."""
+    limpia = (server_url or "").strip().rstrip("/")
+    if not limpia or not re.match(r"^https?://[^\s/]+", limpia, re.IGNORECASE):
+        return False
+    return guardar_variable_en_env(WMS_SERVER_URL_ENV, limpia, env_path)
 
 try:
     from deep_translator import MyMemoryTranslator
@@ -1107,6 +1225,9 @@ class Translator:
                 if self._deepseek_disabled:
                     break
                 try:
+                    self._log(
+                        f"&nbsp;&nbsp;⏳ Traduciendo lote {idx}/{len(lotes)} ({len(lote)} cadenas) con DeepSeek..."
+                    )
                     res = self._traducir_lote_con_division(lote)
                     guardadas = 0
                     for src, trad in res.items():
@@ -1818,17 +1939,40 @@ def asociar_fotos_facturas_por_ocr(
         ]
         for future in concurrent.futures.as_completed(futures):
             _check_cancel(cancel_event)
-            resultados.append(future.result())
+            res_foto = future.result()
+            resultados.append(res_foto)
             completadas += 1
             progress_fn(45 + int((completadas / total_fotos) * 35))
+
+            _media, frow, num_final, num_crudo, metodo, _ang = res_foto
+            fila_hum = frow + 1
+            num_crudo_html = html.escape(str(num_crudo)) if num_crudo is not None else ""
+            metodo_html = html.escape(str(metodo))
+            num_final_html = html.escape(str(num_final)) if num_final is not None else ""
+            if num_final and num_final in inv_por_num:
+                log_fn(
+                    f"&nbsp;&nbsp;📸 <b>[{completadas}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
+                    f"OCR detectó: <span style='color:#38bdf8;'><b>{num_crudo_html}</b></span> ({metodo_html}) ➔ "
+                    f"<span style='color:#4ade80;'><b>✅ Coincide con Factura N° {num_final_html}</b></span>"
+                )
+            elif num_crudo:
+                log_fn(
+                    f"&nbsp;&nbsp;📸 <b>[{completadas}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
+                    f"OCR leyó: <span style='color:#facc15;'><b>'{num_crudo_html}'</b></span> ➔ "
+                    f"<span style='color:#facc15;'>⚠️ No coincide con facturas del Excel → Pasa a Huérfanas</span>"
+                )
+            else:
+                log_fn(
+                    f"&nbsp;&nbsp;📸 <b>[{completadas}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
+                    f"<span style='color:#94a3b8;'>OCR sin número legible</span> ➔ "
+                    f"<span style='color:#facc15;'>⚠️ Guardada en Galería de Huérfanas</span>"
+                )
 
     # Orden determinista por fila/media independientemente del orden en que terminen los hilos.
     resultados.sort(key=lambda r: (r[1], r[0]))
 
-    for idx_ord, (media, frow, num_final, num_crudo, metodo, angulo) in enumerate(resultados, 1):
+    for media, frow, num_final, num_crudo, metodo, angulo in resultados:
         fila_hum = frow + 1
-        num_crudo_html = html.escape(str(num_crudo)) if num_crudo is not None else ""
-        metodo_html = html.escape(str(metodo))
         num_final_html = html.escape(str(num_final)) if num_final is not None else ""
 
         if num_final and num_final in inv_por_num:
@@ -1836,31 +1980,16 @@ def asociar_fotos_facturas_por_ocr(
             if num_final not in asignadas:
                 asignadas[num_final] = (media, frow, ang_ok)
                 ocr_hits += 1
-                log_fn(
-                    f"&nbsp;&nbsp;📸 <b>[{idx_ord}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
-                    f"OCR detectó: <span style='color:#38bdf8;'><b>{num_crudo_html}</b></span> ({metodo_html}) ➔ "
-                    f"<span style='color:#4ade80;'><b>✅ Asignada a Factura N° {num_final_html}</b></span>"
-                )
             else:
+                fila_prev = asignadas[num_final][1] + 1
                 log_fn(
-                    f"&nbsp;&nbsp;📸 <b>[{idx_ord}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
-                    f"OCR detectó: <b>{num_crudo_html}</b> ➔ "
-                    f"<span style='color:#facc15;'>⚠️ Duplicada (Factura {num_final_html} ya tenía foto) → Pasa a Huérfanas</span>"
+                    f"&nbsp;&nbsp;<span style='color:#facc15;'>⚠️ Factura N° <b>{num_final_html}</b> duplicada: "
+                    f"se conserva foto de Fila {fila_prev}; Fila {fila_hum} pasa a Huérfanas</span>"
                 )
                 huerfanas.append((media, frow, num_crudo, ang_ok))
         elif num_crudo:
-            log_fn(
-                f"&nbsp;&nbsp;📸 <b>[{idx_ord}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
-                f"OCR leyó: <span style='color:#facc15;'><b>'{num_crudo_html}'</b></span> ➔ "
-                f"<span style='color:#facc15;'>⚠️ No coincide con facturas del Excel → Pasa a Huérfanas</span>"
-            )
             huerfanas.append((media, frow, num_crudo, 0))
         else:
-            log_fn(
-                f"&nbsp;&nbsp;📸 <b>[{idx_ord}/{total_fotos}]</b> Fila Excel {fila_hum} │ "
-                f"<span style='color:#94a3b8;'>OCR sin número legible</span> ➔ "
-                f"<span style='color:#facc15;'>⚠️ Guardada en Galería de Huérfanas</span>"
-            )
             huerfanas.append((media, frow, None, 0))
 
     # Decisión 4: SOLO OCR. No se asigna ninguna foto por cercanía de fila.
@@ -2719,10 +2848,13 @@ def ejecutar_preprocesamiento(
 
         try:
             doc = pymupdf.open(pdf_path)
-            resultados_pdf: list[tuple[int, bytes, Optional[str], Optional[str], str]] = []
+            total_jpg_bytes = 0
+            pdf_asignadas = 0
+            pdf_huerfanas = 0
+            total_pags = 0
             try:
                 total_pags = len(doc)
-                log_fn(f"<br><b>🖼️ [FASE PDF 1/2] Procesando {total_pags} página(s) del PDF en lotes (.JPG ligeros + OCR)...</b>")
+                log_fn(f"<br><b>🖼️ [FASE PDF 1/2] Procesando {total_pags} página(s) del PDF en lotes (.JPG ligeros + OCR en vivo)...</b>")
                 batch_size = 8
                 completadas_pdf = 0
 
@@ -2743,6 +2875,7 @@ def ejecutar_preprocesamiento(
                         (idx, _renderizar_pagina_pdf_pil(doc[idx], dpi=150, max_width=1600))
                         for idx in range(inicio_lote, fin_lote)
                     ]
+                    lote_resultados: list[tuple[int, bytes, Optional[str], Optional[str], str]] = []
                     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
                         futures = [
                             executor.submit(_worker_ocr_pdf_pil, idx, img_pil)
@@ -2750,77 +2883,97 @@ def ejecutar_preprocesamiento(
                         ]
                         for future in concurrent.futures.as_completed(futures):
                             _check_cancel(cancel_event)
-                            resultados_pdf.append(future.result())
+                            res_pag = future.result()
+                            lote_resultados.append(res_pag)
                             completadas_pdf += 1
                             progress_fn(82 + int((completadas_pdf / max(1, total_pags)) * 10))
+
+                            i_pag, _jb, num_factura, num_crudo, metodo = res_pag
+                            candidatas_fac = facturas_por_numero.get(num_factura, []) if num_factura else []
+                            num_crudo_html = html.escape(str(num_crudo)) if num_crudo is not None else "Ilegible"
+                            metodo_html = html.escape(str(metodo))
+                            num_fac_html = html.escape(str(num_factura)) if num_factura else ""
+                            if len(candidatas_fac) == 1:
+                                log_fn(
+                                    f"&nbsp;&nbsp;📄 <b>[Foto PDF {i_pag + 1}/{total_pags}]</b> ({completadas_pdf}/{total_pags}) OCR detectó: "
+                                    f"<span style='color:#38bdf8;'><b>{num_crudo_html}</b></span> ({metodo_html}) ➔ "
+                                    f"<span style='color:#4ade80;'><b>✅ Coincide con Factura N° {num_fac_html}</b></span>"
+                                )
+                            elif len(candidatas_fac) > 1:
+                                log_fn(
+                                    f"&nbsp;&nbsp;📄 <b>[Foto PDF {i_pag + 1}/{total_pags}]</b> ({completadas_pdf}/{total_pags}) OCR detectó: "
+                                    f"<b>{num_fac_html}</b> ➔ "
+                                    f"<span style='color:#facc15;'>⚠️ Compartida por {len(candidatas_fac)} clientes → Pasa a Huérfanas</span>"
+                                )
+                            else:
+                                log_fn(
+                                    f"&nbsp;&nbsp;📄 <b>[Foto PDF {i_pag + 1}/{total_pags}]</b> ({completadas_pdf}/{total_pags}) OCR leyó: "
+                                    f"<span style='color:#facc15;'><b>{num_crudo_html}</b></span> ➔ "
+                                    f"<span style='color:#facc15;'>⚠️ Sin coincidencia → Enviada a Huérfanas</span>"
+                                )
                     del lote_imgs
+
+                    # Asignación determinista inmediata al concluir cada lote (y liberación de RAM).
+                    lote_resultados.sort(key=lambda x: x[0])
+                    for i, jpg_bytes, num_factura, num_crudo, _metodo in lote_resultados:
+                        _check_cancel(cancel_event)
+                        total_jpg_bytes += len(jpg_bytes)
+                        candidatas_fac = facturas_por_numero.get(num_factura, []) if num_factura else []
+                        num_fac_html = html.escape(str(num_factura)) if num_factura else ""
+
+                        if len(candidatas_fac) > 1:
+                            ruta_h = img_packer.guardar_bytes(
+                                jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
+                                es_huerfana=True,
+                            )
+                            if ruta_h:
+                                huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
+                                pdf_huerfanas += 1
+                            warnings.append({
+                                "fila": i + 1,
+                                "mensaje": (
+                                    f"Página PDF {i + 1}: factura {num_factura} existe en {len(candidatas_fac)} clientes "
+                                    f"distintos; enviada a huérfanas para evitar cruce."
+                                ),
+                            })
+                        elif len(candidatas_fac) == 1:
+                            fac_target = candidatas_fac[0]
+                            if not fac_target["foto_factura_url"]:
+                                cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
+                                ruta_pdf = img_packer.guardar_bytes(jpg_bytes, f"PDF_INV_{num_factura}", cli_cod, num_factura, ".jpg")
+                                fac_target["foto_factura_url"] = ruta_pdf
+                                pdf_asignadas += 1
+                            else:
+                                ruta_h = img_packer.guardar_bytes(
+                                    jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
+                                    es_huerfana=True,
+                                )
+                                if ruta_h:
+                                    huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
+                                    pdf_huerfanas += 1
+                                log_fn(
+                                    f"&nbsp;&nbsp;<span style='color:#facc15;'>⚠️ Factura N° <b>{num_fac_html}</b> ya tenía foto; "
+                                    f"Foto PDF {i + 1} enviada a Huérfanas</span>"
+                                )
+                        else:
+                            ruta_h = img_packer.guardar_bytes(
+                                jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
+                                es_huerfana=True,
+                            )
+                            if ruta_h:
+                                huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo, "fila_excel": i + 1})
+                                pdf_huerfanas += 1
+                    del lote_resultados
             finally:
                 doc.close()
 
-            resultados_pdf.sort(key=lambda x: x[0])
-            peso_prom_kb = (sum(len(b) for _, b, _, _, _ in resultados_pdf) / max(1, len(resultados_pdf))) / 1024
-            log_fn(f"&nbsp;&nbsp;✅ {len(resultados_pdf)} fotos .JPG generadas (Peso promedio: <b>{peso_prom_kb:.0f} KB</b> por foto).")
-            log_fn(f"<b>🔍 [FASE PDF 2/2] Asignando {len(resultados_pdf)} página(s) por orden de página...</b>")
-
-            for i, jpg_bytes, num_factura, num_crudo, metodo in resultados_pdf:
-                _check_cancel(cancel_event)
-                candidatas_fac = facturas_por_numero.get(num_factura, []) if num_factura else []
-                num_crudo_html = html.escape(str(num_crudo)) if num_crudo is not None else "Ilegible"
-                metodo_html = html.escape(str(metodo))
-                num_fac_html = html.escape(str(num_factura)) if num_factura else ""
-
-                if len(candidatas_fac) > 1:
-                    ruta_h = img_packer.guardar_bytes(
-                        jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
-                        es_huerfana=True,
-                    )
-                    if ruta_h:
-                        huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
-                    warnings.append({
-                        "fila": i + 1,
-                        "mensaje": (
-                            f"Página PDF {i + 1}: factura {num_factura} existe en {len(candidatas_fac)} clientes "
-                            f"distintos; enviada a huérfanas para evitar cruce."
-                        ),
-                    })
-                    log_fn(
-                        f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: <b>{num_fac_html}</b> ➔ "
-                        f"<span style='color:#facc15;'>⚠️ Factura compartida por {len(candidatas_fac)} clientes → Enviada a Huérfanas</span>"
-                    )
-                elif len(candidatas_fac) == 1:
-                    fac_target = candidatas_fac[0]
-                    if not fac_target["foto_factura_url"]:
-                        cli_cod = fac_target["cliente"]["codigo"] or "DESCONOCIDO"
-                        ruta_pdf = img_packer.guardar_bytes(jpg_bytes, f"PDF_INV_{num_factura}", cli_cod, num_factura, ".jpg")
-                        fac_target["foto_factura_url"] = ruta_pdf
-                        log_fn(
-                            f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: "
-                            f"<span style='color:#38bdf8;'><b>{num_crudo_html}</b></span> ({metodo_html}) ➔ "
-                            f"<span style='color:#4ade80;'><b>✅ Asignada a Factura N° {num_fac_html}</b></span>"
-                        )
-                    else:
-                        ruta_h = img_packer.guardar_bytes(
-                            jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
-                            es_huerfana=True,
-                        )
-                        if ruta_h:
-                            huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo or num_factura, "fila_excel": i + 1})
-                        log_fn(
-                            f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR detectó: <b>{num_fac_html}</b> ➔ "
-                            f"<span style='color:#facc15;'>⚠️ Factura ya tenía foto → Enviada a Huérfanas</span>"
-                        )
-                else:
-                    ruta_h = img_packer.guardar_bytes(
-                        jpg_bytes, f"PDF_HUERFANA_PAG_{i + 1}", "_huerfanas", contenedor_num, ".jpg",
-                        es_huerfana=True,
-                    )
-                    if ruta_h:
-                        huerfanas_lista.append({"ruta_foto": ruta_h, "numero_ocr": num_crudo, "fila_excel": i + 1})
-                    log_fn(
-                        f"&nbsp;&nbsp;📄 <b>[Foto PDF {i + 1}/{total_pags}]</b> OCR leyó: "
-                        f"<span style='color:#facc15;'><b>{num_crudo_html}</b></span> ➔ "
-                        f"<span style='color:#facc15;'>⚠️ Sin coincidencia → Enviada a Huérfanas</span>"
-                    )
+            peso_prom_kb = (total_jpg_bytes / max(1, total_pags)) / 1024
+            log_fn(
+                f"&nbsp;&nbsp;✅ {total_pags} página(s) .JPG procesadas "
+                f"(Peso promedio: <b>{peso_prom_kb:.0f} KB</b> por foto) │ "
+                f"<span style='color:#4ade80;'>{pdf_asignadas} asignada(s)</span> │ "
+                f"<span style='color:#facc15;'>{pdf_huerfanas} huérfana(s)</span>."
+            )
 
             # 3B: RESCATE ESTRICTO EN EXCEL PARA FACTURAS SIN FOTO TRAS EL PDF
             facturas_sin_foto = [
@@ -3136,11 +3289,29 @@ if _HAS_PYSIDE6:
             self.chk_ocr_excel.setChecked(True)
             form_arch.addRow("", self.chk_ocr_excel)
 
+            self._ultima_api_key_guardada = ""
             self.input_deepseek_key = QLineEdit()
             self.input_deepseek_key.setEchoMode(QLineEdit.Password)
+            self.input_deepseek_key.setStyleSheet("QLineEdit { lineedit-password-character: 42; }")
             self.input_deepseek_key.setPlaceholderText(
-                "Opcional; si está vacío se usa la variable DEEPSEEK_API_KEY"
+                "Pega tu DeepSeek API Key (se guarda automáticamente en .env)"
             )
+            api_key_inicial = (os.getenv(DEEPSEEK_API_KEY_ENV) or "").strip()
+            if (
+                api_key_inicial
+                and api_key_inicial != _DEEPSEEK_PLACEHOLDER
+                and set(api_key_inicial) != {"*"}
+            ):
+                self.input_deepseek_key.setText(api_key_inicial)
+                self._ultima_api_key_guardada = api_key_inicial
+
+            self._timer_guardar_api_key = QTimer(self)
+            self._timer_guardar_api_key.setSingleShot(True)
+            self._timer_guardar_api_key.setInterval(400)
+            self._timer_guardar_api_key.timeout.connect(self._guardar_api_key_auto)
+            self.input_deepseek_key.textEdited.connect(self._programar_guardado_api_key)
+            self.input_deepseek_key.editingFinished.connect(self._guardar_api_key_auto)
+
             form_arch.addRow("DeepSeek API Key:", self.input_deepseek_key)
             layout.addWidget(grp_archivos)
 
@@ -3152,8 +3323,17 @@ if _HAS_PYSIDE6:
             self.chk_subir_auto.toggled.connect(self.toggle_campos_servidor)
             form_srv.addRow("", self.chk_subir_auto)
 
-            self.input_url = QLineEdit(os.getenv("WMS_SERVER_URL", ""))
-            self.input_url.setPlaceholderText("Ej: https://dafang.felgve.com")
+            url_inicial = (os.getenv(WMS_SERVER_URL_ENV) or "").strip().rstrip("/")
+            self._ultima_url_guardada = url_inicial
+            self.input_url = QLineEdit(url_inicial)
+            self.input_url.setPlaceholderText("Ej: https://dafang.felgve.com (se guarda automáticamente en .env)")
+            self._timer_guardar_url = QTimer(self)
+            self._timer_guardar_url.setSingleShot(True)
+            self._timer_guardar_url.setInterval(500)
+            self._timer_guardar_url.timeout.connect(self._guardar_url_auto)
+            self.input_url.textEdited.connect(self._programar_guardado_url)
+            self.input_url.editingFinished.connect(self._guardar_url_auto)
+
             self.input_user = QLineEdit(os.getenv("WMS_USERNAME", ""))
             self.input_user.setPlaceholderText("Usuario autorizado")
             self.input_pass = QLineEdit()
@@ -3196,12 +3376,68 @@ if _HAS_PYSIDE6:
             else:
                 self.agregar_log(f"<span style='color:#4ade80;'>✅ Motor Tesseract OCR listo en: {html.escape(str(_TESSERACT_BIN))}</span>")
 
-            if os.getenv(DEEPSEEK_API_KEY_ENV):
+            if self._ultima_api_key_guardada:
+                self.agregar_log("<span style='color:#38bdf8;'>✅ DeepSeek API key cargada (oculta como ****).</span>")
+            elif os.getenv(DEEPSEEK_API_KEY_ENV):
                 self.agregar_log("<span style='color:#38bdf8;'>✅ DeepSeek API key detectada en el entorno.</span>")
             else:
                 self.agregar_log(
                     "<span style='color:#facc15;'>ℹ️ DeepSeek API key no detectada. "
-                    "Puedes escribirla arriba o definir DEEPSEEK_API_KEY.</span>"
+                    "Puedes pegarla arriba para guardarla automáticamente en .env.</span>"
+                )
+            if self._ultima_url_guardada:
+                self.agregar_log(
+                    f"<span style='color:#38bdf8;'>🌐 URL del backend cargada desde .env: "
+                    f"{html.escape(self._ultima_url_guardada)}</span>"
+                )
+
+        def _programar_guardado_api_key(self, texto: str):
+            limpia = (texto or "").strip()
+            if len(limpia) >= 10 and limpia != self._ultima_api_key_guardada:
+                self._timer_guardar_api_key.start()
+            else:
+                self._timer_guardar_api_key.stop()
+
+        def _guardar_api_key_auto(self, *, forzar: bool = False):
+            self._timer_guardar_api_key.stop()
+            key = self.input_deepseek_key.text().strip()
+            if not key or key == self._ultima_api_key_guardada:
+                return
+            if not forzar and len(key) < 10:
+                return
+            try:
+                if guardar_deepseek_api_key_en_env(key, ENV_FILE_PATH):
+                    self._ultima_api_key_guardada = key
+                    self.agregar_log(
+                        "<span style='color:#38bdf8;'>💾 DeepSeek API key guardada automáticamente en .env</span>"
+                    )
+            except OSError as e:
+                self.agregar_log(
+                    f"<span style='color:#facc15;'>⚠️ No se pudo guardar .env: {html.escape(str(e))}</span>"
+                )
+
+        def _programar_guardado_url(self, texto: str):
+            limpia = (texto or "").strip().rstrip("/")
+            if limpia and limpia != self._ultima_url_guardada:
+                self._timer_guardar_url.start()
+            else:
+                self._timer_guardar_url.stop()
+
+        def _guardar_url_auto(self):
+            self._timer_guardar_url.stop()
+            url = self.input_url.text().strip().rstrip("/")
+            if not url or url == self._ultima_url_guardada:
+                return
+            try:
+                if guardar_server_url_en_env(url, ENV_FILE_PATH):
+                    self._ultima_url_guardada = url
+                    self.agregar_log(
+                        f"<span style='color:#38bdf8;'>💾 URL del backend guardada automáticamente en .env: "
+                        f"{html.escape(url)}</span>"
+                    )
+            except OSError as e:
+                self.agregar_log(
+                    f"<span style='color:#facc15;'>⚠️ No se pudo guardar URL en .env: {html.escape(str(e))}</span>"
                 )
 
         def toggle_campos_servidor(self, activo: bool):
@@ -3239,6 +3475,9 @@ if _HAS_PYSIDE6:
             if not contenedor or not excel_path:
                 QMessageBox.warning(self, "Datos incompletos", "Por favor ingresa el N° de Contenedor y selecciona el Excel.")
                 return
+
+            self._guardar_api_key_auto(forzar=True)
+            self._guardar_url_auto()
 
             subir_srv = self.chk_subir_auto.isChecked()
             srv_url = self.input_url.text().strip()

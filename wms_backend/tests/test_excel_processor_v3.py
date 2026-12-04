@@ -157,6 +157,7 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
     def test_04_env_example_sin_api_key_real(self):
         env_example = (PROCESADOR_DIR / ".env.example").read_text(encoding="utf-8")
         self.assertIn("DEEPSEEK_API_KEY=", env_example)
+        self.assertIn("WMS_SERVER_URL=", env_example)
         self.assertNotIn("sk-a934826957b84a9abbce1eb4fa432c2d", env_example)
 
     def test_05_07_09_ocr_pdf_sin_corte_prematuro_sin_rotar_ruido_y_10_digitos(self):
@@ -247,10 +248,15 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                 time.sleep(0.03)
             return media, frow, "5555", "5555", "EXACTO (Rotada 180°)", 180
 
+        logs_excel = []
         with patch.object(v3, "_procesar_una_foto", side_effect=fake_proc):
             asignadas, huerfanas = v3.asociar_fotos_facturas_por_ocr(
-                cierres, fotos, packer, lambda _m: None, lambda _p: None
+                cierres, fotos, packer, logs_excel.append, lambda _p: None
             )
+        texto_logs = "\n".join(logs_excel)
+        self.assertIn("📸 <b>[1/2]</b>", texto_logs)
+        self.assertIn("📸 <b>[2/2]</b>", texto_logs)
+        self.assertIn("duplicada", texto_logs)
         self.assertEqual(asignadas["5555"], ("xl/media/image1.jpg", 2, 180))
         self.assertEqual(len(huerfanas), 1)
         self.assertEqual(huerfanas[0][0], "xl/media/image2.jpg")
@@ -279,12 +285,16 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
             doc.save(pdf_path)
             doc.close()
 
+            logs_pdf = []
             with patch.object(v3, "leer_numero_ocr_pdf_con_angulo", return_value=("77777", "77777", "EXACTO", 0)):
                 res = v3.ejecutar_preprocesamiento(
                     excel_path=xlsx_path, contenedor_manual="C261",
                     procesar_fotos_comprobantes=False, pdf_path=pdf_path,
-                    output_zip_path=out_zip, log_fn=lambda _m: None, progress_fn=lambda _p: None,
+                    output_zip_path=out_zip, log_fn=logs_pdf.append, progress_fn=lambda _p: None,
                 )
+            texto_logs_pdf = "\n".join(logs_pdf)
+            self.assertIn("📄 <b>[Foto PDF 1/1]</b>", texto_logs_pdf)
+            self.assertIn("Compartida por 2 clientes", texto_logs_pdf)
 
             zip_final = res["zip_path"]
             self.assertTrue(zip_final.endswith(".zip"))
@@ -529,6 +539,111 @@ class TestExcelProcessorLocalV3(unittest.TestCase):
                     log_fn=lambda _m: None, progress_fn=lambda _p: None,
                     cancel_event=ev,
                 )
+
+    def test_18_guardar_deepseek_api_key_en_env(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, ".env")
+            with patch.dict(os.environ, {}, clear=False):
+                # Creación atómica desde cero
+                ok = v3.guardar_deepseek_api_key_en_env("  sk-primera-clave-123456789  ", env_path)
+                self.assertTrue(ok)
+                self.assertTrue(os.path.isfile(env_path))
+                self.assertFalse(os.path.exists(f"{env_path}.tmp"))
+                self.assertEqual(os.environ.get("DEEPSEEK_API_KEY"), "sk-primera-clave-123456789")
+                if os.name == "posix":
+                    self.assertEqual(os.stat(env_path).st_mode & 0o777, 0o600)
+
+                # Actualización preservando comentarios y otras variables
+                with open(env_path, "w", encoding="utf-8") as f:
+                    f.write("# Comentario\nOTRA_VAR=valor1\nexport DEEPSEEK_API_KEY=vieja\nDEEPSEEK_MODEL=deepseek-chat\n")
+                ok2 = v3.guardar_deepseek_api_key_en_env("sk-segunda-clave-987654321", env_path)
+                self.assertTrue(ok2)
+                contenido = Path(env_path).read_text(encoding="utf-8")
+                self.assertIn("# Comentario\n", contenido)
+                self.assertIn("OTRA_VAR=valor1\n", contenido)
+                self.assertIn("DEEPSEEK_API_KEY=sk-segunda-clave-987654321\n", contenido)
+                self.assertIn("DEEPSEEK_MODEL=deepseek-chat\n", contenido)
+                self.assertEqual(os.environ.get("DEEPSEEK_API_KEY"), "sk-segunda-clave-987654321")
+
+                # Rechaza vacíos, saltos de línea, asteriscos o placeholder
+                for invalida in ("", "   ", "sk-a\nb", "********", v3._DEEPSEEK_PLACEHOLDER):
+                    self.assertFalse(v3.guardar_deepseek_api_key_en_env(invalida, env_path))
+
+                # Persistencia de WMS_SERVER_URL preservando DEEPSEEK_API_KEY y normalizando '/' final
+                self.assertTrue(v3.guardar_server_url_en_env("  https://dafang.felgve.com/  ", env_path))
+                contenido_con_url = Path(env_path).read_text(encoding="utf-8")
+                self.assertIn("DEEPSEEK_API_KEY=sk-segunda-clave-987654321\n", contenido_con_url)
+                self.assertIn("WMS_SERVER_URL=https://dafang.felgve.com\n", contenido_con_url)
+                self.assertEqual(os.environ.get("WMS_SERVER_URL"), "https://dafang.felgve.com")
+                for url_invalida in ("", "dafang.felgve.com", "ftp://algo.com", "https://mal.com\nX=1"):
+                    self.assertFalse(v3.guardar_server_url_en_env(url_invalida, env_path))
+
+    def test_19_cargar_env_local_parser_puro(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, ".env")
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write("# Config\nDEEPSEEK_API_KEY=\"sk-cargada-puro-12345\"\nexport EXTRA_KEY='hola mundo'\n")
+            with (
+                patch.object(v3, "load_dotenv", None),
+                patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("DEEPSEEK_API_KEY", None)
+                os.environ.pop("EXTRA_KEY", None)
+                v3._cargar_env_local(env_path)
+                self.assertEqual(os.environ.get("DEEPSEEK_API_KEY"), "sk-cargada-puro-12345")
+                self.assertEqual(os.environ.get("EXTRA_KEY"), "hola mundo")
+
+    @unittest.skipUnless(v3._HAS_PYSIDE6, "PySide6 no disponible")
+    def test_20_gui_api_key_autoguardado_y_mascara(self):
+        from PySide6.QtWidgets import QApplication, QLineEdit
+
+        if not os.environ.get("QT_QPA_PLATFORM") and not os.environ.get("DISPLAY"):
+            os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = os.path.join(tmpdir, ".env")
+            with (
+                patch.object(v3, "ENV_FILE_PATH", env_path),
+                patch.dict(
+                    os.environ,
+                    {
+                        "DEEPSEEK_API_KEY": "sk-inicial-secreta-123456",
+                        "WMS_SERVER_URL": "https://inicial.dafang.com/",
+                    },
+                    clear=False,
+                ),
+            ):
+                ventana = v3.VentanaProcesadorLocal()
+                self.addCleanup(ventana.close)
+
+                # Precarga oculta con **** sin exponer la clave en logs y URL precargada sin barra final
+                self.assertEqual(ventana.input_deepseek_key.echoMode(), QLineEdit.Password)
+                self.assertIn("lineedit-password-character: 42", ventana.input_deepseek_key.styleSheet())
+                self.assertEqual(ventana.input_deepseek_key.text(), "sk-inicial-secreta-123456")
+                self.assertEqual(ventana.input_url.text(), "https://inicial.dafang.com")
+                self.assertNotIn("sk-inicial-secreta-123456", ventana.txt_log.toPlainText())
+
+                # Pegar/editar nueva clave y URL guarda automáticamente en .env y las mantiene en la GUI
+                nueva_key = "sk-nueva-pegada-987654321"
+                ventana.input_deepseek_key.setText(nueva_key)
+                ventana.input_deepseek_key.textEdited.emit(nueva_key)
+                ventana.input_deepseek_key.editingFinished.emit()
+
+                nueva_url = "https://nuevo-backend.felgve.com/"
+                ventana.input_url.setText(nueva_url)
+                ventana.input_url.textEdited.emit(nueva_url)
+                ventana.input_url.editingFinished.emit()
+
+                self.assertTrue(os.path.isfile(env_path))
+                contenido_env = Path(env_path).read_text(encoding="utf-8")
+                self.assertIn(f"DEEPSEEK_API_KEY={nueva_key}", contenido_env)
+                self.assertIn("WMS_SERVER_URL=https://nuevo-backend.felgve.com", contenido_env)
+                self.assertEqual(ventana.input_deepseek_key.text(), nueva_key)
+                self.assertEqual(ventana.input_deepseek_key.echoMode(), QLineEdit.Password)
+                self.assertIn("guardada automáticamente en .env", ventana.txt_log.toPlainText())
+                self.assertNotIn(nueva_key, ventana.txt_log.toPlainText())
 
 
 if __name__ == "__main__":
