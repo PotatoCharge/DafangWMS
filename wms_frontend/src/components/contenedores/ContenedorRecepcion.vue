@@ -14,6 +14,7 @@ import AppButton from '../ui/AppButton.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
 import TarjetaFactura from '../facturas/TarjetaFactura.vue'
+import RecibirFacturaModal from '../facturas/RecibirFacturaModal.vue'
 
 const props = defineProps({
   contenedorDetalle: { type: Object, required: true },
@@ -34,6 +35,8 @@ const facturasExpandidas = ref([])
 const estadosBoton = ref({})
 const timersBoton = {}
 const procesandoAccion = ref(false)
+const modalRecibirAbierto = ref(false)
+const facturaARecibir = ref(null)
 const targetEdicion = ref({ facturaId: null, itemId: null })
 const cantidadesDraft = reactive({})
 
@@ -212,6 +215,16 @@ async function marcarContenedorRecibidoAhora() {
   } finally {
     procesandoAccion.value = false
   }
+}
+
+function abrirModalRecibir(fac) {
+  if (!puedeRecibirMasivo.value || !fac) return
+  if (contenedorEnTransito.value) {
+    toastWarning("Debes marcar primero el contenedor como 'Recibida'.")
+    return
+  }
+  facturaARecibir.value = fac
+  modalRecibirAbierto.value = true
 }
 
 async function recibirMasivo(facturaIds) {
@@ -541,14 +554,18 @@ async function guardarRecepcionItem(item) {
 
                 <template v-if="!contenedorEnTransito && fac.estado_llegada !== 'En Tránsito'">
                   <AppButton
-                    v-if="puedeRecibirMasivo && ['Por Confirmar', 'Llegada Parcial', 'No Recibido'].includes(fac.estado_llegada)"
+                    v-if="
+                      puedeRecibirMasivo &&
+                      (['Por Confirmar', 'Llegada Parcial', 'Incompleta', 'No Recibido'].includes(fac.estado_llegada) ||
+                        (Number(fac.cantidad_recibida) || 0) < (Number(fac.cantidad_esperada) || 0))
+                    "
                     variant="success-soft"
                     size="xs"
                     icon="check"
-                    :loading="procesandoAccion"
-                    @click="recibirMasivo([fac.id])"
+                    :disabled="procesandoAccion"
+                    @click="abrirModalRecibir(fac)"
                   >
-                    Recibir 100%
+                    Recibir
                   </AppButton>
                   <AppButton
                     v-if="puedeContar && ['Por Confirmar', 'Llegada Parcial'].includes(fac.estado_llegada) && (fac.cantidad_despachada || 0) === 0"
@@ -778,5 +795,12 @@ async function guardarRecepcionItem(item) {
         </div>
       </section>
     </div>
+
+    <RecibirFacturaModal
+      v-if="puedeRecibirMasivo"
+      v-model="modalRecibirAbierto"
+      :factura="facturaARecibir"
+      @recibida="emit('recargar')"
+    />
   </div>
 </template>

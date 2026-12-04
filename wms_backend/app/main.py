@@ -260,7 +260,7 @@ app.include_router(
     dependencies=[
         Depends(
             requerir_permiso(
-                "mod_facturas", "mod_contenedores", "mod_inventario", "mod_despachos"
+                "mod_facturas", "mod_faltantes", "mod_contenedores", "mod_inventario", "mod_despachos"
             )
         )
     ],

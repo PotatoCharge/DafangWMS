@@ -6,6 +6,11 @@ export const facturasService = {
     return data
   },
 
+  async resumenFaltantes(params = {}) {
+    const { data } = await api.get('/api/inventario/facturas/faltantes/resumen', { params })
+    return data
+  },
+
   async obtenerOpciones() {
     const { data } = await api.get('/api/inventario/facturas/opciones')
     return data
@@ -93,6 +98,13 @@ export const facturasService = {
   async recibirItem(itemId, cantidadRecibida) {
     const { data } = await api.put(`/api/inventario/item/${itemId}/recibir`, {
       cantidad_recibida: cantidadRecibida,
+    })
+    return data
+  },
+
+  async recibirFactura(facturaId, cantidadARecibir) {
+    const { data } = await api.put(`/api/inventario/factura/${facturaId}/recibir`, {
+      cantidad_a_recibir: cantidadARecibir,
     })
     return data
   },

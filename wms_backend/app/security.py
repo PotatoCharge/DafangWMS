@@ -32,6 +32,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=Fals
 # Plantilla base de permisos
 PERMISOS_BASE = {
     "mod_facturas": True,
+    "mod_faltantes": False,
     "mod_inventario": False,
     "mod_clientes": False,
     "mod_contenedores": False,
@@ -49,6 +50,7 @@ PERMISOS_BASE = {
 TIPOS_ROL_VALIDOS = frozenset({"admin", "visor", "cliente"})
 PERMISOS_CLIENTE_PERMITIDOS = frozenset({
     "mod_facturas",
+    "mod_faltantes",
     "mod_legacy",
     "ver_foto_factura",
     "ver_foto_item",

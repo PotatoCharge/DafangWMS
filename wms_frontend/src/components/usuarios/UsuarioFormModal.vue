@@ -22,6 +22,7 @@ const { toastWarning } = useToast()
 
 const PERMISOS_CLIENTE_KEYS = [
   'mod_facturas',
+  'mod_faltantes',
   'mod_legacy',
   'ver_foto_factura',
   'ver_foto_item',

@@ -55,6 +55,7 @@ const STATUS_MAP = {
   'En Espera': NEUTRAL_STYLE,
   'Por Confirmar': INFO_STYLE,
   'Llegada Parcial': ORANGE_STYLE,
+  Incompleta: ORANGE_STYLE,
   'En Almacén': SUCCESS_STYLE,
   Recibida: SUCCESS_STYLE,
   'Recibido Completo': SUCCESS_STYLE,

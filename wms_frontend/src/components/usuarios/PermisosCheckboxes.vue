@@ -29,6 +29,7 @@ function aplicar(tipo) {
 
 const MODULOS_CHECKS = [
   { key: 'mod_facturas', label: 'Facturas', siempre: true },
+  { key: 'mod_faltantes', label: 'Faltantes (Incompletas / No recibidas)', siempre: true },
   { key: 'mod_contenedores', label: 'Contenedores', siempre: false },
   { key: 'mod_inventario', label: 'Recepción y conteo (Contenedores)', siempre: false },
   { key: 'mod_clientes', label: 'Clientes', siempre: false },

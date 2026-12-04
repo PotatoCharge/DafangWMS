@@ -20,6 +20,7 @@ from app.models import (
     ItemFactura,
     PagoFactura,
     PaqueteImportado,
+    utcnow,
 )
 from app.rutas_seguras import (
     EXTENSIONES_IMAGEN_PERMITIDAS,
@@ -646,7 +647,11 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
     try:
         contenedor_db = db.query(Contenedor).filter(Contenedor.numero_interno == num_contenedor).first()
         if not contenedor_db:
-            contenedor_db = Contenedor(numero_interno=num_contenedor)
+            contenedor_db = Contenedor(
+                numero_interno=num_contenedor,
+                estado="Recibida",
+                fecha_llegada_fisica=utcnow(),
+            )
             db.add(contenedor_db)
             db.flush()
 
@@ -680,15 +685,16 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
 
         from app.routes.pagos import _a_decimal
 
-        estado_inicial = "Por Confirmar" if contenedor_db.estado == "Recibida" else "En Tránsito"
+        total_esperadas = sum(safe_int(it.get("cantidad")) for it in items_lista)
         factura_db = FacturaInventario(
             cliente_id=cliente_db.id,
             contenedor_id=contenedor_db.id,
             numero_factura=num_factura,
             monto_mercancia=_a_decimal(safe_float(factura_info.get("monto"))),
             cbm_total=round(safe_float(factura_info.get("cbm")), 4),
-            cantidad_esperada=sum(safe_int(it.get("cantidad")) for it in items_lista),
-            estado_llegada=estado_inicial,
+            cantidad_esperada=total_esperadas,
+            cantidad_recibida=total_esperadas,
+            estado_llegada="Recibida",
         )
         db.add(factura_db)
         db.flush()
@@ -723,6 +729,7 @@ async def crear_factura_manual(request: Request, db: Session = Depends(get_db)):
                 descripcion_original="Ingreso Manual",
                 descripcion_traducida=str(item.get("descripcion") or ""),
                 cantidad=cant_item,
+                cantidad_recibida=cant_item,
                 medidas_caja=str(item.get("medidas") or ""),
                 cbm_caja=safe_float(item.get("cbm")),
                 peso_unitario=round(pu_item, 2),

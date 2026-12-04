@@ -5,6 +5,7 @@ import AppShell from '../layouts/AppShell.vue'
 
 const LoginView = () => import('../views/LoginView.vue')
 const FacturasView = () => import('../views/FacturasView.vue')
+const FaltantesView = () => import('../views/FaltantesView.vue')
 const ClientesView = () => import('../views/ClientesView.vue')
 const ContenedoresView = () => import('../views/ContenedoresView.vue')
 const DespachosView = () => import('../views/DespachosView.vue')
@@ -46,6 +47,16 @@ const router = createRouter({
           name: 'facturas',
           component: FacturasView,
           meta: { requiresAuth: true, permiso: 'mod_facturas', title: 'Facturas' },
+        },
+        {
+          path: 'faltantes',
+          name: 'faltantes',
+          component: FaltantesView,
+          meta: {
+            requiresAuth: true,
+            permiso: 'mod_faltantes',
+            title: 'Faltantes',
+          },
         },
         {
           path: 'inventario',

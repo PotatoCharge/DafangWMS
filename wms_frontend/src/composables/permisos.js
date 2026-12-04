@@ -1,5 +1,6 @@
 export const crearPermisosDefault = () => ({
   mod_facturas: true,
+  mod_faltantes: false,
   mod_inventario: false,
   mod_clientes: false,
   mod_contenedores: false,
@@ -16,6 +17,7 @@ export const crearPermisosDefault = () => ({
 
 export const NOMBRES_PERMISOS = {
   mod_facturas: '🧾 Facturas',
+  mod_faltantes: '⚠️ Faltantes',
   mod_inventario: '📦 Recepción / Conteo',
   mod_clientes: '👥 Clientes',
   mod_contenedores: '🚢 Contenedores',
@@ -42,6 +44,7 @@ export const permisosPlantilla = (tipo) => {
     return {
       ...crearPermisosDefault(),
       mod_facturas: true,
+      mod_faltantes: true,
       mod_inventario: true,
       mod_contenedores: true,
       mod_despachos: true,

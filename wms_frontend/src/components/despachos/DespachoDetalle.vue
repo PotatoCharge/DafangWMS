@@ -16,6 +16,7 @@ import AppButton from '../ui/AppButton.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import BaseModal from '../ui/BaseModal.vue'
 import TarjetaFactura from '../facturas/TarjetaFactura.vue'
+import RecibirFacturaModal from '../facturas/RecibirFacturaModal.vue'
 
 const props = defineProps({
   codigo: { type: String, required: true },
@@ -64,7 +65,8 @@ const buscandoFacturas = ref(false)
 const resultadosBusqueda = ref([])
 const facturaSeleccionada = ref(null)
 const agregandoFactura = ref(false)
-const recibiendoDesdeDespacho = ref(false)
+const modalRecibirAbierto = ref(false)
+const facturaARecibir = ref(null)
 let seqBusqueda = 0
 
 // Signature upload (iOS Safari safe)
@@ -328,76 +330,58 @@ watch(buscarDebounced, async (val) => {
   }
 })
 
-async function recibirFacturaDesdeDespacho(fac) {
-  if (!fac || recibiendoDesdeDespacho.value) return
+function abrirModalRecibir(fac) {
+  if (!fac) return
   if (esFacturaEnTransito(fac)) {
     toastWarning(`El contenedor ${fac.contenedor || ''} figura "En Tránsito". Márcalo primero como Recibida.`)
     return
   }
+  facturaARecibir.value = fac
+  modalRecibirAbierto.value = true
+}
 
-  const esParcial =
-    fac.estado_llegada === 'Llegada Parcial' ||
-    ((Number(fac.cantidad_recibida) || 0) > 0 &&
-      (Number(fac.cantidad_recibida) || 0) < (Number(fac.cantidad_esperada) || 0))
-
-  const ok = await confirm({
-    titulo: `Recibir factura ${fac.numero_factura}`,
-    mensaje: esParcial
-      ? `Esta factura tiene recepción parcial. Si continúas, se completará al 100% (${fac.cantidad_esperada} cajas).`
-      : `¿Confirmas recepción física de las ${fac.cantidad_esperada} cajas de la factura ${fac.numero_factura}?`,
-    confirmarTexto: 'Recibir cajas',
-    variante: esParcial ? 'warning' : 'primary',
-  })
-  if (!ok) return
+async function alRecibirFacturaModal(res) {
+  const fac = facturaARecibir.value
+  if (!fac) return
 
   const habiaUno = facturasDisponiblesBusqueda.value.length === 1
   const queryActual = buscarFacturaTexto.value.trim()
 
-  recibiendoDesdeDespacho.value = true
-  try {
-    await facturasService.recepcionMasiva([fac.id])
-    dataStore.invalidarFactura(fac.id)
-    dataStore.facturasLoaded = false
-
-    const estaEnViaje = (detalle.value?.detalles || []).some((d) => d.factura_id === fac.id)
-    if (estaEnViaje) {
-      await cargarDetalle({ limpiarBuscador: false })
-    }
-
-    const disp = Math.max(0, (Number(fac.cantidad_esperada) || 0) - (Number(fac.cantidad_despachada) || 0))
-    if (disp > 0) {
-      facturaSeleccionada.value = {
-        id: fac.id,
-        numero_factura: fac.numero_factura,
-        contenedor: fac.contenedor,
-        cliente: fac.cliente,
-        disponible: disp,
-        a_enviar: disp,
-      }
-    }
-
-    mostrarDropdown.value = false
-    if (habiaUno) {
-      buscarFacturaTexto.value = ''
-      resultadosBusqueda.value = []
-    } else if (queryActual) {
-      resultadosBusqueda.value = await dataStore.buscarFacturasParaDespacho(queryActual, 20)
-    }
-
-    toastSuccess(`Factura ${fac.numero_factura} recibida en inventario`)
-    emit('recargar')
-  } catch (err) {
-    toastCatch(err, 'No se pudo procesar la recepción en inventario.')
-  } finally {
-    recibiendoDesdeDespacho.value = false
+  const estaEnViaje = (detalle.value?.detalles || []).some((d) => d.factura_id === fac.id)
+  if (estaEnViaje) {
+    await cargarDetalle({ limpiarBuscador: false })
   }
+
+  const recibidaActualizada = Number(res?.cantidad_recibida ?? fac.cantidad_recibida) || 0
+  const despachadaActualizada = Number(res?.cantidad_despachada ?? fac.cantidad_despachada) || 0
+  const disp = Math.max(0, recibidaActualizada - despachadaActualizada)
+  if (disp > 0) {
+    facturaSeleccionada.value = {
+      id: fac.id,
+      numero_factura: fac.numero_factura,
+      contenedor: fac.contenedor,
+      cliente: fac.cliente,
+      disponible: disp,
+      a_enviar: disp,
+    }
+  }
+
+  mostrarDropdown.value = false
+  if (habiaUno) {
+    buscarFacturaTexto.value = ''
+    resultadosBusqueda.value = []
+  } else if (queryActual) {
+    resultadosBusqueda.value = await dataStore.buscarFacturasParaDespacho(queryActual, 20)
+  }
+
+  emit('recargar')
 }
 
 function seleccionarFactura(fac) {
   const disp = disponibleFactura(fac)
   if (disp <= 0) {
     if (puedeRecibirFactura(fac)) {
-      recibirFacturaDesdeDespacho(fac)
+      abrirModalRecibir(fac)
       return
     }
     toastWarning('Esta factura no tiene cajas recibidas disponibles.')
@@ -812,14 +796,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                   v-if="puedeRecibirFactura(fac)"
                   variant="success"
                   size="xs"
-                  :loading="recibiendoDesdeDespacho"
-                  @click.stop="recibirFacturaDesdeDespacho(fac)"
+                  icon="check"
+                  @click.stop="abrirModalRecibir(fac)"
                 >
-                  {{
-                    disponibleFactura(fac) > 0
-                      ? `Recibir todo (${fac.cantidad_esperada})`
-                      : `Recibir (${fac.cantidad_esperada} cj)`
-                  }}
+                  Recibir
                 </AppButton>
               </div>
             </div>
@@ -1188,5 +1168,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
         <AppButton variant="primary" :loading="guardandoNota" @click="guardarNota">Guardar nota</AppButton>
       </template>
     </BaseModal>
+
+    <RecibirFacturaModal
+      v-model="modalRecibirAbierto"
+      :factura="facturaARecibir"
+      @recibida="alRecibirFacturaModal"
+    />
   </div>
 </template>

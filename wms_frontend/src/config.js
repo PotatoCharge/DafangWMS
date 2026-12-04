@@ -6,6 +6,7 @@ export const API_URL = envUrl ?? '';
 
 export const VISTAS = [
   'facturas',
+  'faltantes',
   'contenedores',
   'clientes',
   'despachos',

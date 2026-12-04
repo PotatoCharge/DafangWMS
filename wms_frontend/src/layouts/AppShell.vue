@@ -27,6 +27,16 @@ const MODULOS = computed(() => [
     mobilePriority: 1,
   },
   {
+    key: 'faltantes',
+    label: 'Faltantes',
+    shortLabel: 'Faltantes',
+    to: '/faltantes',
+    icon: 'alert',
+    permiso: 'mod_faltantes',
+    subtitle: 'Facturas incompletas, llegada parcial y no recibidas',
+    mobilePriority: 5,
+  },
+  {
     key: 'clientes',
     label: 'Clientes',
     shortLabel: 'Clientes',

@@ -4,7 +4,7 @@ import re
 import shutil
 from pathlib import Path
 from uuid import uuid4
-from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso
+from app.security import get_current_user, requerir_admin, obtener_permisos_usuario, requerir_permiso, tiene_permiso
 from app.models import Usuario
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy import and_, case, func, or_
@@ -70,6 +70,9 @@ class ItemRecepcionRequest(BaseModel):
 
 class RecepcionMasivaRequest(BaseModel):
     factura_ids: List[int]
+
+class FacturaRecepcionRequest(BaseModel):
+    cantidad_a_recibir: int
 
 ESTADOS_DISPONIBLES_DESPACHO = ("Recibida", "Despacho Parcial", "Llegada Parcial", "En Carga")
 
@@ -271,7 +274,42 @@ def _serializar_grupo_factura(
     }
 
 
-def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None, para_despacho=False):
+FALTANTES_FILTROS_VALIDOS = frozenset({"todos", "no_recibido", "incompleta", "por_confirmar"})
+
+
+def _condicion_no_recibido():
+    return FacturaInventario.estado_llegada == "No Recibido"
+
+
+def _condicion_incompleta():
+    esperada = func.coalesce(FacturaInventario.cantidad_esperada, 0)
+    recibida = func.coalesce(FacturaInventario.cantidad_recibida, 0)
+    return and_(
+        FacturaInventario.estado_llegada != "No Recibido",
+        or_(
+            FacturaInventario.estado_llegada.in_(("Llegada Parcial", "Incompleta")),
+            and_(
+                FacturaInventario.estado_llegada != "En Tránsito",
+                ~FacturaInventario.contenedor.has(Contenedor.estado == "En Tránsito"),
+                recibida > 0,
+                recibida < esperada,
+            ),
+        ),
+    )
+
+
+def _condicion_por_confirmar_recibido():
+    esperada = func.coalesce(FacturaInventario.cantidad_esperada, 0)
+    recibida = func.coalesce(FacturaInventario.cantidad_recibida, 0)
+    return and_(
+        FacturaInventario.estado_llegada == "Por Confirmar",
+        FacturaInventario.contenedor.has(Contenedor.estado == "Recibida"),
+        recibida == 0,
+        esperada > 0,
+    )
+
+
+def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, cliente=None, para_despacho=False, faltantes=None):
     patron = patron_like_sin_acentos(q)
     if patron:
         condiciones = [
@@ -340,6 +378,18 @@ def _aplicar_busqueda_facturas(query, q, estado, contenedor, solo_disponibles, c
                 falta_por_recibir,
             ),
         )
+    if faltantes and faltantes.strip():
+        modo_faltantes = faltantes.strip().lower()
+        if modo_faltantes not in FALTANTES_FILTROS_VALIDOS:
+            raise HTTPException(status_code=400, detail="Filtro de faltantes inválido.")
+        if modo_faltantes == "todos":
+            query = query.filter(or_(_condicion_no_recibido(), _condicion_incompleta()))
+        elif modo_faltantes == "no_recibido":
+            query = query.filter(_condicion_no_recibido())
+        elif modo_faltantes == "incompleta":
+            query = query.filter(_condicion_incompleta())
+        elif modo_faltantes == "por_confirmar":
+            query = query.filter(_condicion_por_confirmar_recibido())
     return query
 
 
@@ -354,16 +404,23 @@ def obtener_todas_las_facturas(
     para_despacho: bool = False,
     cliente: Optional[str] = None,
     agrupar: bool = False,
+    faltantes: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
+    if faltantes and faltantes.strip() and not tiene_permiso(current_user, "mod_faltantes"):
+        raise HTTPException(
+            status_code=403,
+            detail="No tienes permiso para consultar el módulo de Faltantes.",
+        )
+
     query = aplicar_filtro_tenant(
         db.query(FacturaInventario),
         current_user,
         join_model=FacturaInventario
     )
     query = _aplicar_busqueda_facturas(
-        query, q, estado, contenedor, solo_disponibles, cliente=cliente, para_despacho=para_despacho
+        query, q, estado, contenedor, solo_disponibles, cliente=cliente, para_despacho=para_despacho, faltantes=faltantes
     )
 
     limite = normalizar_limit(limit)
@@ -410,6 +467,7 @@ def obtener_todas_las_facturas(
             or (estado and estado.strip())
             or solo_disponibles
             or para_despacho
+            or (faltantes and faltantes.strip())
         )
 
         base_tenant_q = aplicar_filtro_tenant(
@@ -524,6 +582,67 @@ def opciones_facturas(
             for codigo, nombre in clientes
             if codigo
         ],
+    }
+
+
+@router.get("/facturas/faltantes/resumen", dependencies=[Depends(requerir_permiso("mod_faltantes"))])
+def resumen_faltantes(
+    q: Optional[str] = None,
+    contenedor: Optional[str] = None,
+    cliente: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Conteos globales y cajas faltantes por categoría de incidencia."""
+    query = aplicar_filtro_tenant(
+        db.query(FacturaInventario),
+        current_user,
+        join_model=FacturaInventario,
+    )
+    query = _aplicar_busqueda_facturas(
+        query,
+        q,
+        None,
+        contenedor,
+        False,
+        cliente=cliente,
+        para_despacho=False,
+        faltantes=None,
+    )
+
+    cond_no_rec = _condicion_no_recibido()
+    cond_inc = _condicion_incompleta()
+    cond_conf = _condicion_por_confirmar_recibido()
+
+    esperada = func.coalesce(FacturaInventario.cantidad_esperada, 0)
+    recibida = func.coalesce(FacturaInventario.cantidad_recibida, 0)
+    faltante_expr = case((esperada > recibida, esperada - recibida), else_=0)
+
+    fila = query.with_entities(
+        func.coalesce(func.sum(case((cond_no_rec, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((cond_inc, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((cond_conf, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((cond_no_rec, faltante_expr), else_=0)), 0),
+        func.coalesce(func.sum(case((cond_inc, faltante_expr), else_=0)), 0),
+        func.coalesce(func.sum(case((cond_conf, faltante_expr), else_=0)), 0),
+    ).one()
+
+    no_recibidas = int(fila[0] or 0)
+    incompletas = int(fila[1] or 0)
+    por_confirmar = int(fila[2] or 0)
+    cajas_no_rec = int(fila[3] or 0)
+    cajas_inc = int(fila[4] or 0)
+    cajas_conf = int(fila[5] or 0)
+
+    return {
+        "total_incidencias": no_recibidas + incompletas,
+        "no_recibidas": no_recibidas,
+        "incompletas": incompletas,
+        "por_confirmar": por_confirmar,
+        "cajas_faltantes_total": cajas_no_rec + cajas_inc,
+        "cajas_faltantes_no_recibidas": cajas_no_rec,
+        "cajas_faltantes_incompletas": cajas_inc,
+        "cajas_faltantes_por_confirmar": cajas_conf,
     }
 
 
@@ -1336,6 +1455,54 @@ def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
     if ruta_a_borrar:
         borrar_huerfana_segura(ruta_a_borrar)
     return {"mensaje": "Foto huérfana eliminada"}
+
+
+# ==========================================
+# RECEPCIÓN PARCIAL / CON CANTIDAD POR FACTURA
+# ==========================================
+@router.put("/factura/{factura_id}/recibir", dependencies=[Depends(requerir_permiso("editar", "crear")), Depends(requerir_no_tenant)])
+def recibir_factura_cantidad(factura_id: int, datos: FacturaRecepcionRequest, db: Session = Depends(get_db)):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+
+    if factura.contenedor and factura.contenedor.estado == "En Tránsito":
+        raise HTTPException(
+            status_code=400,
+            detail=f"El contenedor {factura.contenedor.numero_interno} está En Tránsito. Márcalo como Recibido en Contenedores antes de hacer inventario.",
+        )
+
+    if datos.cantidad_a_recibir < 1:
+        raise HTTPException(status_code=400, detail="La cantidad de cajas a recibir debe ser mayor a 0.")
+
+    factura.cantidad_recibida = (factura.cantidad_recibida or 0) + datos.cantidad_a_recibir
+
+    restante = datos.cantidad_a_recibir
+    items_ordenados = sorted(factura.items or [], key=lambda it: it.id or 0)
+    for item in items_ordenados:
+        if restante <= 0:
+            break
+        rec_actual = item.cantidad_recibida or 0
+        pendiente = max(0, (item.cantidad or 0) - rec_actual)
+        if pendiente > 0:
+            sumar = min(pendiente, restante)
+            item.cantidad_recibida = rec_actual + sumar
+            restante -= sumar
+
+    if restante > 0 and items_ordenados:
+        items_ordenados[-1].cantidad_recibida = (items_ordenados[-1].cantidad_recibida or 0) + restante
+
+    recalcular_estado_factura(factura, db)
+    db.commit()
+
+    return {
+        "mensaje": f"Se recibieron {datos.cantidad_a_recibir} caja(s) de la factura {factura.numero_factura}.",
+        "factura_id": factura.id,
+        "cantidad_recibida": factura.cantidad_recibida,
+        "cantidad_esperada": factura.cantidad_esperada,
+        "cantidad_despachada": factura.cantidad_despachada,
+        "estado_llegada": factura.estado_llegada,
+    }
 
 
 # ==========================================

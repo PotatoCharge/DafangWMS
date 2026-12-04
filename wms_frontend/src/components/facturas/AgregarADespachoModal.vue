@@ -11,6 +11,7 @@ import AppButton from '../ui/AppButton.vue'
 import AppIcon from '../ui/AppIcon.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import EmptyState from '../ui/EmptyState.vue'
+import RecibirFacturaModal from './RecibirFacturaModal.vue'
 
 const props = defineProps({
   modelValue: {
@@ -32,7 +33,7 @@ const { toastSuccess, toastWarning, toastCatch } = useToast()
 
 const cargando = ref(false)
 const guardando = ref(false)
-const recibiendoFactura = ref(false)
+const modalRecibirAbierto = ref(false)
 const busquedaCamion = ref('')
 const camiones = ref([])
 const facturaFresca = ref(null)
@@ -196,21 +197,9 @@ function irADespachos() {
   router.push('/despachos')
 }
 
-async function recibirFacturaPrimero() {
-  if (!facturaActual.value?.id || recibiendoFactura.value) return
-  recibiendoFactura.value = true
-  try {
-    await facturasService.recepcionMasiva([facturaActual.value.id])
-    dataStore.invalidarFactura(facturaActual.value.id)
-    dataStore.facturasLoaded = false
-    toastSuccess(`Factura #${facturaActual.value.numero_factura} marcada como recibida`)
-    emit('cargada')
-    await cargarDatos()
-  } catch (err) {
-    toastCatch(err, 'No se pudo marcar la factura como recibida.')
-  } finally {
-    recibiendoFactura.value = false
-  }
+async function alRecibirDesdeModal() {
+  emit('cargada')
+  await cargarDatos()
 }
 
 async function confirmarCarga() {
@@ -352,10 +341,9 @@ async function confirmarCarga() {
             size="sm"
             icon="check"
             class="shrink-0"
-            :loading="recibiendoFactura"
-            @click="recibirFacturaPrimero"
+            @click="modalRecibirAbierto = true"
           >
-            Marcar recibida
+            Recibir cajas
           </AppButton>
         </div>
 
@@ -546,4 +534,11 @@ async function confirmarCarga() {
       </AppButton>
     </template>
   </BaseModal>
+
+  <RecibirFacturaModal
+    v-if="puedeRecibirAhora"
+    v-model="modalRecibirAbierto"
+    :factura="facturaActual"
+    @recibida="alRecibirDesdeModal"
+  />
 </template>

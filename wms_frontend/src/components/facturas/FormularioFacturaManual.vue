@@ -147,6 +147,13 @@ async function enviar() {
     })
 
     const res = await facturasService.crearManual(formData)
+    dataStore.facturasLoaded = false
+    dataStore.clientesLoaded = false
+    dataStore.opcionesFacturas.loaded = false
+    dataStore.opcionesContenedoresLoaded = false
+    Object.values(dataStore.contenedores).forEach((g) => {
+      g.loaded = false
+    })
     toastSuccess(`Factura ${form.value.numero_factura} registrada`)
     emit('guardado', res)
   } catch (err) {
