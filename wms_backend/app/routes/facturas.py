@@ -35,15 +35,17 @@ except ImportError:
     FotoComprobanteHuerfana = None
 from app.rutas_seguras import (
     RutaNoPermitida,
-    borrar_foto_segura,
-    borrar_huerfana_segura,
+    borrar_archivos_si_huerfanos,
+    borrar_huerfana_si_no_usada,
     borrar_imagen_segura,
+    borrar_imagen_si_huerfana,
     mover_archivo_bajo_imagenes,
     reubicar_archivos_factura,
     revertir_archivos_movidos,
     ruta_bajo_prefijo,
     ruta_de_huerfana,
     ruta_de_imagen,
+    ruta_en_uso_en_bd,
     sanitizar_carpeta_ruta,
     sanitizar_prefijo_archivo,
 )
@@ -810,6 +812,9 @@ async def actualizar_factura(
             codigo_cliente_actual or "N_A",
             factura.numero_factura,
             pagos_factura=pagos_a_reubicar,
+            db=db,
+            excluir_factura_ids={factura.id},
+            excluir_pago_factura_ids={pf.id for pf in pagos_a_reubicar},
         )
 
     nueva_foto_guardada = None
@@ -841,7 +846,7 @@ async def actualizar_factura(
         raise
 
     if nueva_foto_guardada and foto_anterior and foto_anterior != nueva_foto_guardada:
-        borrar_imagen_segura(foto_anterior)
+        borrar_imagen_si_huerfana(db, foto_anterior)
 
     return {"mensaje": "Factura actualizada con éxito"}
 
@@ -907,10 +912,7 @@ def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
 
     db.commit()
 
-    for ruta in imagenes_a_borrar:
-        borrar_imagen_segura(ruta)
-    for ruta in fotos_a_borrar:
-        borrar_foto_segura(ruta)
+    borrar_archivos_si_huerfanos(db, imagenes=imagenes_a_borrar, fotos=fotos_a_borrar)
 
     return {"mensaje": "Factura eliminada de forma permanente"}
 
@@ -1056,7 +1058,7 @@ async def actualizar_item(
         raise
 
     if nueva_ruta and foto_anterior and foto_anterior != nueva_ruta:
-        borrar_imagen_segura(foto_anterior)
+        borrar_imagen_si_huerfana(db, foto_anterior)
 
     return {"mensaje": "Artículo actualizado correctamente"}
 
@@ -1088,7 +1090,7 @@ def eliminar_item(item_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     if foto_a_borrar:
-        borrar_imagen_segura(foto_a_borrar)
+        borrar_imagen_si_huerfana(db, foto_a_borrar)
 
     return {"mensaje": "Artículo eliminado"}
 
@@ -1101,7 +1103,7 @@ def eliminar_foto_factura(factura_id: int, db: Session = Depends(get_db)):
         ruta_anterior = factura.foto_factura_url
         factura.foto_factura_url = None
         db.commit()
-        borrar_imagen_segura(ruta_anterior)
+        borrar_imagen_si_huerfana(db, ruta_anterior)
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
 
@@ -1114,7 +1116,7 @@ def eliminar_foto_item(item_id: int, db: Session = Depends(get_db)):
         ruta_anterior = item.foto_articulo_url
         item.foto_articulo_url = None
         db.commit()
-        borrar_imagen_segura(ruta_anterior)
+        borrar_imagen_si_huerfana(db, ruta_anterior)
         return {"mensaje": "Foto eliminada permanentemente"}
     return {"mensaje": "No hay foto"}
 
@@ -1368,7 +1370,12 @@ def asignar_foto_huerfana(factura_id: int, huerfana_id: int, db: Session = Depen
         origen_previa = None
 
     try:
-        if swap_requerido and origen_previa is not None and origen_previa.is_file():
+        if (
+            swap_requerido
+            and origen_previa is not None
+            and origen_previa.is_file()
+            and not ruta_en_uso_en_bd(db, foto_previa, excluir_factura_ids={factura.id})
+        ):
             base_huerf = os.path.join(
                 "static", "images", "_huerfanas", sanitizar_carpeta_ruta(numero_interno_cont, "cont")
             )
@@ -1453,7 +1460,7 @@ def eliminar_huerfana(huerfana_id: int, db: Session = Depends(get_db)):
     db.delete(h)
     db.commit()
     if ruta_a_borrar:
-        borrar_huerfana_segura(ruta_a_borrar)
+        borrar_huerfana_si_no_usada(db, ruta_a_borrar)
     return {"mensaje": "Foto huérfana eliminada"}
 
 

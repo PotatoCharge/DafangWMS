@@ -8,7 +8,7 @@ datos o de un manifiesto.
 import os
 import shutil
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 
 RutaValor = Union[str, Path]
 
@@ -196,6 +196,210 @@ def borrar_huerfana_segura(valor: RutaValor) -> bool:
         return False
 
 
+def _normalizar_ruta_bd(valor: RutaValor) -> str:
+    """Normaliza una ruta almacenada en BD para comparaciones consistentes."""
+    return str(valor or "").strip().replace("\\", "/").lstrip("/")
+
+
+def rutas_en_uso_en_bd(
+    db,
+    rutas: Iterable[RutaValor],
+    *,
+    excluir_factura_ids: Optional[set[int]] = None,
+    excluir_pago_factura_ids: Optional[set[int]] = None,
+) -> set[str]:
+    """Devuelve el subconjunto de ``rutas`` que sigue referenciado en la BD.
+
+    Se usa antes de borrar o mover archivos físicos para evitar eliminar imágenes
+    que siguen siendo apuntadas por otra factura, ítem, pago, firma o huérfana.
+    """
+    if db is None:
+        return set()
+
+    objetivo = {_normalizar_ruta_bd(r) for r in (rutas or ()) if _normalizar_ruta_bd(r)}
+    if not objetivo:
+        return set()
+
+    from sqlalchemy import or_
+    from app.models import (
+        DetalleDespacho,
+        FacturaInventario,
+        FotoComprobanteHuerfana,
+        ItemFactura,
+        LegacyDespacho,
+        LegacyFactura,
+        Pago,
+        PagoFactura,
+    )
+
+    excl_fac = {int(fid) for fid in (excluir_factura_ids or ()) if fid is not None}
+    excl_pf = {int(pid) for pid in (excluir_pago_factura_ids or ()) if pid is not None}
+
+    en_uso: set[str] = set()
+    pendientes = sorted(objetivo)
+    tam_lote = 200
+
+    for inicio in range(0, len(pendientes), tam_lote):
+        lote = [r for r in pendientes[inicio:inicio + tam_lote] if r not in en_uso]
+        if not lote:
+            continue
+        variantes = sorted({r for r in lote} | {f"/{r}" for r in lote})
+
+        consultas = []
+
+        q_fac_img = db.query(FacturaInventario.foto_factura_url).filter(
+            FacturaInventario.foto_factura_url.in_(variantes)
+        )
+        q_fac_firma = db.query(FacturaInventario.foto_guia_firmada_url).filter(
+            FacturaInventario.foto_guia_firmada_url.in_(variantes)
+        )
+        q_item = db.query(ItemFactura.foto_articulo_url).filter(
+            ItemFactura.foto_articulo_url.in_(variantes)
+        )
+        q_det = db.query(DetalleDespacho.foto_firma_url).filter(
+            DetalleDespacho.foto_firma_url.in_(variantes)
+        )
+        q_pago = db.query(Pago.comprobante_url).filter(
+            Pago.comprobante_url.in_(variantes)
+        )
+        if excl_fac:
+            q_fac_img = q_fac_img.filter(FacturaInventario.id.notin_(excl_fac))
+            q_fac_firma = q_fac_firma.filter(FacturaInventario.id.notin_(excl_fac))
+            q_item = q_item.filter(
+                or_(ItemFactura.factura_id.is_(None), ItemFactura.factura_id.notin_(excl_fac))
+            )
+            q_det = q_det.filter(
+                or_(
+                    DetalleDespacho.factura_id.is_(None),
+                    DetalleDespacho.factura_id.notin_(excl_fac),
+                )
+            )
+            q_pago = q_pago.filter(
+                or_(Pago.factura_id.is_(None), Pago.factura_id.notin_(excl_fac))
+            )
+
+        q_pf = db.query(PagoFactura.comprobante_url).filter(
+            PagoFactura.comprobante_url.in_(variantes)
+        )
+        if excl_pf:
+            q_pf = q_pf.filter(PagoFactura.id.notin_(excl_pf))
+
+        q_huerf = db.query(FotoComprobanteHuerfana.ruta_foto).filter(
+            FotoComprobanteHuerfana.ruta_foto.in_(variantes)
+        )
+        q_leg_fac = db.query(LegacyFactura.foto_firma_url).filter(
+            LegacyFactura.foto_firma_url.in_(variantes)
+        )
+        q_leg_desp = db.query(LegacyDespacho.foto_firma_url).filter(
+            LegacyDespacho.foto_firma_url.in_(variantes)
+        )
+
+        consultas.extend([
+            q_fac_img,
+            q_fac_firma,
+            q_item,
+            q_det,
+            q_pago,
+            q_pf,
+            q_huerf,
+            q_leg_fac,
+            q_leg_desp,
+        ])
+
+        for consulta in consultas:
+            for (ruta_raw,) in consulta.all():
+                norm = _normalizar_ruta_bd(ruta_raw)
+                if norm in objetivo:
+                    en_uso.add(norm)
+            if en_uso == objetivo:
+                return en_uso
+
+    return en_uso
+
+
+def ruta_en_uso_en_bd(
+    db,
+    valor: RutaValor,
+    *,
+    excluir_factura_ids: Optional[set[int]] = None,
+    excluir_pago_factura_ids: Optional[set[int]] = None,
+) -> bool:
+    """Indica si ``valor`` sigue referenciado en la BD."""
+    norm = _normalizar_ruta_bd(valor)
+    if not norm:
+        return False
+    return bool(
+        rutas_en_uso_en_bd(
+            db,
+            [norm],
+            excluir_factura_ids=excluir_factura_ids,
+            excluir_pago_factura_ids=excluir_pago_factura_ids,
+        )
+    )
+
+
+def borrar_imagen_si_huerfana(db, valor: RutaValor) -> bool:
+    """Borra una imagen bajo ``static/images`` solo si nadie más la referencia en BD."""
+    if not _normalizar_ruta_bd(valor) or ruta_en_uso_en_bd(db, valor):
+        return False
+    return borrar_imagen_segura(valor)
+
+
+def borrar_foto_si_huerfana(db, valor: RutaValor) -> bool:
+    """Borra una foto/firma permitida solo si nadie más la referencia en BD."""
+    if not _normalizar_ruta_bd(valor) or ruta_en_uso_en_bd(db, valor):
+        return False
+    return borrar_foto_segura(valor)
+
+
+def borrar_huerfana_si_no_usada(db, valor: RutaValor) -> bool:
+    """Borra una foto huérfana solo si no está referenciada en BD."""
+    if not _normalizar_ruta_bd(valor) or ruta_en_uso_en_bd(db, valor):
+        return False
+    return borrar_huerfana_segura(valor)
+
+
+def borrar_archivos_si_huerfanos(
+    db,
+    *,
+    imagenes: Iterable[RutaValor] = (),
+    fotos: Iterable[RutaValor] = (),
+    huerfanas: Iterable[RutaValor] = (),
+) -> None:
+    """Elimina físicamente en lote solo las rutas que ya no tienen referencias en BD."""
+    lista_img = [r for r in (imagenes or ()) if _normalizar_ruta_bd(r)]
+    lista_fotos = [r for r in (fotos or ()) if _normalizar_ruta_bd(r)]
+    lista_huerf = [r for r in (huerfanas or ()) if _normalizar_ruta_bd(r)]
+
+    todas = [*lista_img, *lista_fotos, *lista_huerf]
+    if not todas:
+        return
+
+    en_uso = rutas_en_uso_en_bd(db, todas)
+
+    vistos: set[str] = set()
+    for ruta in lista_huerf:
+        norm = _normalizar_ruta_bd(ruta)
+        if norm in vistos or norm in en_uso:
+            continue
+        vistos.add(norm)
+        borrar_huerfana_segura(ruta)
+
+    for ruta in lista_img:
+        norm = _normalizar_ruta_bd(ruta)
+        if norm in vistos or norm in en_uso:
+            continue
+        vistos.add(norm)
+        borrar_imagen_segura(ruta)
+
+    for ruta in lista_fotos:
+        norm = _normalizar_ruta_bd(ruta)
+        if norm in vistos or norm in en_uso:
+            continue
+        vistos.add(norm)
+        borrar_foto_segura(ruta)
+
+
 def sanitizar_carpeta_ruta(valor: object, fallback: str) -> str:
     """Normaliza un segmento de carpeta con la misma regla que /archivos."""
     limpio = "".join(c for c in str(valor or "") if c.isalnum() or c in " -_").strip()
@@ -216,13 +420,15 @@ def mover_archivo_bajo_imagenes(
     origen: Path,
     carpeta_destino: Path,
     nombre_destino: Optional[str] = None,
+    *,
+    copiar: bool = False,
 ) -> Optional[tuple[Path, str]]:
-    """Mueve ``origen`` a ``carpeta_destino`` (bajo ``static/images``) evitando colisiones.
+    """Mueve (o copia si ``copiar=True``) ``origen`` a ``carpeta_destino`` evitando colisiones.
 
     Si se indica ``nombre_destino``, debe ser un único nombre de archivo válido
     (sin separadores de ruta) y se usa en lugar de ``origen.name``.
     Devuelve ``(destino_resuelto, ruta_relativa_pos_unix)`` o ``None`` si no se
-    pudo mover.
+    pudo completar la operación.
     """
     base_dst = carpeta_destino.as_posix().lstrip("/")
     try:
@@ -250,6 +456,14 @@ def mover_archivo_bajo_imagenes(
         destino = ruta_bajo_prefijo("static/images", ruta_dst, "static/images")
     except RutaNoPermitida as exc:
         raise RutaNoPermitida("La ruta de destino no es segura.") from exc
+
+    if copiar:
+        if destino.resolve() != origen.resolve():
+            try:
+                shutil.copy2(str(origen), str(destino))
+            except OSError:
+                return None
+        return destino, ruta_dst.replace("\\", "/")
 
     try:
         shutil.move(str(origen), str(destino))
@@ -282,12 +496,16 @@ def reubicar_archivos_factura(
     *,
     pagos_factura: Optional[list] = None,
     rutas_mapeadas: Optional[dict[str, str]] = None,
+    db=None,
+    excluir_factura_ids: Optional[set[int]] = None,
+    excluir_pago_factura_ids: Optional[set[int]] = None,
 ) -> list[tuple[Path, Path]]:
     """Mueve las fotos y comprobantes de una factura bajo ``static/images`` a la carpeta actual del cliente.
 
     Se usa al cambiar el cliente o número de una factura (o el código de un cliente)
     para que ``/archivos`` siga autorizando al tenant propietario sin dejar rutas
-    huérfanas en la carpeta del cliente anterior.
+    huérfanas en la carpeta del cliente anterior. Si ``db`` se proporciona, copia en
+    lugar de mover los archivos que sigan referenciados por otras entidades en BD.
     """
     base_imagenes = Path("static", "images").resolve()
     cli_seg = sanitizar_carpeta_ruta(codigo_cliente, "N_A")
@@ -310,6 +528,39 @@ def reubicar_archivos_factura(
 
     if rutas_mapeadas is None:
         rutas_mapeadas = {}
+
+    rutas_compartidas: set[str] = set()
+    if db is not None:
+        candidatas = []
+        for obj, attr in objetivos:
+            ruta_raw = getattr(obj, attr, None)
+            if not ruta_raw:
+                continue
+            ruta_norm = _normalizar_ruta_bd(ruta_raw)
+            if ruta_norm and ruta_norm not in rutas_mapeadas:
+                candidatas.append(ruta_norm)
+        if candidatas:
+            excl_fac = (
+                excluir_factura_ids
+                if excluir_factura_ids is not None
+                else ({factura.id} if getattr(factura, "id", None) is not None else set())
+            )
+            excl_pf = (
+                excluir_pago_factura_ids
+                if excluir_pago_factura_ids is not None
+                else {
+                    pf.id
+                    for pf in (pagos_factura or [])
+                    if getattr(pf, "id", None) is not None
+                }
+            )
+            rutas_compartidas = rutas_en_uso_en_bd(
+                db,
+                candidatas,
+                excluir_factura_ids=excl_fac,
+                excluir_pago_factura_ids=excl_pf,
+            )
+
     movidos: list[tuple[Path, Path]] = []
     carpetas_origen: set[Path] = set()
 
@@ -318,7 +569,7 @@ def reubicar_archivos_factura(
         if not ruta_actual:
             continue
 
-        ruta_norm = str(ruta_actual).strip().lstrip("/")
+        ruta_norm = _normalizar_ruta_bd(ruta_actual)
         if ruta_norm in rutas_mapeadas:
             setattr(obj, attr, rutas_mapeadas[ruta_norm])
             continue
@@ -344,14 +595,16 @@ def reubicar_archivos_factura(
         if origen.parent == destino_dir:
             continue
 
-        resultado = mover_archivo_bajo_imagenes(origen, carpeta_rel)
+        es_compartida = ruta_norm in rutas_compartidas
+        resultado = mover_archivo_bajo_imagenes(origen, carpeta_rel, copiar=es_compartida)
         if resultado is None:
             continue
 
         destino_resuelto, nueva_ruta = resultado
         rutas_mapeadas[ruta_norm] = nueva_ruta
         movidos.append((origen, destino_resuelto))
-        carpetas_origen.add(origen.parent)
+        if not es_compartida:
+            carpetas_origen.add(origen.parent)
         setattr(obj, attr, nueva_ruta)
 
     if carpetas_origen:
@@ -361,11 +614,16 @@ def reubicar_archivos_factura(
 
 
 def revertir_archivos_movidos(movidos: list[tuple[Path, Path]]) -> None:
-    """Revierte movimientos de archivos si falla la transacción en BD."""
+    """Revierte movimientos o copias de archivos si falla la transacción en BD."""
     for origen, destino in reversed(movidos):
-        if destino.is_file() and not origen.exists():
-            try:
+        if not destino.is_file():
+            continue
+        try:
+            if origen.exists():
+                if destino.resolve() != origen.resolve():
+                    destino.unlink()
+            else:
                 origen.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(destino), str(origen))
-            except OSError:
-                pass
+        except OSError:
+            pass

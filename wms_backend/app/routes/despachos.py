@@ -27,7 +27,8 @@ from app.pagination import (
 )
 from app.rutas_seguras import (
     RutaNoPermitida,
-    borrar_foto_segura,
+    borrar_archivos_si_huerfanos,
+    borrar_foto_si_huerfana,
     ruta_de_foto,
     sanitizar_carpeta_ruta,
     validar_bytes_imagen,
@@ -774,8 +775,7 @@ def eliminar_despacho_completo(codigo_despacho: str, db: Session = Depends(get_d
     db.commit()
 
     # 5. Eliminar firmas físicas únicamente después de confirmar el commit
-    for ruta_firma in firmas_a_borrar:
-        borrar_foto_segura(ruta_firma)
+    borrar_archivos_si_huerfanos(db, fotos=firmas_a_borrar)
 
     return {"mensaje": "Despacho eliminado, stock devuelto al almacén y estatus de facturas actualizado."}
 # ==========================================
@@ -1005,7 +1005,7 @@ def eliminar_detalle_despacho(detalle_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     if firma_a_borrar:
-        borrar_foto_segura(firma_a_borrar)
+        borrar_foto_si_huerfana(db, firma_a_borrar)
 
     return {"mensaje": "Factura removida del camión y firma limpiada en la base de datos."}
 
@@ -1079,7 +1079,7 @@ async def subir_firma_guia(detalle_id: int, file: UploadFile = File(...), db: Se
         raise
 
     if ruta_anterior and ruta_anterior != ruta_web:
-        borrar_foto_segura(ruta_anterior)
+        borrar_foto_si_huerfana(db, ruta_anterior)
 
     return {"mensaje": "Firma guardada con éxito", "ruta_foto": ruta_web}
 

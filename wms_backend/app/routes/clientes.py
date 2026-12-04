@@ -20,6 +20,7 @@ from app.rutas_seguras import (
     reubicar_archivos_factura,
     revertir_archivos_movidos,
     ruta_de_imagen,
+    ruta_en_uso_en_bd,
     sanitizar_carpeta_ruta,
 )
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
@@ -141,6 +142,8 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
 
             rutas_mapeadas: dict[str, str] = {}
             numeros_reubicados: set[str] = set()
+            excl_fac_ids = {f.id for f in cliente.facturas}
+            excl_pf_ids = {pf.id for pf in pagos_fac}
             for factura in cliente.facturas:
                 numeros_reubicados.add(factura.numero_factura)
                 movidos.extend(
@@ -150,6 +153,9 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
                         factura.numero_factura,
                         pagos_factura=pagos_por_numero.get(factura.numero_factura),
                         rutas_mapeadas=rutas_mapeadas,
+                        db=db,
+                        excluir_factura_ids=excl_fac_ids,
+                        excluir_pago_factura_ids=excl_pf_ids,
                     )
                 )
 
@@ -170,8 +176,16 @@ def actualizar_cliente(cliente_id: int, datos: ClienteCreateUpdate, db: Session 
                         origen = ruta_de_imagen(pf.comprobante_url, debe_existir=True)
                     except RutaNoPermitida:
                         continue
+                    compartida = ruta_en_uso_en_bd(
+                        db,
+                        pf.comprobante_url,
+                        excluir_factura_ids=excl_fac_ids,
+                        excluir_pago_factura_ids=excl_pf_ids,
+                    )
                     resultado = mover_archivo_bajo_imagenes(
-                        origen, Path("static", "images", cli_seg, fac_seg)
+                        origen,
+                        Path("static", "images", cli_seg, fac_seg),
+                        copiar=compartida,
                     )
                     if resultado is not None:
                         destino_resuelto, nueva_ruta = resultado

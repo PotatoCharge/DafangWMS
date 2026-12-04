@@ -15,7 +15,7 @@ from app.pagination import (
     normalizar_limit,
     patron_like_sin_acentos,
 )
-from app.rutas_seguras import borrar_foto_segura, borrar_huerfana_segura, borrar_imagen_segura
+from app.rutas_seguras import borrar_archivos_si_huerfanos
 from app.security import get_current_user, obtener_permisos_usuario, requerir_permiso
 from app.security_tenant import (
     aplicar_filtro_tenant,
@@ -347,13 +347,13 @@ def eliminar_contenedor(contenedor_id: int, db: Session = Depends(get_db)):
 
     db.commit()
 
-    # 2. Borrar archivos físicos únicamente tras confirmar el commit en BD
-    for ruta in huerfanas_a_borrar:
-        borrar_huerfana_segura(ruta)
-    for ruta in imagenes_a_borrar:
-        borrar_imagen_segura(ruta)
-    for ruta in fotos_a_borrar:
-        borrar_foto_segura(ruta)
+    # 2. Borrar archivos físicos únicamente tras confirmar el commit en BD y verificar referencias
+    borrar_archivos_si_huerfanos(
+        db,
+        huerfanas=huerfanas_a_borrar,
+        imagenes=imagenes_a_borrar,
+        fotos=fotos_a_borrar,
+    )
 
     return {"mensaje": "Contenedor eliminado limpiando todos sus rastros e imágenes asociadas."}
 

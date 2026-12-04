@@ -12,7 +12,7 @@ from app.database import get_db
 from app.models import FacturaInventario, PagoFactura, Usuario, Cliente
 from app.rutas_seguras import (
     EXTENSIONES_IMAGEN_PERMITIDAS,
-    borrar_imagen_segura,
+    borrar_imagen_si_huerfana,
     sanitizar_carpeta_ruta,
     validar_bytes_imagen,
 )
@@ -360,7 +360,7 @@ def eliminar_pago(
     db.commit()
 
     if comprobante_a_borrar:
-        borrar_imagen_segura(comprobante_a_borrar)
+        borrar_imagen_si_huerfana(db, comprobante_a_borrar)
 
     return {
         "mensaje": "Pago eliminado correctamente.",
