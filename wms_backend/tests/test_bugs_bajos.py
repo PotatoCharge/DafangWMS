@@ -497,8 +497,7 @@ class TestBugsBajos(unittest.TestCase):
             {
                 "contenedor": {"numero_interno": "C-44"},
                 "facturas": [{
-                    "codigo_cliente": "CLI-44",
-                    "nombre_cliente": "Cliente Numeric",
+                    "cliente": {"codigo": "CLI-44", "nombre": "Cliente Numeric"},
                     "numero_factura": "F-44-B",
                     "monto_mercancia": 10.25,
                     "cbm_total": 0.5,
