@@ -9,6 +9,7 @@ import AppIcon from '../ui/AppIcon.vue'
 import AppButton from '../ui/AppButton.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
 import TarjetaFactura from './TarjetaFactura.vue'
+import AgregarADespachoModal from './AgregarADespachoModal.vue'
 
 const props = defineProps({
   grupo: { type: Object, required: true },
@@ -39,6 +40,20 @@ const puedeVerClientes = computed(() => auth.tienePermiso('mod_clientes'))
 const puedeVerContenedores = computed(
   () => auth.tienePermiso('mod_contenedores') || auth.tienePermiso('mod_inventario'),
 )
+const esTenant = computed(() => auth.rol === 'cliente' || Boolean((auth.codigoCliente || '').trim()))
+const puedeCargarDespacho = computed(
+  () =>
+    !esTenant.value &&
+    auth.tienePermiso('mod_despachos') &&
+    (auth.tienePermiso('crear') || auth.tienePermiso('editar')),
+)
+const modalDespachoAbierto = ref(false)
+const facturaParaDespacho = ref(null)
+
+function abrirModalDespacho(parte) {
+  facturaParaDespacho.value = parte
+  modalDespachoAbierto.value = true
+}
 
 watch(
   () => props.grupo?.clave_grupo,
@@ -549,6 +564,18 @@ function pesoParte(parte) {
                         {{ estaExpandida(parte.id) ? 'Ocultar' : 'Ver artículos' }}
                       </AppButton>
                       <AppButton
+                        v-if="puedeCargarDespacho"
+                        :variant="
+                          (Number(parte.cantidad_recibida) || 0) - (Number(parte.cantidad_despachada) || 0) > 0
+                            ? 'success-soft'
+                            : 'secondary'
+                        "
+                        size="xs"
+                        icon="truck"
+                        @click="abrirModalDespacho(parte)"
+                        title="Agregar a despacho activo"
+                      />
+                      <AppButton
                         v-if="puedeEditar"
                         variant="secondary"
                         size="xs"
@@ -750,5 +777,12 @@ function pesoParte(parte) {
         </template>
       </div>
     </div>
+
+    <AgregarADespachoModal
+      v-if="puedeCargarDespacho"
+      v-model="modalDespachoAbierto"
+      :factura="facturaParaDespacho"
+      @cargada="alRecargar"
+    />
   </article>
 </template>

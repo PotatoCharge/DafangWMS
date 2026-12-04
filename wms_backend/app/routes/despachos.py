@@ -447,10 +447,24 @@ def historial_despachos(
     limit: int = 0,
     q: Optional[str] = None,
     fecha: Optional[str] = None,
+    estado: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
     query = aplicar_filtro_tenant(db.query(DespachoCamion), current_user, join_model=DespachoCamion)
+
+    if estado and estado.strip():
+        estado_limpio = estado.strip()
+        if estado_limpio == "En Carga":
+            query = query.filter(
+                or_(
+                    DespachoCamion.estado == "En Carga",
+                    DespachoCamion.estado.is_(None),
+                    DespachoCamion.estado == "",
+                )
+            )
+        else:
+            query = query.filter(DespachoCamion.estado == estado_limpio)
 
     if fecha:
         try:
@@ -517,8 +531,12 @@ def historial_despachos(
 
         facturas_list = []
         clientes_list = []
+        cajas_por_factura: dict[int, int] = {}
 
         for det in detalles_visibles:
+            cajas_por_factura[det.factura_id] = (
+                cajas_por_factura.get(det.factura_id, 0) + (det.cajas_enviadas or 0)
+            )
             facturas_list.append(str(det.factura.numero_factura))
             if det.factura.cliente:
                 clientes_list.append(str(det.factura.cliente.codigo_cliente or ""))
@@ -538,6 +556,7 @@ def historial_despachos(
             "chofer_id": 0 if d.retiro_cliente else d.chofer_id,
             "responsable": "👤 Retiro Personal" if d.retiro_cliente else (d.chofer.nombre if d.chofer else "N/A"),
             "total_cajas": total_cajas,
+            "cajas_por_factura": cajas_por_factura,
             "facturas": facturas_unicas,
             "clientes": clientes_unicos
         })

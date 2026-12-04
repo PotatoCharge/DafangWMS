@@ -70,6 +70,11 @@ export const facturasService = {
     return data
   },
 
+  async crearItem(facturaId, formData) {
+    const { data } = await api.post(`/api/inventario/factura/${facturaId}/item`, formData)
+    return data
+  },
+
   async actualizarItem(itemId, formData) {
     const { data } = await api.put(`/api/inventario/item/${itemId}`, formData)
     return data

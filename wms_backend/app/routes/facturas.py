@@ -795,6 +795,86 @@ def eliminar_factura(factura_id: int, db: Session = Depends(get_db)):
 
     return {"mensaje": "Factura eliminada de forma permanente"}
 
+@router.post("/factura/{factura_id}/item", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
+async def crear_item_factura(
+    factura_id: int,
+    descripcion: str = Form(""),
+    cantidad: int = Form(1),
+    medidas: str = Form(""),
+    cbm: float = Form(0.0),
+    peso_unitario: float = Form(0.0),
+    peso_total: float = Form(0.0),
+    foto: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db),
+):
+    factura = db.query(FacturaInventario).filter(FacturaInventario.id == factura_id).first()
+    if not factura:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+
+    desc_limpia = (descripcion or "").strip()
+    if not desc_limpia:
+        raise HTTPException(status_code=400, detail="La descripción del artículo es obligatoria.")
+    if cantidad < 1:
+        raise HTTPException(status_code=400, detail="La cantidad del artículo debe ser mayor a 0.")
+    for campo, val in (("cbm", cbm), ("peso_unitario", peso_unitario), ("peso_total", peso_total)):
+        if not math.isfinite(val) or val < 0:
+            raise HTTPException(status_code=400, detail=f"El campo '{campo}' debe ser un número válido mayor o igual a 0.")
+
+    if peso_unitario > 0 and peso_total == 0:
+        peso_total = round(peso_unitario * max(1, cantidad), 2)
+    elif peso_total > 0 and peso_unitario == 0:
+        peso_unitario = round(peso_total / max(1, cantidad), 2)
+
+    nueva_ruta = None
+    if foto and getattr(foto, "filename", None):
+        cod_cli = factura.cliente.codigo_cliente if factura.cliente else "cliente"
+        num_fac = factura.numero_factura or "factura"
+        nueva_ruta = await guardar_uploadfile(foto, f"ITEM_{num_fac}", cod_cli, num_fac)
+
+    nuevo_item = ItemFactura(
+        factura_id=factura.id,
+        descripcion_original=desc_limpia,
+        descripcion_traducida=desc_limpia,
+        cantidad=cantidad,
+        cantidad_recibida=0,
+        medidas_caja=(medidas or "").strip(),
+        cbm_caja=round(cbm, 4),
+        peso_unitario=round(peso_unitario, 2),
+        peso_total=round(peso_total, 2),
+        foto_articulo_url=nueva_ruta,
+    )
+
+    try:
+        db.add(nuevo_item)
+        factura.cantidad_esperada = max(0, (factura.cantidad_esperada or 0) + cantidad)
+        db.flush()
+        if factura.estado_llegada not in ("En Tránsito", "Por Confirmar", "No Recibido"):
+            recalcular_estado_factura(factura, db)
+        db.commit()
+    except Exception:
+        db.rollback()
+        if nueva_ruta:
+            borrar_imagen_segura(nueva_ruta)
+        raise
+
+    db.refresh(nuevo_item)
+    return {
+        "mensaje": "Artículo agregado correctamente",
+        "item": {
+            "id": nuevo_item.id,
+            "descripcion_original": nuevo_item.descripcion_original,
+            "descripcion_traducida": nuevo_item.descripcion_traducida,
+            "cantidad": nuevo_item.cantidad,
+            "cantidad_recibida": nuevo_item.cantidad_recibida,
+            "medidas_caja": nuevo_item.medidas_caja,
+            "cbm_caja": nuevo_item.cbm_caja,
+            "peso_unitario": nuevo_item.peso_unitario,
+            "peso_total": nuevo_item.peso_total,
+            "foto_articulo_url": nuevo_item.foto_articulo_url,
+        },
+    }
+
+
 @router.put("/item/{item_id}", dependencies=[Depends(requerir_permiso("editar")), Depends(requerir_no_tenant)])
 async def actualizar_item(
     item_id: int,

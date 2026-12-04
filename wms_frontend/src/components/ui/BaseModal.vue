@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { registrarModalEscape } from '../../utils/modalStack'
+import { registrarModalEscape, reservarZIndexModal } from '../../utils/modalStack'
 
 const props = defineProps({
   modelValue: {
@@ -31,6 +31,10 @@ const props = defineProps({
   bodyClass: {
     type: String,
     default: '',
+  },
+  zIndex: {
+    type: Number,
+    default: null,
   },
 })
 
@@ -67,6 +71,9 @@ function unlockBody() {
 }
 
 let desregistrarEscape = null
+const zIndexAsignado = ref(50)
+let liberarZIndex = null
+const zIndexEfectivo = computed(() => (props.zIndex != null ? props.zIndex : zIndexAsignado.value))
 
 function cerrar() {
   if (props.persistent) return
@@ -79,6 +86,11 @@ watch(
   (abierto) => {
     if (abierto) {
       lockBody()
+      if (props.zIndex == null && !liberarZIndex) {
+        const { zIndex, liberar } = reservarZIndexModal()
+        zIndexAsignado.value = zIndex
+        liberarZIndex = liberar
+      }
       if (!desregistrarEscape) {
         desregistrarEscape = registrarModalEscape(() => {
           if (props.modelValue && !props.persistent) {
@@ -90,6 +102,8 @@ watch(
       unlockBody()
       desregistrarEscape?.()
       desregistrarEscape = null
+      liberarZIndex?.()
+      liberarZIndex = null
     }
   },
   { immediate: true },
@@ -99,6 +113,8 @@ onBeforeUnmount(() => {
   unlockBody()
   desregistrarEscape?.()
   desregistrarEscape = null
+  liberarZIndex?.()
+  liberarZIndex = null
 })
 </script>
 
@@ -107,7 +123,8 @@ onBeforeUnmount(() => {
     <Transition name="fade">
       <div
         v-if="modelValue"
-        class="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-stone-950/55 dark:bg-black/70 backdrop-blur-[3px] md:p-4"
+        class="fixed inset-0 flex items-end md:items-center justify-center bg-stone-950/55 dark:bg-black/70 backdrop-blur-[3px] md:p-4"
+        :style="{ zIndex: zIndexEfectivo }"
         @click.self="cerrar"
         role="dialog"
         aria-modal="true"

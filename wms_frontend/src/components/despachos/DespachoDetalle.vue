@@ -1005,6 +1005,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                         :factura="facturasDetalle[det.factura_id]"
                         :puede-editar="puedeEditar"
                         :puede-eliminar="puedeEliminar"
+                        ocultar-agregar-despacho
                         @recargar="() => cargarDetalle({ limpiarBuscador: false })"
                       />
                       <p v-else class="text-center text-xs wms-text-muted py-4">
@@ -1132,6 +1133,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointerDownO
                   :factura="facturasDetalle[det.factura_id]"
                   :puede-editar="puedeEditar"
                   :puede-eliminar="puedeEliminar"
+                  ocultar-agregar-despacho
                   @recargar="() => cargarDetalle({ limpiarBuscador: false })"
                 />
                 <p v-else class="text-center text-xs wms-text-muted py-3">

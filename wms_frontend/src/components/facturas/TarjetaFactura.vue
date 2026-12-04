@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ESTADOS_FACTURA } from '../../config'
 import { facturasService } from '../../services/facturasService'
@@ -13,6 +13,7 @@ import { useMediaUrl } from '../../composables/useMediaUrl'
 import AppIcon from '../ui/AppIcon.vue'
 import AppButton from '../ui/AppButton.vue'
 import StatusBadge from '../ui/StatusBadge.vue'
+import AgregarADespachoModal from './AgregarADespachoModal.vue'
 
 const props = defineProps({
   factura: { type: Object, required: true },
@@ -21,6 +22,7 @@ const props = defineProps({
   puedeEditar: { type: Boolean, default: true },
   puedeEliminar: { type: Boolean, default: true },
   modoEmbebido: { type: Boolean, default: false },
+  ocultarAgregarDespacho: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['recargar', 'abrir-modal', 'ir-cliente', 'ir-contenedor', 'cerrar-edicion'])
@@ -49,6 +51,18 @@ const sobrantes = computed(() => {
 const puedeVerFotoFactura = computed(() => auth.tienePermiso('ver_foto_factura'))
 const puedeVerFotoItem = computed(() => auth.tienePermiso('ver_foto_item'))
 const puedeVerFirmas = computed(() => auth.tienePermiso('ver_firmas'))
+const esTenant = computed(() => auth.rol === 'cliente' || Boolean((auth.codigoCliente || '').trim()))
+const puedeCargarDespacho = computed(
+  () =>
+    !props.ocultarAgregarDespacho &&
+    !esTenant.value &&
+    auth.tienePermiso('mod_despachos') &&
+    (auth.tienePermiso('crear') || auth.tienePermiso('editar')),
+)
+const stockDisponibleFactura = computed(() =>
+  Math.max(0, (Number(props.factura.cantidad_recibida) || 0) - (Number(props.factura.cantidad_despachada) || 0)),
+)
+const modalDespachoAbierto = ref(false)
 
 const tieneAdjuntosHeader = computed(
   () =>
@@ -242,6 +256,7 @@ const datosItem = ref({
 function iniciarEdicionItem(item) {
   if (!props.puedeEditar) return
   isEditing.value = false
+  agregandoItem.value = false
   itemEditandoId.value = item.id
   datosItem.value = {
     descripcion: item.descripcion_traducida || '',
@@ -335,6 +350,96 @@ async function eliminarFotoItem(id) {
   }
 }
 
+// Agregar nuevo ítem
+const agregandoItem = ref(false)
+const creandoItem = ref(false)
+const formNuevoItemRef = ref(null)
+const datosNuevoItem = ref({
+  descripcion: '',
+  cantidad: 1,
+  medidas: '',
+  cbm: 0,
+  peso_unitario: 0,
+  peso_total: 0,
+  foto: null,
+})
+
+watch(
+  () => props.factura?.id,
+  () => {
+    agregandoItem.value = false
+  },
+)
+
+function iniciarNuevoItem() {
+  if (!props.puedeEditar) return
+  itemEditandoId.value = null
+  datosNuevoItem.value = {
+    descripcion: '',
+    cantidad: 1,
+    medidas: '',
+    cbm: 0,
+    peso_unitario: 0,
+    peso_total: 0,
+    foto: null,
+  }
+  agregandoItem.value = true
+  nextTick(() => {
+    formNuevoItemRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  })
+}
+
+function cancelarNuevoItem() {
+  agregandoItem.value = false
+}
+
+function recalcularPesoNuevoItem() {
+  const cant = Number(datosNuevoItem.value.cantidad) || 0
+  const pu = Number(datosNuevoItem.value.peso_unitario) || 0
+  if (cant > 0 && pu > 0) {
+    datosNuevoItem.value.peso_total = Math.round(cant * pu * 100) / 100
+  }
+}
+
+async function guardarNuevoItem() {
+  const descripcionLimpia = (datosNuevoItem.value.descripcion || '').trim()
+  if (!descripcionLimpia) {
+    toastWarning('La descripción del artículo es obligatoria.')
+    return
+  }
+  const cantidadInt = Number(datosNuevoItem.value.cantidad)
+  if (!Number.isInteger(cantidadInt) || cantidadInt < 1) {
+    toastWarning('La cantidad de cajas debe ser un número entero mayor o igual a 1.')
+    return
+  }
+  creandoItem.value = true
+  try {
+    const formData = new FormData()
+    formData.append('descripcion', descripcionLimpia)
+    formData.append('cantidad', cantidadInt)
+    formData.append('medidas', (datosNuevoItem.value.medidas || '').trim())
+    formData.append('cbm', Number(datosNuevoItem.value.cbm) || 0)
+    formData.append('peso_unitario', Number(datosNuevoItem.value.peso_unitario) || 0)
+    formData.append('peso_total', Number(datosNuevoItem.value.peso_total) || 0)
+    if (datosNuevoItem.value.foto) {
+      formData.append('foto', datosNuevoItem.value.foto)
+    }
+
+    await facturasService.crearItem(props.factura.id, formData)
+    if (isEditing.value) {
+      datosEdicion.value.bultos = (Number(datosEdicion.value.bultos) || 0) + cantidadInt
+    }
+    invalidarCachesFactura()
+    agregandoItem.value = false
+    toastSuccess('Artículo agregado')
+    emit('recargar')
+  } catch (err) {
+    toastCatch(err, 'No se pudo agregar el artículo.')
+  } finally {
+    creandoItem.value = false
+  }
+}
+
 watch(
   () => props.abrirEnEdicion,
   (val) => {
@@ -361,7 +466,7 @@ watch(
   <article class="wms-invoice-card">
     <!-- Header -->
     <div
-      v-if="!modoEmbebido || tieneAdjuntosHeader || (puedeEditar && !isEditing)"
+      v-if="!modoEmbebido || tieneAdjuntosHeader || (!isEditing && (puedeEditar || puedeCargarDespacho))"
       :class="[
         'wms-invoice-header flex flex-wrap items-center justify-between gap-2.5',
         modoEmbebido ? 'px-4 py-2.5' : 'px-4 sm:px-5 py-3',
@@ -414,8 +519,17 @@ watch(
         </div>
       </div>
 
-      <div v-if="puedeEditar && !isEditing" class="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-        <AppButton variant="secondary" size="xs" icon="edit" @click="iniciarEdicion">
+      <div v-if="!isEditing && (puedeEditar || puedeCargarDespacho)" class="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
+        <AppButton
+          v-if="puedeCargarDespacho"
+          :variant="stockDisponibleFactura > 0 ? 'success-soft' : 'secondary'"
+          size="xs"
+          icon="truck"
+          @click="modalDespachoAbierto = true"
+        >
+          A despacho
+        </AppButton>
+        <AppButton v-if="puedeEditar" variant="secondary" size="xs" icon="edit" @click="iniciarEdicion">
           Editar factura
         </AppButton>
       </div>
@@ -504,9 +618,12 @@ watch(
         </div>
 
         <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-[var(--wms-divider)]">
-          <div>
+          <div class="flex flex-wrap items-center gap-2">
             <AppButton v-if="puedeEliminar" variant="danger-soft" size="sm" icon="trash" @click="eliminarFactura">
               Eliminar factura
+            </AppButton>
+            <AppButton variant="secondary" size="sm" icon="plus" @click="iniciarNuevoItem">
+              Agregar artículo
             </AppButton>
           </div>
           <div class="flex items-center gap-2 justify-end">
@@ -612,19 +729,123 @@ watch(
 
       <!-- Items Combo Container -->
       <div
-        v-if="factura.items && factura.items.length > 0"
+        v-if="(factura.items && factura.items.length > 0) || puedeEditar"
         class="wms-invoice-items"
       >
-        <div class="px-3.5 py-2 wms-invoice-header flex items-center justify-between gap-2 text-xs">
+        <div class="px-3.5 py-2 wms-invoice-header flex flex-wrap items-center justify-between gap-2 text-xs">
           <span class="font-extrabold wms-text uppercase tracking-wide inline-flex items-center gap-1.5">
             <AppIcon name="box" :size="14" class="text-[var(--wms-accent-text)]" />
-            Artículos / Cajas ({{ factura.items.length }})
+            Artículos / Cajas ({{ factura.items?.length || 0 }})
           </span>
-          <span v-if="pesoTotalFactura > 0" class="font-semibold wms-text-muted tabular-nums">
-            Peso total: {{ pesoTotalFactura }} kg
-          </span>
+          <div class="flex items-center gap-2.5 ml-auto">
+            <span v-if="pesoTotalFactura > 0" class="font-semibold wms-text-muted tabular-nums">
+              Peso total: {{ pesoTotalFactura }} kg
+            </span>
+            <AppButton
+              v-if="puedeEditar && !agregandoItem"
+              variant="secondary"
+              size="xs"
+              icon="plus"
+              @click="iniciarNuevoItem"
+            >
+              Agregar artículo
+            </AppButton>
+          </div>
         </div>
 
+        <!-- Inline New Item Form (Desktop & Mobile) -->
+        <div
+          v-if="agregandoItem && puedeEditar"
+          ref="formNuevoItemRef"
+          class="p-3.5 sm:p-4 bg-[var(--wms-surface-2)] border-b border-[var(--wms-accent-border)] space-y-3"
+        >
+          <div class="flex items-center justify-between">
+            <h5 class="text-xs font-extrabold uppercase tracking-wider text-[var(--wms-accent-text)]">
+              Nuevo artículo / caja
+            </h5>
+            <AppButton variant="ghost" size="xs" icon="x" @click="cancelarNuevoItem">
+              Cerrar
+            </AppButton>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="sm:col-span-2">
+              <label class="wms-label">Descripción *</label>
+              <input v-model="datosNuevoItem.descripcion" type="text" class="wms-input" placeholder="Descripción de mercancía" />
+            </div>
+            <div>
+              <label class="wms-label">Cant. Cajas *</label>
+              <input
+                v-model.number="datosNuevoItem.cantidad"
+                type="number"
+                min="1"
+                class="wms-input tabular-nums"
+                @input="recalcularPesoNuevoItem"
+              />
+            </div>
+            <div>
+              <label class="wms-label">Medidas</label>
+              <input v-model="datosNuevoItem.medidas" type="text" class="wms-input" placeholder="50*40*30" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label class="wms-label">Peso / Caja (kg)</label>
+              <input
+                v-model.number="datosNuevoItem.peso_unitario"
+                type="number"
+                step="0.01"
+                min="0"
+                class="wms-input tabular-nums"
+                placeholder="14.2"
+                @input="recalcularPesoNuevoItem"
+              />
+            </div>
+            <div>
+              <label class="wms-label">Peso Total (kg)</label>
+              <input
+                v-model.number="datosNuevoItem.peso_total"
+                type="number"
+                step="0.01"
+                min="0"
+                class="wms-input tabular-nums"
+                placeholder="284"
+              />
+            </div>
+            <div>
+              <label class="wms-label">CBM (m³)</label>
+              <input
+                v-model.number="datosNuevoItem.cbm"
+                type="number"
+                step="0.0001"
+                min="0"
+                class="wms-input tabular-nums"
+                placeholder="0.12"
+              />
+            </div>
+            <div>
+              <label class="wms-label">Foto artículo</label>
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                @change="(e) => { datosNuevoItem.foto = e.target.files[0] || null }"
+                class="wms-input text-xs file:mr-2 file:py-1 file:px-2 file:rounded-lg file:border file:border-[var(--wms-accent-border)] file:text-xs file:font-semibold file:bg-[var(--wms-accent-soft)] file:text-[var(--wms-accent-text)]"
+              />
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--wms-divider)]">
+            <AppButton variant="secondary" size="xs" @click="cancelarNuevoItem">
+              Cancelar
+            </AppButton>
+            <AppButton variant="success" size="xs" icon="check" :loading="creandoItem" @click="guardarNuevoItem">
+              Agregar artículo
+            </AppButton>
+          </div>
+        </div>
+
+        <template v-if="factura.items && factura.items.length > 0">
         <!-- Items List: Desktop Table (Descripción primero + Peso consolidado) -->
         <div class="hidden md:block overflow-x-auto bg-[var(--wms-surface)]">
           <table class="min-w-full wms-divide-y text-sm">
@@ -880,9 +1101,20 @@ watch(
             </template>
           </div>
         </div>
+        </template>
+        <p v-else-if="!agregandoItem" class="p-4 text-xs wms-text-subtle italic bg-[var(--wms-surface)]">
+          Esta factura no tiene artículos detallados.
+        </p>
       </div>
 
       <p v-else class="text-xs wms-text-subtle italic">Esta factura no tiene artículos detallados.</p>
     </div>
+
+    <AgregarADespachoModal
+      v-if="puedeCargarDespacho"
+      v-model="modalDespachoAbierto"
+      :factura="factura"
+      @cargada="emit('recargar')"
+    />
   </article>
 </template>

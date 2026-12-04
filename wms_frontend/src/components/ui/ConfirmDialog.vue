@@ -17,6 +17,7 @@ const esAdvertencia = computed(() => state.value.variante === 'warning')
     :model-value="state.visible"
     size="sm"
     :show-close="false"
+    :z-index="75"
     @update:model-value="(val) => { if (!val) ui.resolverConfirmacion(false) }"
   >
     <div class="flex items-start gap-3.5 pt-1">
