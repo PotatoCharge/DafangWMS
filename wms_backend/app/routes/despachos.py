@@ -41,7 +41,10 @@ from app.security_tenant import (
     obtener_codigos_tenant,
     requerir_no_tenant,
 )
-from app.services.legacy_db import poblar_datos_excel_global_legacy
+from app.services.legacy_db import (
+    normalizar_numero_factura_excel,
+    poblar_datos_excel_global_legacy,
+)
 from app.services.recalcular import recalcular_estado_factura
 from app.utils import (
     formatear_hora_12h,
@@ -1114,9 +1117,8 @@ def exportar_firmas_jefe_global(
     incluir_vivos: bool = True,
     incluir_legacy: Optional[bool] = None,
 ):
-    permisos = obtener_permisos_usuario(current_user)
     if incluir_legacy is None:
-        incluir_legacy = bool(permisos.get("mod_legacy", False))
+        incluir_legacy = True
 
     base_url = str(request.base_url).rstrip("/")
     datos_por_cliente = {}
@@ -1144,11 +1146,16 @@ def exportar_firmas_jefe_global(
                 if not factura_pertenece_a_tenant(detalle.factura, current_user):
                     continue
                 fac = detalle.factura
-                cliente_codigo = fac.cliente.codigo_cliente if fac.cliente else "S/N"
-                num_fac = str(fac.numero_factura)
+                cliente_codigo = (
+                    fac.cliente.codigo_cliente.strip()
+                    if (fac.cliente and fac.cliente.codigo_cliente)
+                    else "S/N"
+                )
+                num_fac = normalizar_numero_factura_excel(fac.numero_factura)
+                if not num_fac:
+                    continue
                 monto = float(fac.monto_mercancia or 0)
                 container = fac.contenedor.numero_interno if fac.contenedor else "S/N"
-                firma_url = getattr(detalle, 'foto_firma_url', None) or getattr(fac, 'foto_guia_firmada_url', None)
 
                 if cliente_codigo not in datos_por_cliente:
                     datos_por_cliente[cliente_codigo] = {}
@@ -1170,8 +1177,15 @@ def exportar_firmas_jefe_global(
                     if container not in info_fac['contenedores']:
                         info_fac['contenedores'].append(container)
 
-                if firma_url:
-                    info_fac['firmas_urls'].add(firma_url)
+                for firma_url in (
+                    getattr(detalle, 'foto_firma_url', None),
+                    getattr(fac, 'foto_guia_firmada_url', None),
+                ):
+                    ruta_norm = str(firma_url or "").strip().replace("\\", "/").lstrip("/")
+                    if ruta_norm.lower().startswith("archivos/"):
+                        ruta_norm = ruta_norm[len("archivos/"):].lstrip("/")
+                    if ruta_norm:
+                        info_fac['firmas_urls'].add(ruta_norm)
 
                 info_fac['envios'].append({
                     'fecha': fecha_str,

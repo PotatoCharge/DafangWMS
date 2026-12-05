@@ -1,5 +1,6 @@
 import math
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -7,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 from uuid import uuid4
 
 from sqlalchemy import String, and_, cast, func, or_, text
@@ -129,31 +131,78 @@ def conectar_legacy_ro():
         conn.close()
 
 
+_RE_PREFIJO_NO = re.compile(r"^(?:NO\.?|N[°º]\.?)\s*", re.IGNORECASE)
+
+
+def limpiar_prefijo_factura(numero_factura: str) -> str:
+    """Elimina prefijos 'NO.', 'NO ', 'N°', 'Nº' y espacios sobrantes."""
+    limpio = " ".join(str(numero_factura or "").strip().split())
+    if not limpio:
+        return ""
+    sin_pref = _RE_PREFIJO_NO.sub("", limpio, count=1).strip()
+    return sin_pref or limpio
+
+
+def normalizar_numero_factura_excel(
+    numero_factura: str,
+    con_prefijo: bool = True,
+) -> str:
+    """Uniforma el número de factura para agrupar y mostrar en el Excel global (siempre con 'NO.')."""
+    base = limpiar_prefijo_factura(numero_factura).upper()
+    if not base:
+        return ""
+    if base.isdigit():
+        base = base.lstrip("0") or "0"
+    return f"NO.{base}" if con_prefijo else base
+
+
 def variantes_numero_factura(numero_factura: str) -> List[str]:
-    """Devuelve variantes con y sin prefijo 'NO.' manteniendo orden de prioridad."""
+    """Devuelve variantes con y sin prefijo 'NO.' / 'N°' y sin ceros a la izquierda."""
     limpio = str(numero_factura or "").strip()
     if not limpio:
         return []
-    variantes = [limpio]
-    upper = limpio.upper()
-    if upper.startswith("NO."):
-        sin_pref = limpio[3:].strip()
-        if sin_pref and sin_pref not in variantes:
-            variantes.append(sin_pref)
-    else:
-        con_pref = f"NO.{limpio}"
-        if con_pref not in variantes:
-            variantes.append(con_pref)
+    base = limpiar_prefijo_factura(limpio)
+    candidatos = [
+        limpio,
+        base,
+        f"NO.{base}",
+        f"NO. {base}",
+        f"NO {base}",
+        f"N°.{base}",
+        f"N° {base}",
+        f"Nº.{base}",
+        f"Nº {base}",
+    ]
+    if base.isdigit():
+        sin_ceros = base.lstrip("0") or "0"
+        if sin_ceros != base:
+            candidatos.extend([
+                sin_ceros,
+                f"NO.{sin_ceros}",
+                f"NO. {sin_ceros}",
+                f"NO {sin_ceros}",
+            ])
+
+    variantes: List[str] = []
+    vistos = set()
+    for c in candidatos:
+        c_clean = c.strip()
+        if c_clean and c_clean.upper() not in vistos:
+            vistos.add(c_clean.upper())
+            variantes.append(c_clean)
     return variantes
 
 
 def normalizar_factura_legacy(numero_factura: str) -> str:
-    limpio = str(numero_factura or "").strip().upper()
-    if not limpio:
-        return ""
-    if not limpio.startswith("NO."):
-        return f"NO.{limpio}"
-    return f"NO.{limpio[3:].strip()}"
+    base = limpiar_prefijo_factura(numero_factura).upper()
+    return f"NO.{base}" if base else ""
+
+
+def _normalizar_ruta_firma_legacy(ruta: Optional[str]) -> str:
+    limpia = str(ruta or "").strip().replace("\\", "/").lstrip("/")
+    if limpia.lower().startswith("archivos/"):
+        limpia = limpia[len("archivos/"):].lstrip("/")
+    return limpia
 
 
 class IndiceFotosClienteCache:
@@ -162,10 +211,42 @@ class IndiceFotosClienteCache:
     def __init__(self, base_dir: Optional[Path] = None):
         self.base_dir = base_dir or obtener_dir_firmas_legacy()
         self._cache: Dict[str, Dict[str, List[str]]] = {}
+        self._carpetas_base: Optional[Dict[str, str]] = None
+        self._carpeta_real: Dict[str, str] = {}
+        self.prefijo_relativo = "static/Facturas_Firmadas"
+
+    def _resolver_carpeta_cliente(self, cliente_str: str) -> Optional[Tuple[str, Path]]:
         try:
-            self.prefijo_relativo = self.base_dir.resolve().relative_to(BACKEND_DIR.resolve()).as_posix()
-        except ValueError:
-            self.prefijo_relativo = "static/Facturas_Firmadas"
+            carpeta = ruta_bajo(self.base_dir, cliente_str)
+            if carpeta.is_dir():
+                return cliente_str, carpeta
+        except RutaNoPermitida:
+            return None
+
+        if self._carpetas_base is None:
+            self._carpetas_base = {}
+            if self.base_dir.is_dir():
+                try:
+                    with os.scandir(self.base_dir) as entries:
+                        for entry in entries:
+                            if (
+                                entry.is_dir()
+                                and entry.name.casefold() != CARPETA_FOTOS_ELIMINADAS.casefold()
+                            ):
+                                self._carpetas_base[entry.name.casefold()] = entry.name
+                except OSError:
+                    pass
+
+        nombre_real = self._carpetas_base.get(cliente_str.casefold())
+        if not nombre_real:
+            return None
+        try:
+            carpeta_real = ruta_bajo(self.base_dir, nombre_real)
+            if carpeta_real.is_dir():
+                return nombre_real, carpeta_real
+        except RutaNoPermitida:
+            return None
+        return None
 
     def _cargar_cliente(self, cliente: str) -> Dict[str, List[str]]:
         cliente_str = _validar_segmento_cliente(cliente)
@@ -174,12 +255,11 @@ class IndiceFotosClienteCache:
         if cliente_str in self._cache:
             return self._cache[cliente_str]
 
-        try:
-            carpeta = ruta_bajo(self.base_dir, cliente_str)
-        except RutaNoPermitida:
-            return {}
+        resuelto = self._resolver_carpeta_cliente(cliente_str)
         mapa: Dict[str, List[Tuple[float, str]]] = {}
-        if carpeta.is_dir():
+        if resuelto is not None:
+            nombre_real, carpeta = resuelto
+            self._carpeta_real[cliente_str] = nombre_real
             try:
                 with os.scandir(carpeta) as entries:
                     for entry in entries:
@@ -192,7 +272,7 @@ class IndiceFotosClienteCache:
                             mtime = entry.stat().st_mtime
                         except OSError:
                             mtime = 0.0
-                        clave = stem.lower()
+                        clave = stem.strip().lower()
                         mapa.setdefault(clave, []).append((mtime, entry.name))
             except OSError:
                 pass
@@ -206,7 +286,9 @@ class IndiceFotosClienteCache:
         return resultado
 
     def ruta_relativa(self, cliente: str, nombre_archivo: str) -> str:
-        return f"{self.prefijo_relativo}/{cliente}/{nombre_archivo}"
+        cliente_str = _validar_segmento_cliente(cliente) or str(cliente).strip()
+        carpeta = self._carpeta_real.get(cliente_str, cliente_str)
+        return f"{self.prefijo_relativo}/{carpeta}/{nombre_archivo}"
 
     def fotos_de_despacho(
         self, cliente: str, numero_factura: str, despacho_id: int, es_primero: bool
@@ -672,16 +754,19 @@ def enriquecer_factura_orm(
         fotos_d: List[str] = []
         # 1. Revisar archivos físicos en Facturas_Firmadas/<cliente>/
         for f_disco in cache_fotos.fotos_de_despacho(cliente, numero_factura, d_id, es_primero):
-            if f_disco not in fotos_d:
-                fotos_d.append(f_disco)
+            ruta_norm = _normalizar_ruta_firma_legacy(f_disco)
+            if ruta_norm and ruta_norm not in fotos_d:
+                fotos_d.append(ruta_norm)
         # 2. Incluir la URL registrada en la base de datos si no estaba ya
-        if d.foto_firma_url and d.foto_firma_url not in fotos_d:
-            fotos_d.insert(0, d.foto_firma_url)
+        d_url_norm = _normalizar_ruta_firma_legacy(d.foto_firma_url)
+        if d_url_norm and d_url_norm not in fotos_d:
+            fotos_d.insert(0, d_url_norm)
 
         for f_url in fotos_d:
-            if f_url not in firmas_vistas:
-                firmas_vistas.add(f_url)
-                todas_firmas.append(f_url)
+            ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+            if ruta_norm and ruta_norm not in firmas_vistas:
+                firmas_vistas.add(ruta_norm)
+                todas_firmas.append(ruta_norm)
 
         despachos_out.append({
             "id": d_id,
@@ -694,14 +779,15 @@ def enriquecer_factura_orm(
             "fotos_firma": fotos_d if ver_firmas else [],
         })
 
-    if not despachos_ordenados:
-        fotos_gen = cache_fotos.fotos_generales_factura(cliente, numero_factura)
-        if fac.foto_firma_url and fac.foto_firma_url not in fotos_gen:
-            fotos_gen.insert(0, fac.foto_firma_url)
-        for f_url in fotos_gen:
-            if f_url not in firmas_vistas:
-                firmas_vistas.add(f_url)
-                todas_firmas.append(f_url)
+    fotos_gen = cache_fotos.fotos_generales_factura(cliente, numero_factura)
+    fac_url_norm = _normalizar_ruta_firma_legacy(fac.foto_firma_url)
+    if fac_url_norm and fac_url_norm not in fotos_gen:
+        fotos_gen.insert(0, fac_url_norm)
+    for f_url in fotos_gen:
+        ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+        if ruta_norm and ruta_norm not in firmas_vistas:
+            firmas_vistas.add(ruta_norm)
+            todas_firmas.append(ruta_norm)
 
     return {
         "id": fac.id,
@@ -1096,9 +1182,18 @@ def poblar_datos_excel_global_legacy(
     items = _cargar_todas_facturas_enriquecidas_bd(db, codigos_tenant=codigos_tenant)
     items.reverse()  # Orden cronológico ascendente por ID
 
+    indice_clientes = {str(k).strip().upper(): k for k in datos_por_cliente.keys()}
+
     for it in items:
-        cliente_codigo = it["cliente_codigo"]
-        num_fac = it["numero_factura"]
+        cli_raw = str(it["cliente_codigo"] or "S/N").strip() or "S/N"
+        cli_upper = cli_raw.upper()
+        cliente_codigo = indice_clientes.get(cli_upper, cli_raw)
+        indice_clientes.setdefault(cli_upper, cliente_codigo)
+
+        num_fac = normalizar_numero_factura_excel(it["numero_factura"])
+        if not num_fac:
+            continue
+
         monto = it["monto_total"]
         contenedores_fac = it["contenedores"] or (
             [str(it["container"])] if it["container"] is not None else ["S/N"]
@@ -1131,12 +1226,18 @@ def poblar_datos_excel_global_legacy(
                     info_fac["contenedores"].append(c_str)
 
         for f_url in it["fotos_firma"]:
-            info_fac["firmas_urls"].add(f_url)
+            ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+            if ruta_norm:
+                info_fac["firmas_urls"].add(ruta_norm)
 
         envios_existentes = {
             (e.get("fecha"), e.get("cantidad")) for e in info_fac["envios"]
         }
         for d in it["despachos"]:
+            for f_url in d.get("fotos_firma") or []:
+                ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+                if ruta_norm:
+                    info_fac["firmas_urls"].add(ruta_norm)
             clave_env = (d["fecha_despacho"] or "S/F", d["cantidad"])
             if tiene_datos_vivos and clave_env in envios_existentes:
                 continue
@@ -1170,17 +1271,19 @@ def obtener_firmas_visor_legacy(
             selectinload(LegacyFactura.cliente),
             selectinload(LegacyFactura.despachos),
         )
-        .filter(func.upper(LegacyFactura.numero_factura).in_(variantes))
+        .filter(func.upper(func.trim(LegacyFactura.numero_factura)).in_(variantes))
     )
 
     if cliente and cliente.strip() and cliente.strip() != "S/N":
-        query = query.filter(func.upper(LegacyCliente.nombre) == cliente.strip().upper())
+        query = query.filter(
+            func.upper(func.trim(LegacyCliente.nombre)) == cliente.strip().upper()
+        )
 
     if codigos_tenant is not None:
         if not codigos_tenant:
             return None
         codigos_up = [c.strip().upper() for c in codigos_tenant if c.strip()]
-        query = query.filter(func.upper(LegacyCliente.nombre).in_(codigos_up))
+        query = query.filter(func.upper(func.trim(LegacyCliente.nombre)).in_(codigos_up))
 
     fac_rows = query.order_by(LegacyFactura.id.asc()).all()
     if not fac_rows:
@@ -1199,8 +1302,8 @@ def obtener_firmas_visor_legacy(
 
         for d in enriq["despachos"]:
             for f_url in d["fotos_firma"]:
-                ruta_norm = f_url.lstrip("/")
-                if ruta_norm in rutas_vistas:
+                ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+                if not ruta_norm or ruta_norm in rutas_vistas:
                     continue
                 rutas_vistas.add(ruta_norm)
                 firmas.append({
@@ -1214,24 +1317,23 @@ def obtener_firmas_visor_legacy(
                     "hora": enriq["hora_registro"] or "",
                     "responsable": f"Cliente {enriq['cliente_codigo']}",
                     "cajas_enviadas": d["cantidad"],
-                    "url_firma": f"/archivos/{ruta_norm}",
+                    "url_firma": f"/archivos/{quote(ruta_norm, safe='/')}",
                 })
 
-        if not enriq["despachos"]:
-            for f_url in enriq["fotos_firma"]:
-                ruta_norm = f_url.lstrip("/")
-                if ruta_norm in rutas_vistas:
-                    continue
-                rutas_vistas.add(ruta_norm)
-                firmas.append({
-                    "contenedor": str(enriq["container"] or "S/N"),
-                    "codigo_despacho": "Histórico (Legacy)",
-                    "fecha": "Registrada en Legacy",
-                    "hora": enriq["hora_registro"] or "",
-                    "responsable": f"Cliente {enriq['cliente_codigo']}",
-                    "cajas_enviadas": 0,
-                    "url_firma": f"/archivos/{ruta_norm}",
-                })
+        for f_url in enriq["fotos_firma"]:
+            ruta_norm = _normalizar_ruta_firma_legacy(f_url)
+            if not ruta_norm or ruta_norm in rutas_vistas:
+                continue
+            rutas_vistas.add(ruta_norm)
+            firmas.append({
+                "contenedor": str(enriq["container"] or "S/N"),
+                "codigo_despacho": "Histórico (Legacy)",
+                "fecha": "Registrada en Legacy",
+                "hora": enriq["hora_registro"] or "",
+                "responsable": f"Cliente {enriq['cliente_codigo']}",
+                "cajas_enviadas": 0,
+                "url_firma": f"/archivos/{quote(ruta_norm, safe='/')}",
+            })
 
     primera = fac_rows[0]
     cli_cod = str(primera.cliente.nombre if primera.cliente else (cliente or "S/N"))

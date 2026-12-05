@@ -169,6 +169,169 @@
       color: #94a3b8;
       margin-top: 20px;
     }
+    .img-trigger {
+      display: inline-block;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: zoom-in;
+      border-radius: 6px;
+    }
+    .img-trigger:focus-visible {
+      outline: 3px solid #38bdf8;
+      outline-offset: 3px;
+    }
+    .visor-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: rgba(12, 10, 9, 0.95);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .visor-modal[hidden],
+    .visor-cargando[hidden],
+    .visor-error[hidden],
+    .visor-imagen[hidden] { display: none; }
+    .visor-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: rgba(28, 25, 23, 0.9);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+    .visor-titulo-wrap { min-width: 0; flex: 1 1 auto; }
+    .visor-titulo {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .visor-subtitulo {
+      margin: 2px 0 0 0;
+      font-size: 11px;
+      color: #a8a29e;
+    }
+    .visor-btn-cerrar {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+      border-radius: 12px;
+      background: rgba(69, 10, 10, 0.6);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #ef4444;
+      font-size: 18px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 150ms, color 150ms;
+    }
+    .visor-btn-cerrar:hover { background: rgba(127, 29, 29, 0.75); color: #f87171; }
+    .visor-viewport {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      cursor: grab;
+    }
+    .visor-viewport.arrastrando { cursor: grabbing; }
+    .visor-imagen {
+      max-width: 92vw;
+      max-height: 75dvh;
+      object-fit: contain;
+      border-radius: 8px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
+      will-change: transform;
+    }
+    .visor-cargando {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .visor-cargando span {
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: rgba(28, 25, 23, 0.85);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 500;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .visor-error {
+      max-width: 360px;
+      padding: 18px 20px;
+      border-radius: 16px;
+      background: #1c1917;
+      color: #e7e5e4;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      text-align: center;
+    }
+    .visor-error p { margin: 0; }
+    .visor-error-titulo { font-size: 14px; font-weight: 600; color: #fbbf24; }
+    .visor-error-src {
+      margin-top: 6px !important;
+      font-size: 11px;
+      color: #a8a29e;
+      word-break: break-all;
+    }
+    .visor-controles {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: rgba(28, 25, 23, 0.85);
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .visor-btn {
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 0;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 150ms;
+    }
+    .visor-btn:hover { background: rgba(255, 255, 255, 0.2); }
+    .visor-porcentaje {
+      min-width: 54px;
+      text-align: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #e7e5e4;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 420px) {
+      .visor-btn-texto { display: none; }
+      .visor-btn { padding: 0 10px; }
+    }
   </style>
 </head>
 <body>
@@ -206,6 +369,40 @@
     </div>
   </div>
 
+  <div id="visorImagenModal" class="visor-modal" role="dialog" aria-modal="true"
+       aria-label="Visor de firma ampliada" hidden>
+    <div class="visor-topbar">
+      <div class="visor-titulo-wrap">
+        <p id="visorTitulo" class="visor-titulo">Vista de imagen</p>
+        <p id="visorSubtitulo" class="visor-subtitulo">100% · Rueda o pellizco para zoom · Doble clic para ajustar</p>
+      </div>
+      <button type="button" id="visorCerrar" class="visor-btn-cerrar" aria-label="Cerrar visor">✕</button>
+    </div>
+    <div id="visorViewport" class="visor-viewport">
+      <div id="visorCargando" class="visor-cargando"><span>Cargando imagen...</span></div>
+      <div id="visorError" class="visor-error" hidden>
+        <p class="visor-error-titulo">No se pudo cargar la imagen</p>
+        <p id="visorErrorSrc" class="visor-error-src"></p>
+      </div>
+      <img id="visorImagen" class="visor-imagen" alt="Firma ampliada" draggable="false" />
+    </div>
+    <div class="visor-controles">
+      <button type="button" id="visorZoomOut" class="visor-btn" aria-label="Alejar imagen">
+        − <span class="visor-btn-texto">Alejar</span>
+      </button>
+      <span id="visorPorcentaje" class="visor-porcentaje">100%</span>
+      <button type="button" id="visorZoomIn" class="visor-btn" aria-label="Acercar imagen">
+        + <span class="visor-btn-texto">Acercar</span>
+      </button>
+      <button type="button" id="visorRotar" class="visor-btn" aria-label="Rotar imagen 90 grados">
+        ↻ <span class="visor-btn-texto">Rotar</span>
+      </button>
+      <button type="button" id="visorReset" class="visor-btn" aria-label="Restablecer vista">
+        ⟲ <span class="visor-btn-texto">Restablecer</span>
+      </button>
+    </div>
+  </div>
+
 <script>
     // Sincronizado dinámicamente con la constante VISOR_TIMEOUT_MINUTES del backend
     const INACTIVITY_LIMIT_MS = __VISOR_TIMEOUT_MINUTES__ * 60 * 1000;
@@ -221,6 +418,465 @@
     let horarioFinVisorMs = 0;
     let ultimaComprobacionHorario = 0;
     let visorControlado = false;
+
+    // ==========================================================
+    // Visor de imagen ampliado (zoom, rotación, arrastre y gestos)
+    // Réplica en JS puro de ImageViewerModal.vue
+    // ==========================================================
+    const visorModal = document.getElementById('visorImagenModal');
+    const visorViewport = document.getElementById('visorViewport');
+    const visorImagen = document.getElementById('visorImagen');
+    const visorTitulo = document.getElementById('visorTitulo');
+    const visorSubtitulo = document.getElementById('visorSubtitulo');
+    const visorPorcentaje = document.getElementById('visorPorcentaje');
+    const visorCargando = document.getElementById('visorCargando');
+    const visorError = document.getElementById('visorError');
+    const visorErrorSrc = document.getElementById('visorErrorSrc');
+    const visorCerrar = document.getElementById('visorCerrar');
+    const visorZoomIn = document.getElementById('visorZoomIn');
+    const visorZoomOut = document.getElementById('visorZoomOut');
+    const visorRotar = document.getElementById('visorRotar');
+    const visorReset = document.getElementById('visorReset');
+
+    let visorAbierto = false;
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+    let rotacion = 0;
+    let cargando = false;
+    let errorCarga = false;
+    let arrastrando = false;
+
+    let pointerIdActivo = null;
+    let inicioX = 0;
+    let inicioY = 0;
+    let basePanX = 0;
+    let basePanY = 0;
+    let tuvoPointerDown = false;
+    let inicioEnFondo = false;
+    let huboArrastrePuntero = false;
+    let ultimoEventoMov = null;
+    let listenersArrastreActivos = false;
+
+    let touchInicioX = 0;
+    let touchInicioY = 0;
+    let touchBasePanX = 0;
+    let touchBasePanY = 0;
+    let touchDistInicial = 0;
+    let touchZoomInicial = 1;
+    let swipeStartY = 0;
+    let swipeDeltaY = 0;
+    let ultimoTapTs = 0;
+    let ultimoTapX = 0;
+    let ultimoTapY = 0;
+    let tuvoArrastre = false;
+    let tuvoPinch = false;
+    let ignorarClickTouch = false;
+
+    function actualizarIndicadoresVisor() {
+      const porcentaje = `${Math.round(zoom * 100)}%`;
+      visorPorcentaje.textContent = porcentaje;
+      visorSubtitulo.textContent =
+        `${porcentaje} · Rueda o pellizco para zoom · Doble clic para ajustar`;
+    }
+
+    function aplicarTransformacionVisor() {
+      visorImagen.style.transition = arrastrando ? 'none' : 'transform 75ms ease-out';
+      visorImagen.style.transform =
+        `translate(${panX}px, ${panY}px) scale(${zoom}) rotate(${rotacion}deg)`;
+      actualizarIndicadoresVisor();
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) finalizarArrastre();
+    }
+
+    function onWindowMouseUp(e) {
+      if (e && typeof e.button === 'number' && e.button !== 0) return;
+      if (arrastrando) finalizarArrastre();
+    }
+
+    function agregarListenersArrastre() {
+      if (listenersArrastreActivos) return;
+      listenersArrastreActivos = true;
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+      window.addEventListener('mouseup', onWindowMouseUp);
+      window.addEventListener('blur', finalizarArrastre);
+      window.addEventListener('contextmenu', finalizarArrastre);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    function quitarListenersArrastre() {
+      if (!listenersArrastreActivos) return;
+      listenersArrastreActivos = false;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('blur', finalizarArrastre);
+      window.removeEventListener('contextmenu', finalizarArrastre);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    function finalizarArrastre() {
+      const idLiberar = pointerIdActivo;
+      arrastrando = false;
+      visorViewport.classList.remove('arrastrando');
+      pointerIdActivo = null;
+      ultimoEventoMov = null;
+      quitarListenersArrastre();
+      if (idLiberar !== null && visorViewport) {
+        try {
+          if (visorViewport.hasPointerCapture && visorViewport.hasPointerCapture(idLiberar)) {
+            visorViewport.releasePointerCapture(idLiberar);
+          }
+        } catch (e) {
+          // Ignorar si el puntero ya fue liberado
+        }
+      }
+      aplicarTransformacionVisor();
+    }
+
+    function resetVista() {
+      finalizarArrastre();
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      rotacion = 0;
+      tuvoPointerDown = false;
+      inicioEnFondo = false;
+      huboArrastrePuntero = false;
+      touchDistInicial = 0;
+      tuvoArrastre = false;
+      tuvoPinch = false;
+      ignorarClickTouch = false;
+      swipeDeltaY = 0;
+      aplicarTransformacionVisor();
+    }
+
+    function zoomIn() {
+      zoom = Math.min(5, +(zoom + 0.35).toFixed(2));
+      registrarActividadUsuario();
+      aplicarTransformacionVisor();
+    }
+
+    function zoomOut() {
+      const nuevo = Math.max(0.5, +(zoom - 0.35).toFixed(2));
+      zoom = nuevo;
+      if (nuevo <= 1) {
+        panX = 0;
+        panY = 0;
+      }
+      registrarActividadUsuario();
+      aplicarTransformacionVisor();
+    }
+
+    function rotar() {
+      rotacion = (rotacion + 90) % 360;
+      registrarActividadUsuario();
+      aplicarTransformacionVisor();
+    }
+
+    function restablecerVista() {
+      resetVista();
+      registrarActividadUsuario();
+    }
+
+    function toggleDobleClick() {
+      if (zoom > 1.2) {
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+      } else {
+        zoom = 2.2;
+      }
+      aplicarTransformacionVisor();
+    }
+
+    function onWheel(e) {
+      e.preventDefault();
+      registrarActividadUsuario();
+      if (e.deltaY < 0) zoomIn();
+      else zoomOut();
+    }
+
+    function onPointerDown(e) {
+      if (e.pointerType === 'touch') return;
+      if (e.isPrimary === false) return;
+      if (e.button !== 0) return;
+
+      if (arrastrando) finalizarArrastre();
+
+      arrastrando = true;
+      visorViewport.classList.add('arrastrando');
+      pointerIdActivo = e.pointerId;
+      inicioX = e.clientX;
+      inicioY = e.clientY;
+      basePanX = panX;
+      basePanY = panY;
+      tuvoPointerDown = true;
+      inicioEnFondo = e.target === visorViewport;
+      huboArrastrePuntero = false;
+      ultimoEventoMov = null;
+
+      try {
+        if (visorViewport.setPointerCapture) visorViewport.setPointerCapture(e.pointerId);
+      } catch (err) {
+        // Algunos entornos sintéticos pueden no soportar setPointerCapture
+      }
+
+      agregarListenersArrastre();
+    }
+
+    function onPointerMove(e) {
+      if (!arrastrando) return;
+      if (e === ultimoEventoMov) return;
+      ultimoEventoMov = e;
+
+      if (e.pointerType === 'touch') return;
+      if (pointerIdActivo !== null && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+        return;
+      }
+
+      // Si el botón principal se soltó fuera del visor, detener el arrastre de inmediato.
+      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+        finalizarArrastre();
+        return;
+      }
+
+      const dx = e.clientX - inicioX;
+      const dy = e.clientY - inicioY;
+      if (!huboArrastrePuntero && Math.hypot(dx, dy) > 5) {
+        huboArrastrePuntero = true;
+      }
+      panX = basePanX + dx;
+      panY = basePanY + dy;
+      aplicarTransformacionVisor();
+    }
+
+    function onPointerUp(e) {
+      if (!arrastrando) return;
+      if (e && e.pointerType === 'touch') return;
+      if (pointerIdActivo !== null && e && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+        return;
+      }
+      finalizarArrastre();
+    }
+
+    function onLostPointerCapture(e) {
+      if (!arrastrando) return;
+      if (pointerIdActivo !== null && e && typeof e.pointerId === 'number' && e.pointerId !== pointerIdActivo) {
+        return;
+      }
+      finalizarArrastre();
+    }
+
+    function onCanvasClick(e) {
+      const ignorarPorPointer = huboArrastrePuntero || (tuvoPointerDown && !inicioEnFondo);
+      const ignorarPorTouch = ignorarClickTouch;
+      tuvoPointerDown = false;
+      inicioEnFondo = false;
+      huboArrastrePuntero = false;
+      ignorarClickTouch = false;
+
+      if (e.target !== visorViewport) return;
+      if (ignorarPorPointer || ignorarPorTouch) return;
+      cerrarVisorImagen();
+    }
+
+    function distanciaTouches(t1, t2) {
+      const dx = t1.clientX - t2.clientX;
+      const dy = t1.clientY - t2.clientY;
+      return Math.hypot(dx, dy);
+    }
+
+    function onTouchStart(e) {
+      finalizarArrastre();
+      ignorarClickTouch = false;
+      if (e.touches.length === 2) {
+        tuvoArrastre = true;
+        tuvoPinch = true;
+        touchDistInicial = distanciaTouches(e.touches[0], e.touches[1]);
+        touchZoomInicial = zoom;
+      } else if (e.touches.length === 1) {
+        tuvoArrastre = false;
+        tuvoPinch = false;
+        touchInicioX = e.touches[0].clientX;
+        touchInicioY = e.touches[0].clientY;
+        touchBasePanX = panX;
+        touchBasePanY = panY;
+        swipeStartY = e.touches[0].clientY;
+        swipeDeltaY = 0;
+      }
+    }
+
+    function onTouchMove(e) {
+      if (e.touches.length === 2 && touchDistInicial > 0) {
+        tuvoArrastre = true;
+        tuvoPinch = true;
+        e.preventDefault();
+        const actual = distanciaTouches(e.touches[0], e.touches[1]);
+        const factor = actual / touchDistInicial;
+        const nuevoZoom = Math.min(5, Math.max(0.75, +(touchZoomInicial * factor).toFixed(2)));
+        zoom = nuevoZoom;
+        if (nuevoZoom <= 1) {
+          panX = 0;
+          panY = 0;
+        }
+        aplicarTransformacionVisor();
+      } else if (e.touches.length === 1) {
+        const dy = e.touches[0].clientY - touchInicioY;
+        const dx = e.touches[0].clientX - touchInicioX;
+        if (Math.hypot(dx, dy) > 8) {
+          tuvoArrastre = true;
+        }
+        if (zoom > 1.05) {
+          e.preventDefault();
+          panX = touchBasePanX + dx;
+          panY = touchBasePanY + dy;
+          aplicarTransformacionVisor();
+        } else if (!tuvoPinch) {
+          swipeDeltaY = e.touches[0].clientY - swipeStartY;
+        }
+      }
+    }
+
+    function onTouchEnd(e) {
+      if (e.touches.length === 1) {
+        // Recalibrar referencia de arrastre al soltar uno de los dos dedos del pellizco.
+        touchInicioX = e.touches[0].clientX;
+        touchInicioY = e.touches[0].clientY;
+        touchBasePanX = panX;
+        touchBasePanY = panY;
+        swipeStartY = e.touches[0].clientY;
+        swipeDeltaY = 0;
+      }
+      if (e.touches.length === 0) {
+        if (tuvoArrastre || tuvoPinch) {
+          ignorarClickTouch = true;
+        }
+        if (zoom <= 1.05 && !tuvoPinch && swipeDeltaY > 110) {
+          cerrarVisorImagen();
+          touchDistInicial = 0;
+          tuvoPinch = false;
+          return;
+        }
+        if (!tuvoArrastre && !tuvoPinch && touchDistInicial === 0 && e.changedTouches.length === 1) {
+          const toque = e.changedTouches[0];
+          const ahora = Date.now();
+          const distanciaTap = Math.hypot(toque.clientX - ultimoTapX, toque.clientY - ultimoTapY);
+          if (ahora - ultimoTapTs <= 280 && distanciaTap < 28) {
+            if (e.cancelable) e.preventDefault();
+            toggleDobleClick();
+            ultimoTapTs = 0;
+          } else {
+            ultimoTapTs = ahora;
+            ultimoTapX = toque.clientX;
+            ultimoTapY = toque.clientY;
+          }
+        }
+        tuvoPinch = false;
+      }
+      if (e.touches.length < 2) {
+        touchDistInicial = 0;
+      }
+    }
+
+    function onTouchCancel() {
+      touchDistInicial = 0;
+      tuvoPinch = false;
+      tuvoArrastre = false;
+      ignorarClickTouch = false;
+      swipeDeltaY = 0;
+    }
+
+    function onKeydown(e) {
+      if (!visorAbierto) return;
+      if (e.key === '+' || e.key === '=') zoomIn();
+      else if (e.key === '-') zoomOut();
+      else if (e.key === 'r' || e.key === 'R') rotar();
+      else if (e.key === '0') restablecerVista();
+      else if (e.key === 'Escape') cerrarVisorImagen();
+    }
+
+    function abrirVisorImagen(url, titulo) {
+      if (!url) return;
+      visorAbierto = true;
+      visorTitulo.textContent = titulo || 'Vista de imagen';
+      visorImagen.alt = titulo || 'Firma ampliada';
+      resetVista();
+      cargando = true;
+      errorCarga = false;
+      visorCargando.hidden = false;
+      visorError.hidden = true;
+      visorErrorSrc.textContent = '';
+      visorImagen.hidden = false;
+      visorModal.hidden = false;
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', onKeydown);
+      visorImagen.src = url;
+      registrarActividadUsuario();
+    }
+
+    function cerrarVisorImagen() {
+      finalizarArrastre();
+      visorAbierto = false;
+      cargando = false;
+      errorCarga = false;
+      visorModal.hidden = true;
+      window.removeEventListener('keydown', onKeydown);
+      document.body.style.overflow = '';
+      visorImagen.removeAttribute('src');
+      visorImagen.hidden = false;
+      visorImagen.style.transform = '';
+      visorCargando.hidden = true;
+      visorError.hidden = true;
+      visorErrorSrc.textContent = '';
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      rotacion = 0;
+      actualizarIndicadoresVisor();
+    }
+
+    visorImagen.addEventListener('load', () => {
+      cargando = false;
+      errorCarga = false;
+      visorCargando.hidden = true;
+      visorError.hidden = true;
+    });
+    visorImagen.addEventListener('error', () => {
+      if (!visorAbierto) return;
+      cargando = false;
+      errorCarga = true;
+      visorCargando.hidden = true;
+      visorImagen.hidden = true;
+      visorError.hidden = false;
+      visorErrorSrc.textContent = visorImagen.getAttribute('src') || '';
+    });
+
+    visorCerrar.addEventListener('click', cerrarVisorImagen);
+    visorZoomIn.addEventListener('click', zoomIn);
+    visorZoomOut.addEventListener('click', zoomOut);
+    visorRotar.addEventListener('click', rotar);
+    visorReset.addEventListener('click', restablecerVista);
+
+    visorViewport.addEventListener('click', onCanvasClick);
+    visorViewport.addEventListener('wheel', onWheel, { passive: false });
+    visorViewport.addEventListener('pointerdown', onPointerDown);
+    visorViewport.addEventListener('pointermove', onPointerMove);
+    visorViewport.addEventListener('pointerup', onPointerUp);
+    visorViewport.addEventListener('pointercancel', onPointerUp);
+    visorViewport.addEventListener('lostpointercapture', onLostPointerCapture);
+    visorViewport.addEventListener('dragstart', (e) => e.preventDefault());
+    visorViewport.addEventListener('touchstart', onTouchStart, { passive: true });
+    visorViewport.addEventListener('touchmove', onTouchMove, { passive: false });
+    visorViewport.addEventListener('touchend', onTouchEnd);
+    visorViewport.addEventListener('touchcancel', onTouchCancel);
+    visorViewport.addEventListener('dblclick', toggleDobleClick);
+    visorImagen.addEventListener('dragstart', (e) => e.preventDefault());
 
     function actualizarLimiteHorarioVisor(horario, rolUsuario = '') {
       const esVisor = rolUsuario ? rolUsuario === 'visor' : visorControlado;
@@ -265,6 +921,7 @@
     }
 
     function cerrarSesion(motivo = 'Sesión cerrada.') {
+      cerrarVisorImagen();
       limpiarStorageVisor();
       document.getElementById('galeriaFirmas').innerHTML = '';
       document.getElementById('password').value = '';
@@ -272,6 +929,7 @@
     }
 
     function mostrarLogin(mensajeError = '') {
+      cerrarVisorImagen();
       document.getElementById('visorView').style.display = 'none';
       document.getElementById('loginView').style.display = 'flex';
       const errEl = document.getElementById('loginError');
@@ -332,8 +990,7 @@
     // Sincronizar cierre de sesión entre pestañas abiertas
     window.addEventListener('storage', (e) => {
       if (e.key === TOKEN_KEY && !e.newValue) {
-        document.getElementById('galeriaFirmas').innerHTML = '';
-        mostrarLogin('Sesión finalizada.');
+        cerrarSesion('Sesión finalizada.');
       }
     });
 
@@ -484,23 +1141,29 @@
         const imgWrapper = document.createElement('div');
         imgWrapper.className = 'img-wrapper';
         if (urlConToken) {
-          const link = document.createElement('a');
-          link.href = urlConToken;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.title = 'Haz clic para abrir la imagen en tamaño original';
+          const tituloFoto =
+            `Firma ${idx + 1} — Factura ${data.numero_factura} (${f.codigo_despacho ?? ''})`;
+
+          const boton = document.createElement('button');
+          boton.type = 'button';
+          boton.className = 'img-trigger';
+          boton.title = 'Haz clic para ampliar, rotar o hacer zoom sobre la firma';
+          boton.setAttribute('aria-label', `Ampliar ${tituloFoto}`);
 
           const img = document.createElement('img');
           img.src = urlConToken;
-          img.alt = `Firma ${idx + 1}`;
-          link.appendChild(img);
-          imgWrapper.appendChild(link);
+          img.alt = tituloFoto;
+          img.draggable = false;
+          boton.appendChild(img);
+          imgWrapper.appendChild(boton);
+
+          boton.addEventListener('click', () => abrirVisorImagen(urlConToken, tituloFoto));
 
           const hint = document.createElement('div');
           hint.style.marginTop = '8px';
           hint.style.fontSize = '12px';
           hint.style.color = '#94a3b8';
-          hint.textContent = '🔍 Haz clic sobre la imagen para abrirla a pantalla completa';
+          hint.textContent = '🔍 Haz clic sobre la imagen para ampliarla, rotarla o hacer zoom';
           imgWrapper.appendChild(hint);
         }
 

@@ -4,6 +4,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict, List, Literal
+from urllib.parse import quote, unquote
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
 from fastapi.responses import HTMLResponse
@@ -12,6 +13,7 @@ from fastapi import Header
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 limiter = Limiter(key_func=get_remote_address)
@@ -25,7 +27,10 @@ from app.services.horario_acceso import (
     obtener_config_horario,
     verificar_horario_acceso,
 )
-from app.services.legacy_db import obtener_firmas_visor_legacy
+from app.services.legacy_db import (
+    obtener_firmas_visor_legacy,
+    variantes_numero_factura,
+)
 from app.utils import formatear_hora_12h
 from app.auth_cookies import (
     ACCESS_COOKIE,
@@ -349,30 +354,43 @@ def obtener_firmas_factura(
             detail="Acceso denegado: Tu cuenta no tiene permiso para visualizar fotos de guías firmadas.",
         )
 
-    query = db.query(FacturaInventario).filter(FacturaInventario.numero_factura == factura.strip())
+    variantes_fac = [v.upper() for v in variantes_numero_factura(factura)]
+    if not variantes_fac:
+        raise HTTPException(status_code=400, detail="Número de factura inválido.")
+
+    num_fac_norm = func.upper(func.trim(FacturaInventario.numero_factura))
+    query = db.query(FacturaInventario).filter(
+        (num_fac_norm.in_(variantes_fac))
+        | (func.ltrim(num_fac_norm, "0").in_(variantes_fac))
+    )
 
     lista_codigos = None
     if current_user.rol == "cliente" or current_user.codigo_cliente_asignado:
         cod_asignado = (current_user.codigo_cliente_asignado or "").strip()
         if not cod_asignado:
             raise HTTPException(status_code=403, detail="No tienes un código de cliente asignado.")
-        
+
         lista_codigos = [c.strip() for c in cod_asignado.split(",") if c.strip()]
-        
+        codigos_up = [c.upper() for c in lista_codigos]
+
         if cliente and cliente.strip() and cliente.strip() != "S/N":
-            if cliente.strip() not in lista_codigos:
+            if cliente.strip().upper() not in codigos_up:
                 raise HTTPException(
                     status_code=403,
                     detail="Acceso denegado: Esta guía no pertenece a tus clientes asignados."
                 )
-            query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
+            query = query.join(Cliente).filter(
+                func.upper(func.trim(Cliente.codigo_cliente)) == cliente.strip().upper()
+            )
         else:
-            # Filtra por TODOS los que el usuario tiene permitidos
-            query = query.join(Cliente).filter(Cliente.codigo_cliente.in_(lista_codigos))
+            query = query.join(Cliente).filter(
+                func.upper(func.trim(Cliente.codigo_cliente)).in_(codigos_up)
+            )
     else:
-        # Administradores y visores globales
         if cliente and cliente.strip() and cliente.strip() != "S/N":
-            query = query.join(Cliente).filter(Cliente.codigo_cliente == cliente.strip())
+            query = query.join(Cliente).filter(
+                func.upper(func.trim(Cliente.codigo_cliente)) == cliente.strip().upper()
+            )
 
     facturas_db = (
         query.options(
@@ -404,8 +422,10 @@ def obtener_firmas_factura(
 
         for det in fac.detalles_despacho:
             if det.foto_firma_url:
-                ruta_norm = det.foto_firma_url.lstrip("/")
-                if ruta_norm in rutas_vistas:
+                ruta_norm = str(det.foto_firma_url).strip().replace("\\", "/").lstrip("/")
+                if ruta_norm.lower().startswith("archivos/"):
+                    ruta_norm = ruta_norm[len("archivos/"):].lstrip("/")
+                if not ruta_norm or ruta_norm in rutas_vistas:
                     continue
                 rutas_vistas.add(ruta_norm)
                 desp = det.despacho
@@ -421,12 +441,14 @@ def obtener_firmas_factura(
                     "hora": formatear_hora_12h(desp.hora) if desp else "",
                     "responsable": responsable,
                     "cajas_enviadas": det.cajas_enviadas,
-                    "url_firma": f"/archivos/{ruta_norm}",
+                    "url_firma": f"/archivos/{quote(ruta_norm, safe='/')}",
                 })
 
         if fac.foto_guia_firmada_url:
-            ruta_norm = fac.foto_guia_firmada_url.lstrip("/")
-            if ruta_norm not in rutas_vistas:
+            ruta_norm = str(fac.foto_guia_firmada_url).strip().replace("\\", "/").lstrip("/")
+            if ruta_norm.lower().startswith("archivos/"):
+                ruta_norm = ruta_norm[len("archivos/"):].lstrip("/")
+            if ruta_norm and ruta_norm not in rutas_vistas:
                 rutas_vistas.add(ruta_norm)
                 firmas.append({
                     "contenedor": cont_num,
@@ -435,14 +457,16 @@ def obtener_firmas_factura(
                     "hora": "",
                     "responsable": cli_nom,
                     "cajas_enviadas": fac.cantidad_despachada or fac.cantidad_recibida or fac.cantidad_esperada,
-                    "url_firma": f"/archivos/{ruta_norm}",
+                    "url_firma": f"/archivos/{quote(ruta_norm, safe='/')}",
                 })
 
     if datos_legacy:
         for f_leg in datos_legacy.get("firmas", []):
-            url_f = f_leg.get("url_firma", "")
-            ruta_norm = url_f.replace("/archivos/", "", 1).lstrip("/")
-            if ruta_norm not in rutas_vistas:
+            url_f = str(f_leg.get("url_firma", ""))
+            ruta_norm = unquote(url_f).replace("\\", "/").lstrip("/")
+            if ruta_norm.lower().startswith("archivos/"):
+                ruta_norm = ruta_norm[len("archivos/"):].lstrip("/")
+            if ruta_norm and ruta_norm not in rutas_vistas:
                 rutas_vistas.add(ruta_norm)
                 firmas.append(f_leg)
 
